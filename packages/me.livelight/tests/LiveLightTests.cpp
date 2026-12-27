@@ -2,7 +2,7 @@
 //   livelight_tests                   when there is a graphics card that traces rays (ME_TEST_SKIP_GPU=1: not)
 //   livelight_tests --gpu [picture]   without one it is a failure; the rooms are saved as <picture>_*.ppm, live and path traced
 //   --only <part of a name>           some of the tests;  --validation: with the API's validation;  --shaders <dir>: others;
-//   --frames <n>: a view is given to settle
+//   --frames <n>: a view is given to settle;  --quality <1..4>: of the surface cache (3: what the limits are made for)
 // The rooms are those of the light probes' tests (thin walls, two floors, the sun through a window, a lamp, two dark rooms), here
 // seen from inside and lit by nothing but live light; the path tracer of me.raytracing says what they should look like.
 #include <algorithm>
@@ -46,6 +46,7 @@ namespace {
 
 int g_apiErrors = 0;
 std::string g_shaders = ME_SHADER_DIR;
+uint32_t g_cacheQuality = 3;  // --quality: the surface cache's, 1..4
 int g_frames = 80;  // a view is given to settle
 enum class Way { LiveLight, SurfaceCache, OwnTree };  // OwnTree: the surface cache as on graphics cards without ray tracing units
 Way g_way = Way::LiveLight;
@@ -1008,6 +1009,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             renderer.setTarget(target);
             renderer.ensureTarget(W, H);
             s.quality.antiAliasing = AntiAliasing::None;
+            s.quality.surfaceCacheQuality = g_cacheQuality;
             renderer.setQuality(s.quality);
             renderer.setShadowSettings(ShadowSettings{});
             calibrate(s);
@@ -1060,6 +1062,7 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--only" && i + 1 < argc) only = argv[++i];
         else if (arg == "--frames" && i + 1 < argc) g_frames = std::max(std::atoi(argv[++i]), 2);
+        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 4));
         else if (arg == "--shaders" && i + 1 < argc) g_shaders = argv[++i];
         else if (arg == "--surface-cache") g_way = Way::SurfaceCache;
         else if (arg == "--small-detail" && i + 1 < argc) g_smallDetail = static_cast<float>(std::atof(argv[++i]));

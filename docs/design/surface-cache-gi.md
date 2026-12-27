@@ -299,6 +299,8 @@ Now it is 6 and 3, and what is left changes smoothly.
 
 Kamil asked for a way to have the effect very cheaply. *Very Low* (patches of 48 pixels, 8 rays, at most 32,000 rays a frame, one of four pixels asks for its patch in a frame) comes before *Low*, so the other qualities are 2 to 4 now. In the cloud, after the turn of section 16, its worst color error is 8, less than *Medium* had before that section. Times on the RTX 3070 are still to be measured.
 
+Kamil then compared them in the demo: Very Low looks very good for its price, and what the finer ones add is not worth the frames they take. So every quality level starts with it (until then Very Low, Low, Medium and High on the levels Low to Ultra). A project that has saved its levels keeps its numbers. In the test rooms Very Low is as exact as Medium (typically 0.98 and 0.93 of the path traced light, Medium 0.96 and 0.93). It follows changes more slowly: a second after a door opened 59 % of the light is there (Medium 78 %), two seconds after it shut 24 % is left (Medium 9 %).
+
 A quality level, and a game for its player, can also set the numbers one by one: patch size, rays of a patch, rays of a frame, resolution. The way a quality is made of them stays the engine's.
 
 ## 18. Light through a thin wall, now and then
@@ -320,6 +322,7 @@ Harmonics over the whole sphere in the patches or in the shared picture were no 
 
 - Leaves and cloth now take the light behind them from the probes of that grid that stand on the far side (`meLightBehind`). Light probes a map has go first, and where the grid knows nothing all is as before.
 - The surface cache and the ray traced method fill the same grid, but only in a scene with a material that light shines through (`ExtensionFrame::leaves`). The light on the front stays that of their rays (`lightMemoryCorner[0].w`), so nothing is counted twice.
+- Beside them a quarter of the grid's rays is enough: 384 of the 12,288 probes have their turn in a frame, 25,000 rays. A lamp that is switched shows through a curtain after one to two seconds.
 
 **Test**: `livelight_tests --only curtain`, a curtain in the doorway of a dark room, the room behind it in the sun. Against the light the path tracer finds on both sides of the cloth:
 
@@ -327,6 +330,6 @@ Harmonics over the whole sphere in the patches or in the shared picture were no 
 |---|---|---|
 | ray traced | -5.7 stops | -0.2 |
 | surface cache, with ray tracing units or its own tree | -5.7 | -0.2 |
-| screen space | -0.8 | +0.3 |
+| screen space | -0.8 | +0.5 |
 
 **Limits.** Light that shines through is in the picture, but not in the rays: they take a curtain for a wall, so it does not light the room behind it. The probes stand 1 m apart near the camera, so a fold does not have its own light behind it. What the grid costs beside the surface cache on a graphics card is not measured yet.
