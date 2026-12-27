@@ -102,6 +102,7 @@ void testCollect() {
     w.add<LightBaking>(small)->mode = static_cast<uint32_t>(LightBakingMode::Probes);
     w.get<Model>(small)->material = kGlowing;
     w.get<Model>(small)->tint = 0xFF00FFFFu;  // yellow
+    w.get<Model>(small)->flags = kModelNoShadowCasting;
     const EntityId red = model(w, {1090, 0, 0}, {1, 1, 1});
     w.get<Model>(red)->material = kLeaves;
     const EntityId broken = model(w, {1000, 0, 0}, {1, 1, 1}, true, 0x7e57'9999);
@@ -133,6 +134,7 @@ void testCollect() {
         const RayInstance& in = s.desc.instances[i];
         const RayMaterial& m = s.desc.materials[in.materials.at(0)];
         CHECK(s.meshes[i] == static_cast<uint64_t>(BuiltinMesh::Cube));
+        CHECK(in.castsShadows == (s.entities[i] != small));
         if (s.entities[i] == wall) {
             CHECK(s.roles[i].lightmap && near(in.objectToWorld.m[3][0], 2, 1e-5f) && near(in.objectToWorld.m[1][1], 3, 1e-5f));
             CHECK(near(m.baseColor.x, 1, 1e-3f));

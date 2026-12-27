@@ -130,7 +130,7 @@ void ProbeField::updateRegion(const World& world, Region& r, const ProbeFieldSet
         g.spacing = s.spacing;
         g.skyOnly = s.skyOnly;
         g.spread = spread;
-        if (spread) g.suns = spreadSuns(s.suns);
+        if (spread) g.suns = spreadSuns(s.suns, firstSun_);
         else if (!s.skyOnly) g.suns = {firstSun_};
         // one that has nothing yet need not be kept; of the others the one before
         if (!r.generations.empty() && !r.generations.back().grid) r.generations.pop_back();

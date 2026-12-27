@@ -210,6 +210,8 @@ What gets baked: every entity marked **Static** that has a model. To change that
 - **Mode**: *Lightmap* (as without the component), *Light probes* (it shadows and bounces light, but gets no lightmap: small or finely shaped things), *Excluded* (the bake does not see it).
 - **Resolution**: times the lightmap texels per meter. 2 is twice as fine each way, 0.5 half.
 
+A model with *Cast shadows* off casts none in the bake either: the light of lamps and the sun goes through it, so a lamp may stand inside the glass of its lantern.
+
 The **Light sources** view shows what is marked. How the sources work together: `docs/design/base-light.md` in the engine's repository.
 
 ## Reflections of the surroundings

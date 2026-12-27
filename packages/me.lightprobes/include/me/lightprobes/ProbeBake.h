@@ -46,6 +46,10 @@ struct ProbeBakeSettings {
     };
     std::vector<Point> points;
     uint32_t samples = 4096;  // paths per probe (512: neighbours differ visibly)
+    /// Probes whose light is less certain than this share of it (its standard error) are traced on, with up to `mostTimes` as many
+    /// paths: a few places in the dark, where 4096 paths find the light only now and then. 1: every probe gets the same.
+    float noise = 0.05f;
+    uint32_t mostTimes = 1;
     uint32_t bounces = 8;
     float portionMs = 8.0f;   // GPU time of one portion of work
     std::shared_ptr<raytracing::RayPace> pace;  // shared with other bakes beside a game (TraceSettings::pace)
@@ -55,7 +59,7 @@ struct ProbeBakeSettings {
     /// of the scene's lights then. `sky` and `sun` are what it is lit with at first.
     bool followDay = false;
     std::vector<Vec3> suns;       // none: only the sky changes
-    uint32_t daySamples = 128;    // paths per probe for each of the sky's three colors and each sun
+    uint32_t daySamples = 512;    // paths per probe for each of the sky's three colors and each sun
     render::DistantLight day;     // (toSun: in the ray scene)
 
     /// The place of the first probe in a larger grid, in probes: grids that lie side by side in it get the same light at the
@@ -115,6 +119,7 @@ private:
     ProbeBake(raytracing::PathTracer& tracer, raytracing::DistanceTracer& distances, std::shared_ptr<raytracing::RayScene> scene, const ProbeBakeSettings& settings);
     bool fail(std::string why);
     bool startDistances(std::string* why);
+    void beginLight();
     bool startLight(std::string* why);
     void background(void (*piece)(Work&));
 
@@ -126,6 +131,8 @@ private:
     Stage stage_ = Stage::Preparing;
     size_t next_ = 0, running_ = 0;           // of the probes of this stage: finished, in the job
     size_t pass_ = 0;                         // of the kinds of light that are traced
+    uint32_t times_ = 1, done_ = 0, count_ = 0;  // of that light's paths: times the usual number, now and before; how many now
+    bool ending_ = false;                     // a round of them is through, other threads see to what comes next
     std::unique_ptr<raytracing::DistanceJob> distanceJob_;
     std::unique_ptr<raytracing::TraceJob> lightJob_;
     std::shared_ptr<const render::ProbeGrid> grid_;
