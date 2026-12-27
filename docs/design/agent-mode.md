@@ -322,7 +322,8 @@ of one core used by the editor process (`TotalProcessorTime`), FPS and times fro
   buffer (server: `game_log`). Client: `--background` (`prepareBackgroundProcess`: BELOW_NORMAL, `SetErrorMode`,
   `ME_BACKGROUND=1`; the window is not shown, `AppWindow::setOffscreen`, frame limit, `input.focused = 0`, no system cursor or
   IME), `--log-file`, `--automation <file>` (`runtime/client/Automation.*`: `HttpServer` on `127.0.0.1:0`, a token from
-  the file, requests executed on the main thread between frames, a screenshot after the frame). Package operations:
+  the file, requests executed on the main thread between frames, a screenshot after the frame; `series`: consecutive frames as files,
+  during which the game's clock counts a fixed step per frame, so flicker in motion can be measured). Package operations:
   `ClientAutomation.h` (me.netcode); me.ui registers `ui_status`, `ui_interact`, `ui_events`.
 - `AudioEngine` starts muted when `ME_BACKGROUND=1` (the editor sets muting every frame anyway). OIDC in the background logs
   the login address instead of opening a browser.

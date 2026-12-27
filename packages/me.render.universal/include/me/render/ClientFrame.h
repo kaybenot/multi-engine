@@ -73,6 +73,8 @@ public:
     // Starts a frame: the performance statistics' and the profiler's frame, changed files of loaded assets
     // (AssetManager::pollChanges), the clock. Returns the seconds since the last begin(), at most 0.25.
     float begin();
+    // Every frame counts as this many seconds, however long it took (pictures of a series, which take long to save); 0: the clock.
+    void setFixedStep(float seconds) { fixedStep_ = seconds; }
     // Seconds of all frames so far (animated materials).
     double time() const { return time_; }
     // After the game's code and the worlds ran: what packages do once a frame (me/runtime/FrameHooks.h; the audio
@@ -186,6 +188,7 @@ private:
     Config config_;
     std::chrono::steady_clock::time_point last_{};
     double time_ = 0.0;
+    float fixedStep_ = 0.0f;
     // the game's view this frame
     GameViewInput input_;
     SceneView view_;

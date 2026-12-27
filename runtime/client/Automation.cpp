@@ -187,7 +187,30 @@ void ClientAutomation::pump(GameSession& session, float viewWidth, float viewHei
     cv_.notify_all();
 }
 
+void ClientAutomation::saveSeries(render::AppWindow& app) {
+    if (series_.done >= series_.frames) return;
+    std::vector<uint8_t> rgba;
+    uint32_t width = 0, height = 0;
+    char name[16];
+    std::snprintf(name, sizeof(name), "%04d.ppm", series_.done);
+    if (!app.offscreen() || !app.readFrame(rgba, width, height)) {
+        series_.error = "a frame can be read only while the client draws offscreen (started with --background)";
+    } else {
+        // (not a PNG: packing one takes half a second)
+        const size_t pixels = static_cast<size_t>(width) * height;
+        for (size_t i = 0; i < pixels; ++i) std::copy_n(&rgba[i * 4], 3, &rgba[i * 3]);
+        std::ofstream file(series_.folder / name, std::ios::binary);
+        file << "P6\n" << width << ' ' << height << "\n255\n";
+        file.write(reinterpret_cast<const char*>(rgba.data()), static_cast<std::streamsize>(pixels * 3));
+        file.close();
+        if (!file) series_.error = std::string("cannot write ") + name;
+    }
+    if (series_.error.empty()) ++series_.done;
+    else series_.frames = series_.done;  // (over)
+}
+
 void ClientAutomation::afterFrame(render::AppWindow& app) {
+    saveSeries(app);
     std::vector<std::shared_ptr<Request>> shots;
     {
         std::lock_guard lock(mutex_);
@@ -237,11 +260,29 @@ json ClientAutomation::run(const json& body, GameSession& session, float viewWid
         } else {
             s["connected"] = false;
         }
+        if (series_.step > 0.0f) {
+            s["series"] = {{"done", series_.done}, {"frames", series_.frames}};
+            if (!series_.error.empty()) s["series"]["error"] = series_.error;
+        }
         return s;
     }
     if (op == "screenshot") {
         later = true;  // after the next frame
         return {};
+    }
+    if (op == "series") {
+        if (series_.done < series_.frames) throw std::runtime_error("a series is being taken (status says how far it is)");
+        const std::string folder = body.value("folder", std::string());
+        if (folder.empty()) throw std::runtime_error("give folder: where the pictures go");
+        Series next;
+        next.folder = std::filesystem::path(std::u8string(folder.begin(), folder.end()));
+        std::error_code ec;
+        std::filesystem::create_directories(next.folder, ec);
+        if (ec) throw std::runtime_error("cannot make the folder: " + ec.message());
+        next.frames = std::clamp(body.value("frames", 120), 1, 10000);
+        next.step = std::clamp(body.value("step", 1.0f / 60.0f), 0.0001f, 0.25f);
+        series_ = std::move(next);
+        return {{"started", series_.frames}};
     }
     if (op == "input" || op == "pointer") {
         if (!client) throw std::runtime_error("no game session yet");
@@ -303,7 +344,7 @@ json ClientAutomation::run(const json& body, GameSession& session, float viewWid
         return {{"done", action}, {"at", {x, y}}};
     }
     if (ClientAutomationHandler handler = findClientAutomation(op)) return handler(client, body);
-    throw std::runtime_error("unknown op '" + op + "'; known: status, input, pointer, screenshot and " + json(clientAutomationOps()).dump());
+    throw std::runtime_error("unknown op '" + op + "'; known: status, input, pointer, screenshot, series and " + json(clientAutomationOps()).dump());
 }
 
 }  // namespace me

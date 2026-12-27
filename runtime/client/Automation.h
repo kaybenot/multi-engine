@@ -6,6 +6,9 @@
 //   input   {action, mode, x, y, seconds}          an input action held / pressed / released (like play_input)
 //   pointer {action, x, y, pixels, button, toX, toY, steps, dy}   the simulated mouse (like play_pointer)
 //   screenshot {maxWidth}        the last frame as PNG (base64), drawn offscreen (--background)
+//   series {folder, frames, step}   the next frames (120), one after another, as <folder>/0000.ppm... Meanwhile every frame counts as
+//                                `step` seconds of the game (1/60), however long it takes to save: motion and flicker as a player
+//                                would see them. Answers at once; status has "series": {done, frames, error}
 //   ...and the operations of packages (ClientAutomation.h; me.ui: ui_status, ui_interact, ui_events).
 // "player": N in a request: that one of the people on this screen (LocalPlayers; 0, the first, without it). A pointer's
 // place is then in that player's part of the screen.
@@ -48,6 +51,8 @@ public:
     void pump(GameSession& session, float viewWidth, float viewHeight, double fps);
     // Main thread, after the frame was submitted: screenshots read it.
     void afterFrame(render::AppWindow& app);
+    // How many seconds of the game the next frame counts as while a series of pictures is taken; 0: as long as it takes.
+    float seriesStep() const { return series_.done < series_.frames ? series_.step : 0.0f; }
 
 private:
     struct Request {
@@ -67,6 +72,13 @@ private:
     std::condition_variable cv_;
     std::deque<std::shared_ptr<Request>> queue_;
     std::vector<std::shared_ptr<Request>> shots_;  // waiting for the frame to be read
+    struct Series {  // main thread
+        std::filesystem::path folder;
+        int frames = 0, done = 0;
+        float step = 0.0f;
+        std::string error;
+    } series_;
+    void saveSeries(render::AppWindow& app);
 };
 
 }  // namespace me
