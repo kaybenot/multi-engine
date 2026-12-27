@@ -597,6 +597,18 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
     sum.y /= weights;
     sum.cocg /= weights;
     sum.open /= weights;
+    // (narrow and round things have no patches beside them in their plane: the larger ones at the spot, which rays use, know more)
+    for (uint up = 1; up < 3 && weights < 4.0; ++up)
+    {
+        const uint larger = patchAt(from, from, n, min(level + up, 15u));
+        if (larger == LIVE_NONE || larger == place || livePatches[larger].wideKnown == 0)
+            continue;
+        const PatchLight e = patchUnpack(livePatches[larger].wide, livePatches[larger].wideChroma);
+        const float its = max(patchShown(livePatches[larger]).y.x, 1e-9), alike = 2.0 * min(shown, its) / max(shown, its);
+        wide.y += e.y * alike;
+        wide.cocg += e.cocg * alike;
+        wides += alike;
+    }
     const PatchLight rare = patchUnpack(own.rare, own.rareChroma);
     const float take = wides > 0.0 ? 1.0 / (liveAwake(m.anchor) ? 4.0 : LIVE_WIDE) : 1.0;
     wides = max(wides, 1e-9);
