@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <format>
 #include <span>
 #include <string>
@@ -29,24 +30,24 @@ struct Part {
     float perf::FrameParts::*value;
 };
 constexpr Part kCpu[] = {{"game", kBlue, &perf::FrameParts::game},
-                         {"drawing", kOrange, &perf::FrameParts::draw},
-                         {"waits: GPU", kAqua, &perf::FrameParts::waitGpu},
+                         {"draw", kOrange, &perf::FrameParts::draw},
+                         {"wait: GPU", kAqua, &perf::FrameParts::waitGpu},
                          {"display", kYellow, &perf::FrameParts::waitDisplay},
-                         {"FPS limit", kMagenta, &perf::FrameParts::waitLimit}};
+                         {"limit", kMagenta, &perf::FrameParts::waitLimit}};
 constexpr Part kGpu[] = {{"scene", kBlue, &perf::FrameParts::gpuScene}, {"UI", kOrange, &perf::FrameParts::gpuUi}, {"idle", kIdle, &perf::FrameParts::gpuIdle}};
 
 // The top of a graph: its longest frame, which must stand out and not be cut off. Only one many times the usual (loading)
-// would flatten all others: it gets a mark at the top. In steps, so that the graph does not breathe.
-float topOf(std::span<const float> values) {
-    float most = 0.0f, sum = 0.0f;
-    for (const float v : values) {
-        most = std::max(most, v);
-        sum += v;
-    }
-    const float high = std::min(most, 6.0f * sum / static_cast<float>(std::max<size_t>(values.size(), 1)));
-    for (const float top : {2.0f, 5.0f, 10.0f, 15.0f, 20.0f, 30.0f, 40.0f, 60.0f, 80.0f, 120.0f, 160.0f, 320.0f, 640.0f})
-        if (high <= top * 0.95f) return top;
-    return 1280.0f;
+// would flatten all others: it gets a mark at the top. In steps, so that the graph does not breathe. (Sorts the values.)
+float topOf(std::span<float> values) {
+    if (values.empty()) return 10.0f;
+    const auto middle = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
+    std::nth_element(values.begin(), middle, values.end());
+    const float usual = *middle, most = *std::max_element(middle, values.end());
+    const float high = std::min(most, usual * 5.0f);
+    for (float power = 1.0f; power < 10000.0f; power *= 10.0f)
+        for (const float step : {2.0f, 3.0f, 4.0f, 6.0f, 8.0f, 12.0f, 16.0f})
+            if (high <= step * power * 0.95f) return step * power;
+    return high;
 }
 
 }  // namespace
@@ -73,13 +74,25 @@ void drawFrameGraphs(ImDrawList* d, ImVec2 corner, float size) {
     const ImVec2 origin(std::floor(corner.x), std::floor(corner.y - height));
     const float left = origin.x + pad, right = left + width;
     float y = origin.y + pad;
-    d->AddRectFilled(origin, ImVec2(right + pad, origin.y + height), kBack, fs * 0.3f);
+    // the ground comes under it at the end, as wide as the longest text
+    static ImDrawListSplitter layers;
+    layers.Split(d, 2);
+    layers.SetCurrentChannel(d, 1);
+    float edge = right;
     const auto text = [&](float x, float at, ImU32 color, const std::string& s) {
         d->AddText(font, fs, ImVec2(x, at), color, s.c_str());
-        return font->CalcTextSizeA(fs, FLT_MAX, 0.0f, s.c_str()).x;
+        const float w = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, s.c_str()).x;
+        edge = std::max(edge, x + w);
+        return w;
+    };
+    const auto finish = [&](float bottom) {
+        layers.SetCurrentChannel(d, 0);
+        d->AddRectFilled(origin, ImVec2(edge + pad, bottom + pad), kBack, fs * 0.3f);
+        layers.Merge(d);
     };
 
-    text(left, y, kText, std::format("{:.0f} FPS, 1% low {:.0f} FPS. From frame to frame the time changes by {:.1f} ms", fps.average, fps.low1, r.unevenMs));
+    text(left, y, kText, std::format("{:.0f} FPS, 1% low {:.0f} FPS; neighbours differ: frames {:.1f} ms, presents {:.1f} ms", fps.average, fps.low1,
+                                      r.unevenMs, r.presentUnevenMs));
     y += line;
     text(left, y, kText, perf::frameLimitText(r));
     y += line;
@@ -91,9 +104,9 @@ void drawFrameGraphs(ImDrawList* d, ImVec2 corner, float size) {
         const uint32_t slowest = std::max(all / 100u, 1u);
         std::nth_element(sorted, sorted + (all - slowest), sorted + all);
         const float slow = sorted[all - slowest];
-        text(left, y, kText, std::format("Frame time, the last {} frames: {:.1f} ms, longest {:.1f} ms; red: the slowest 1%, {:.1f} ms and more", all, time.average, time.max, slow));
+        text(left, y, kText, std::format("The last {} frames: {:.1f} ms, longest {:.1f}; red: the slowest 1%", all, time.average, time.max));
         y += line;
-        const float top = topOf({times, all}), bottom = y + graph, scale = graph / top;
+        const float top = topOf({sorted, all}), bottom = y + graph, scale = graph / top;
         const uint64_t end = perf::frames(), first = end - all, lastGroup = (end - 1) / kGroup;  // (grouped by number: a bar keeps its frames)
         d->PushClipRect(ImVec2(left, y), ImVec2(right, bottom), true);
         for (uint32_t i = 0; i < all;) {
@@ -107,7 +120,7 @@ void drawFrameGraphs(ImDrawList* d, ImVec2 corner, float size) {
             if (longest > top) d->AddRectFilled(ImVec2(x, y), ImVec2(x + bar, y + std::max(2.0f, fs * 0.2f)), kText);
         }
         const auto rule = [&](float ms, const std::string& label) {
-            const float at = std::floor(bottom - ms * scale), w = font->CalcTextSizeA(fs * 0.8f, FLT_MAX, 0.0f, label.c_str()).x;
+            const float at = std::max(std::floor(bottom - ms * scale), y + fs), w = font->CalcTextSizeA(fs * 0.8f, FLT_MAX, 0.0f, label.c_str()).x;
             d->AddLine(ImVec2(left, at), ImVec2(right, at), IM_COL32(255, 255, 255, 150));
             d->AddRectFilled(ImVec2(left, at - fs * 0.95f), ImVec2(left + w + 4, at - 1), kBack);
             d->AddText(font, fs * 0.8f, ImVec2(left + 2, at - fs * 0.95f), kText, label.c_str());
@@ -169,13 +182,14 @@ void drawFrameGraphs(ImDrawList* d, ImVec2 corner, float size) {
     stack(kCpu);
     if (!r.gpuTimed) {
         text(left, y, kDim, "This graphics API does not tell the times of the graphics card");
+        finish(y + fs);
         return;
     }
     legend("GPU, ms", kGpu);
     stack(kGpu);
 
     // the movement: up where the picture came later than the game moved on, down where it came earlier
-    text(left, y, kText, std::format("Motion error, ms: {:.1f} on average, {:.1f} at most (0: even movement)", r.motionMs, r.motionMostMs));
+    text(left, y, kText, std::format("Motion error, ms: {:.1f} on average, {:.1f} at most (0: even)", r.motionMs, r.motionMostMs));
     y += line;
     for (uint32_t i = 0; i < n; ++i) totals[i] = std::abs(frames[i].motionError);
     const float most = topOf({totals, n}), middle = std::floor(y + graph * 0.5f), scale = graph * 0.5f / most;
@@ -188,6 +202,7 @@ void drawFrameGraphs(ImDrawList* d, ImVec2 corner, float size) {
     d->AddText(font, fs * 0.8f, ImVec2(left + 2, y), kDim, std::format("+{:.0f}", most).c_str());
     d->AddText(font, fs * 0.8f, ImVec2(left + 2, y + graph - fs), kDim, std::format("-{:.0f}", most).c_str());
     d->PopClipRect();
+    finish(y + graph);
 }
 
 }  // namespace me::render

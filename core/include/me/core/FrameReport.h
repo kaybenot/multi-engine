@@ -25,6 +25,7 @@ struct FrameParts {
     float gpuUi = 0;        ///< the pass on the window's image
     float gpuIdle = 0;      ///< nothing to do for this process
     float motionError = 0;  ///< Stat::MotionError
+    float present = 0;      ///< Stat::PresentInterval
 
     float cpu() const { return game + draw; }
     float waits() const { return waitGpu + waitDisplay + waitLimit; }
@@ -52,6 +53,7 @@ struct FrameReport {
     FrameParts average;
     float frameMs = 0, longestMs = 0;
     float unevenMs = 0;        ///< how much a frame's time differs from the one before, on average
+    float presentUnevenMs = 0; ///< the same for the time between two presents: pictures that come in pairs
     float motionMs = 0;        ///< the size of the motion error, on average
     float motionMostMs = 0;    ///< and at most
     bool gpuTimed = false;     ///< whether there are GPU times

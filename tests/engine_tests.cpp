@@ -6201,9 +6201,13 @@ static void testFrameReport() {
     for (int i = 0; i < 10; ++i) {
         turns[i].game = i % 2 ? 15.0f : 5.0f;
         turns[i].motionError = i % 2 ? 4.0f : -4.0f;
+        turns[i].present = i % 2 ? 20.0f : 4.0f;  // the pictures come in pairs
     }
     const perf::FrameReport uneven = perf::frameReport(turns);
     CHECK(near(uneven.frameMs, 10) && near(uneven.unevenMs, 10) && near(uneven.longestMs, 15) && near(uneven.motionMs, 4) && near(uneven.motionMostMs, 4));
+    CHECK(near(uneven.average.present, 12) && near(uneven.presentUnevenMs, 16));
+    // a card that is busy nearly all the time is the limit, whatever the main thread waited for
+    CHECK(of(1, 0, 15, 0, 15, 1).limit == Limit::Gpu);
 }
 
 static void testPerformance() {

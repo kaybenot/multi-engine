@@ -402,8 +402,11 @@ void ProfilerEditor::drawFrameGraph() {
     };
     if (inParts)
         for (size_t k = 0; k < std::size(parts); ++k) {
-            ImGui::SameLine();
             const float side = ImGui::GetFontSize() * 0.6f;
+            ImGui::SameLine();
+            // a name that no longer fits goes to the next line
+            const float width = side + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(parts[k].name).x;
+            if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
             const ImVec2 at = ImGui::GetCursorScreenPos();
             const float down = (ImGui::GetFrameHeight() - side) * 0.5f;
             ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, at.y + down), ImVec2(at.x + side, at.y + down + side), ui::seriesColor(static_cast<int>(k)));
