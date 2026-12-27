@@ -103,8 +103,8 @@ def rest():
             if not gi: still = (map1, map4)
             files = [path(name, e) for e in ('-series.jpg', '-map.png', '.png')]
             low, high = map(int, (np.argmin([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]]), np.argmax([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]])))
-            m.sheet([images[low], images[high]] + images[::4], files[0], 2, 1200, labels=['worst spot dark', 'worst spot bright'] + [f'{i} s' for i in range(0, 24, 4)], marks=up['at'][:3]); m.heat(map4, files[1]); images[0].save(files[2])
-            note('Spots at rest', name, 'worst < 3 L*, brightened 4x: no spot of 4 L*', plain['worst'] < 3 and up['spots'] == 0, dict(plain=plain, brightened=up), files, control=not gi)
+            m.sheet([images[low], images[high]] + images[::4], files[0], 2, 1200, labels=['worst spot dark', 'worst spot bright'] + [f'{i} s' for i in range(0, 24, 4)], marks=up['at']); m.heat(map4, files[1]); images[0].save(files[2])
+            note('Spots at rest', name, 'worst < 3 L*, brightened 4x: no spot of 4 L*', plain['worst'] < 3 and up['places'] == 0, dict(plain=plain, brightened=up), files, control=not gi)
 
 PATHS = dict(turn=(look((-3.0, 1.7, -1.0), (6, 2.2, 0.5)), 'turn=-60', 3.0),      # out of the sunny court towards the dark aisle and door
              columns=(look((-9.0, 1.7, -4.9), (-9.0, 1.9, 5)), 'side=1.5', 8.0),   # along the columns, looking across the court

@@ -53,17 +53,20 @@ def components(mask):
 def spots(series, gain=1.0, still=None, step=3.0):
     """Spots that come and go while nothing moves. For every block, how far its color travels over the series (after smoothing over 3 x 3
     blocks, and without a change of the whole picture, which is the exposure's). still: the same from a run without the light under test;
-    where that moves too (leaves in the wind), it is taken off. Returns the worst travel in L*, how many blocks travel more than `step`,
-    how many separate spots that makes, and the map."""
+    where that moves too (leaves in the wind), it is taken off. Returns the worst travel in L*, how much of the picture travels more than
+    `step`, in how many separate places (near spots merge: go by the percentage), and the map."""
     labs = []
     for rgb in series:
         labs.append(smooth(lab(rgb, gain)))
     s = np.stack(labs); s[..., 0] -= np.median((s[..., 0] - s[0, ..., 0]).reshape(len(s), -1), 1)[:, None, None]
     d = s.max(0) - s.min(0); travel = np.sqrt(d[..., 0] ** 2 + (0.5 * d[..., 1]) ** 2 + (0.5 * d[..., 2]) ** 2)
     if still is not None: travel = np.maximum(travel - 1.5 * dilate_max(still), 0)
-    c = components(travel > step)
-    return dict(worst=round(float(travel.max()), 1), blocks=int((travel > step).sum()), spots=sum(1 for n, _, _ in c if n >= 2),
-                at=[(p[1] * N, p[0] * N) for _, p, _ in c[:5]]), travel
+    c = components(travel > step); left = travel.copy(); at = []
+    for _ in range(6):  # the worst places, not close to each other
+        y, x = np.unravel_index(int(left.argmax()), left.shape)
+        if left[y, x] <= step: break
+        at.append((int(x) * N + N // 2, int(y) * N + N // 2)); left[max(0, y - 8):y + 9, max(0, x - 8):x + 9] = 0
+    return dict(worst=round(float(travel.max()), 1), percent=round(float((travel > step).mean() * 100), 2), places=sum(1 for n, _, _ in c if n >= 2), at=at), travel
 
 def dilate_max(a, r=1):
     p = np.pad(a, r, 'edge'); k = 2 * r + 1
@@ -113,10 +116,11 @@ def texture(im, n=64):
     return np.sqrt(v), (c(1, 1) - c(1, -1)) / v
 
 def stripes(im, without):
-    """(how much stronger the fine detail got, how much further it leans to a diagonal): the worst twentieth of the blocks that are plain
-    without the upscaler."""
+    """(how much stronger the fine detail got, how much further it leans to a diagonal): the worst twentieth, and the third worst, of the
+    blocks that are plain without the upscaler."""
     (a, la), (b, lb) = texture(im), texture(without); at = plain(without)
-    return round(float(np.percentile((np.maximum(a, 1.5) / np.maximum(b, 1.5))[at], 95)), 2), round(float(np.percentile(np.abs(la - lb)[at & (a > 1)], 95)) if (at & (a > 1)).sum() > 20 else 0.0, 2)
+    lean = np.sort(np.abs(la - lb)[at & (a > 1)])[::-1]  # (dashes may cover a hand's breadth of one pillar only: the third worst block)
+    return round(float(np.percentile((np.maximum(a, 1.5) / np.maximum(b, 1.5))[at], 95)), 2), round(float(lean[2]), 2) if len(lean) > 20 else 0.0
 
 def plain(without, n=64):
     """The blocks that are plain stone or cloth without the upscaler. In leaves an upscaler rightly draws more than TAA does."""
