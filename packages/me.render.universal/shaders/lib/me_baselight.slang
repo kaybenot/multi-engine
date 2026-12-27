@@ -209,8 +209,9 @@ struct MEBasePlace
     bool mapped;  // its light is in the lightmaps
 #endif
 };
-// `seen`: the camera sees it (not a place that a ray met).
-MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS, bool seen = true)
+// `side`: 1: the camera sees it, there is free air towards it; 0: a place that a ray met; -1: the other side of something thin that
+// the camera sees (what shines through it), the free air is away from the camera.
+MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS, float side = 1.0)
 {
     MEBasePlace place;
     place.light = b;
@@ -228,10 +229,8 @@ MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS, bool 
         return place;
     }
 #endif
-    float3 toViewer = 0.0;
-    if (seen)
-        toViewer = meFrame.cameraPos.w > 0.5 ? -meFrame.cameraDir.xyz * 1e3 : (meFrame.cameraPos.xyz - positionWS) * 0.5;
-    place.probes = meProbesAt(positionWS, normalWS, toViewer);
+    const float3 toViewer = meFrame.cameraPos.w > 0.5 ? -meFrame.cameraDir.xyz * 1e3 : (meFrame.cameraPos.xyz - positionWS) * 0.5;
+    place.probes = meProbesAt(positionWS, normalWS, toViewer * side);
     return place;
 }
 
