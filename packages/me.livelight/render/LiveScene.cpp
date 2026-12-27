@@ -121,6 +121,8 @@ void LiveScene::shutdown() {
 }
 
 void LiveScene::nextFrame() {
+    // nobody asked for the scene for a while: its structures were let go, and what is built first is no hall without its walls
+    if (frame_ + kForgetFrames <= device_->frameNumber()) complete_ = false;
     frame_ = device_->frameNumber();
     nextSlot_ = 0;
     trianglesLeft_ = settings_.trianglesPerFrame;
@@ -293,6 +295,7 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
     waiting_.clear();
     inside_.clear();
     moved_.clear();
+    grouped_ = 0;
     for (size_t i = 0; i < items.size(); ++i) {
         const bool near = all.near[i] != 0;
         Kept& k = all.now[i];
@@ -330,11 +333,16 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
         }
         if (k.joined.group && staysInGroup(k, m, items[i], static_cast<uint32_t>(i))) {
             groups_[k.joined.group - 1]->near |= near;
+            k.waited = false;
+            ++grouped_;
             continue;
         }
         if (!near) continue;
         m.placed = frame_;
-        if (!there(m)) waiting_.push_back(static_cast<uint32_t>(i));
+        // (a door whose tree comes some frames after it shut: only then does the light change)
+        if (there(m) && k.waited && complete_) moved_.push_back({{k.position[0], k.position[1], k.position[2]}, k.radius});
+        k.waited = !there(m);
+        if (k.waited) waiting_.push_back(static_cast<uint32_t>(i));
         inside_.push_back(static_cast<uint32_t>(i));
     }
     replaced_ = !first && asked > 0 && seen * 2 < asked;
@@ -689,13 +697,25 @@ bool LiveScene::stillThere(const ShownList& shown) const {
 
 // What comes later, a few objects at a time, is something that moved: the patches around it wake.
 void LiveScene::seeWhetherComplete(size_t objects) {
-    constexpr uint32_t kPatience = 240;  // frames: a mesh there is no memory for never comes
-    if (complete_ && replaced_ && stats_.waiting * 2 > objects) complete_ = false;
-    if (complete_) return;
-    ++incomplete_;
+    constexpr uint32_t kLoading = 1200, kStopped = 20;  // frames
+    constexpr uint32_t kPatience = 240;  // frames in which nothing came: a mesh there is no memory for never does
+    if (complete_ && stats_.waiting * 2 > objects) complete_ = false;  // (another map)
+    if (complete_) {
+        // Still loading: what was there first was whole, but it was not all. When no more comes, light begins anew (LiveLight asks
+        // whether the scene has just become complete).
+        ++sinceComplete_;
+        unchanged_ = objects == objectsBefore_ ? unchanged_ + 1 : 0;
+        objectsBefore_ = objects;
+        if (sinceComplete_ < kLoading && unchanged_ == kStopped && objects * 4 > objectsThen_ * 5) complete_ = false;
+        return;
+    }
+    incomplete_ = stats_.waiting < waitingBefore_ ? 0 : incomplete_ + 1;
+    waitingBefore_ = stats_.waiting;
     if ((objects > 0 && stats_.waiting == 0) || (incomplete_ > kPatience && stats_.waiting * 10 <= objects)) {
         complete_ = true;
         incomplete_ = 0;
+        sinceComplete_ = unchanged_ = 0;
+        objectsThen_ = objectsBefore_ = objects;
     }
 }
 
@@ -887,7 +907,8 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         if (m.structure) builds.push_back({m.structure, {geometry}});
     }
 
-    seeWhetherComplete(inside_.size() + groundHere_.size());
+    // (what is in a group counts as before: a building that was joined is not another map)
+    seeWhetherComplete(inside_.size() + grouped_ + groundHere_.size());
     if (!waiting_.empty()) std::erase_if(inside_, [&](uint32_t i) { return !kept[i].entry->structure; });
 
     // --- one of the planned groups

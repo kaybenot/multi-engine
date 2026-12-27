@@ -183,6 +183,24 @@ Sponza without textures (one color per part), a side aisle, against the path tra
 - A still picture became a little less calm (blocks of 16 pixels at 256 x 144: 0.8 to 1.0 % typically). In motion nothing changed (`gi_motion`, paths `columns` and `turn`).
 - At night, with 22 lanterns and no sky, the light was right before too: the typical block at 1.06 of the truth, at different exposures. What is dark there is dark.
 
+### Dark halls
+
+A closed corner of Sponza (the red door), which the sun reaches only after several bounces, came out 1.4 to 1.9 stops too dark on a graphics card. The surface cache was right there. Light by regions of the picture over the path tracer's, stops (sky and sun as in the demo, *High*, EV 4, software driver, 140 frames, then 40 measured):
+
+| limit for a bright sample | left wall | right wall | floor | vault | wavering at rest, typical / one in 100 |
+|---|---|---|---|---|---|
+| 5 x mean + 8 x noise (before) | -1.05 | -0.86 | -0.35 | +0.70 | 3.4 / 30 % |
+| **9 x mean + 16 x noise** | -0.38 | -0.09 | +0.08 | +0.79 | 5.3 / 29 % |
+| 17 x mean + 32 x noise | -0.19 | -0.03 | +0.11 | +0.79 | 6.6 / 36 % |
+| none | -0.02 | -0.04 | +0.20 | +0.50 | 9.1 / 84 % |
+
+- **The accumulation cut the light off.** It limits a sample that stands far out of what the pixel knows, against dots. Where one ray in some hundreds brings home most of the light, that is most of the light. The noise it goes by is that of samples already cut, so it never learns. The limit is now twice as wide for a ray per pixel (`ExtensionTracing::brightSample`); screen space and the surface cache keep theirs.
+- **The typical block hid it**: the vault is too bright, the walls were too dark, the middle looked right. Compare regions.
+- **Test**: `livelight_tests --only spot`, a dark room with a 25 cm hole in its roof: 0.70 of the path tracer's light (0.55 before, 0.76 without any limit), and it stands as still as before.
+- The vault is still up to 0.8 stops too bright; why is open.
+- Not the cause, each worth 0.2 stops at most: the size of the picture, the quality, ambient occlusion, light taken from the last picture.
+- Tried and dropped: averaging bright rays of the cache on their own over 128 frames (0.1 stops more, and a slow start); letting the noise learn from uncut samples (calm, but a third of the light; with the wider limit, squares on a step).
+
 ## 10. Not covered
 
 - **Particle lights** light hits only where the hit is on the screen.

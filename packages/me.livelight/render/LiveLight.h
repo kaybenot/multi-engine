@@ -27,7 +27,7 @@ public:
     static std::string unavailable(const rhi::Caps& caps);
 
 private:
-    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchUpdate, PatchFilter, PatchGather, PatchReflect, PassCount };
+    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchPlan, PatchShoot, PatchUpdate, PatchFilter, PatchGather, PatchReflect, PassCount };
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
@@ -79,7 +79,7 @@ private:
 
     // the cache
     Buffer keys_, places_, requests_, arguments_;
-    Buffer patchData_, patchGuides_;  // what the surface cache knows besides (else a few bytes, to have something bound)
+    Buffer patchData_, patchGuides_, patchWork_, patchFound_;  // what the surface cache knows besides (else a few bytes, to have something bound)
     bool withPatches_ = false;
     uint32_t placeCount_ = 0, listSize_ = 0;
     bool clear_ = true;          // its content is no one's
@@ -107,6 +107,7 @@ private:
     void switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift, float (&out)[8][4]);
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update
+    bool wasComplete_ = false;       // the scene, then
     std::vector<Guide> guides_;
     size_t nextGuide_ = 0;
     std::shared_ptr<View> view_;     // of the render() that is recording

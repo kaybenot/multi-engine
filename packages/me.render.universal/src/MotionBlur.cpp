@@ -57,6 +57,9 @@ RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, c
     p.shutter[0] = shutter.ofFrame;
     p.shutter[1] = shutter.ofPast;
     p.shutter[2] = std::clamp(mb.maxVelocity, 1.0f, kLongest) * static_cast<float>(d.height) / 1080.0f;
+    // (SMAA and FXAA smooth the finished picture, after this)
+    const bool samples = q.antiAliasing == AntiAliasing::MSAA2 || q.antiAliasing == AntiAliasing::MSAA4 || q.antiAliasing == AntiAliasing::MSAA8;
+    p.shutter[3] = q.antiAliasing == AntiAliasing::TAA ? 2.0f : samples ? 1.0f : 0.0f;
     rhi::Buffer ub;
     uint64_t uo;
     if (!uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return color;
@@ -75,12 +78,14 @@ RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, c
     g.addPass("Blur Velocity", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.read(motion);
         b.read(depth);
+        b.read(color);
         b.write(ways, RGUsage::StorageWrite);
         b.write(tiles, RGUsage::StorageWrite);
         return [=](RGContext& c) {
             ScreenBindings s;
             s.textures[0] = c.view(motion);
             s.textures[1] = c.view(depth);
+            s.textures[2] = c.view(color);
             s.storage[0] = c.view(ways);
             s.storage[1] = c.view(tiles);
             dispatch(c, velocity, s, tilesX, tilesY);

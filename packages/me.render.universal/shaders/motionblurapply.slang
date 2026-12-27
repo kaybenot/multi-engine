@@ -5,7 +5,7 @@
 
 [[vk::binding(0, 0)]] ConstantBuffer<MotionBlurParams> blur;
 [[vk::binding(1, 0)]] Sampler2D picture;
-[[vk::binding(2, 0)]] Sampler2D velocities;  // xy = pixels while the shutter is open, z = distance (m)
+[[vk::binding(2, 0)]] Sampler2D velocities;  // xy = pixels while the shutter is open, z = distance (m), w = where its color comes from
 [[vk::binding(3, 0)]] Sampler2D tiles;       // the longest way that reaches here
 
 struct Varyings
@@ -15,6 +15,13 @@ struct Varyings
 };
 
 float4 velocityAt(float2 position) { return ME_LOAD(velocities, int3(clamp(int2(position), int2(0, 0), int2(blur.output.xy) - 1), 0)); }
+
+// The color at a place: beside a twig that moves another way that of the wall further on, see colorFrom() in motionblur.slang.
+float3 colorAt(float2 position, float4 velocity)
+{
+    int from = int(velocity.w + 0.5);
+    return picture.SampleLevel((position + float2(from / 64 - 16, from % 64 - 16)) * blur.output.zw, 0).rgb;
+}
 
 static const int ME_BLUR_PAIRS = 32;  // samples to each side at most
 
@@ -42,7 +49,7 @@ float4 along(float2 position, float2 way, float own, float depth, bool wantNear,
         {
             float2 p = position + (side == 0 ? to : -to);
             float4 v = velocityAt(p);
-            color[side] = picture.SampleLevel(p * blur.output.zw, 0).rgb;
+            color[side] = colorAt(p, v);
             float near = nearerBy(v.z, depth);
             speed[side] = abs(dot(v.xy, direction)) * 0.5;
             sampleDepth[side] = v.z;
@@ -82,7 +89,7 @@ float4 psMotionBlur(Varyings v) : SV_Target
         return sharp;
     float4 self = velocityAt(position);
     float own = length(self.xy);
-    float3 color = sharp.rgb;
+    float3 color = colorAt(position, self);
     // moves with everything around it (the camera turns): one way for all
     bool together = length(self.xy - longest) < 0.1 * longestLength + 1.0;
     if (own >= 1.0)

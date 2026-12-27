@@ -167,6 +167,7 @@ private:
         // this frame
         float distance = 0;
         bool valid = false, posed = false, moves = false, seen = false;
+        bool waited = false;  // for its structure, in the last frame
     };
     struct Items {
         std::vector<Kept> now, last;  // last: only filled when items changed their places in the list
@@ -204,6 +205,7 @@ private:
     uint32_t frameIndex_ = 0;
     Settings settings_;
     std::vector<uint32_t> inside_;               // items in the scene, without characters and groups: their order there
+    size_t grouped_ = 0;                         // items that stand in a group
     std::vector<std::unique_ptr<Group>> groups_;  // (empty places are used again)
     std::unordered_map<uint64_t, Joined> joined_;  // by partOf(): which group an object is in
     uint64_t groupsMade_ = 1;                    // changes with groups_
@@ -228,7 +230,10 @@ private:
     bool replaced_ = false;
     // without ray tracing units
     bool ownTree_ = false, complete_ = false;
-    uint32_t incomplete_ = 0;  // frames
+    uint32_t incomplete_ = 0;  // frames in which nothing came
+    uint32_t waitingBefore_ = 0;
+    uint32_t sinceComplete_ = 0, unchanged_ = 0;  // frames
+    size_t objectsThen_ = 0, objectsBefore_ = 0;
     LiveTree trees_;
     const LiveTree::Scene* tree_ = nullptr;  // this view's
     bool uploadGround(rhi::CommandList& cmd, GroundMesh& g);
