@@ -161,8 +161,14 @@ def scene_light(im, ev):
 def truth():
     """The light against a path tracer's picture of the same place (truth.npz, made in the cloud: the demo's geometry with every
     material's average color, sun and sky as at noon). Sunlit places, which no GI method changes much, give the scale."""
-    known = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'truth.npz')); scale = None; light = {}
+    known = np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'truth.npz'))
     plain = ',tone=0,colorAdjustments.contrast=0,colorAdjustments.saturation=0,bloom=0,vignette.intensity=0,exposure.compensation=0'
+    fit = []  # sunlit stone in three places, bright enough that no pixel is cut off
+    for view in ('arcade', 'tree', 'gallery'):
+        do(settings(**HIGH, gi=3, giQuality=1, fog=0) + plain + ',exposure.minEV=17,exposure.maxEV=17,' + pose(VIEWS[view])); wait(9); L = scene_light(shot()[0], 17); t = known[view]; h, w = L.shape
+        n = np.asarray(Image.fromarray(t).resize((w, h), Image.BOX)); low, high = (np.asarray(Image.fromarray(f).resize((w, h), Image.BOX)) for f in (-m.dilate_max(-t), m.dilate_max(t)))
+        even = (n > 0.3 * known['sunlit']) & (low > 0.6 * n) & (high < 1.6 * n) & np.isfinite(L); fit.append(L[even] / n[even]); print('scale from', view, int(even.sum()), 'blocks', np.percentile(fit[-1], [10, 50, 90]).round() if even.sum() else '', flush=True)
+    scale = float(np.median(np.concatenate(fit))); print('scale', scale, '(sun 110000 lux over 3.5 in the path tracer: 31400 without the air)', flush=True)
     for view in ('arcade', 'tree', 'gallery', 'aisle', 'door'):
         t = np.kron(known[view], np.ones((1, 1)))
         for gi, q in [(0, 0), (2, 2), (2, 0), (3, 1), (3, 2), (4, 2)]:
@@ -171,8 +177,8 @@ def truth():
             for i, ev in enumerate((14, 11, 8, 5)):
                 do(settings(**HIGH, gi=gi, giQuality=q, fog=0) + plain + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(VIEWS[view])); wait(9 if i == 0 else 3.5); got.append(scene_light(shot()[0], ev))
             with np.errstate(all='ignore'): demo = np.nanmean(np.stack(got), 0)
-            h, w = demo.shape; ref = np.asarray(Image.fromarray(t.astype(np.float32)).resize((w, h), Image.BOX)); light[view, gi, q] = demo
-            if scale is None: sunny = ref > 0.25 * np.percentile(ref, 99.5); scale = float(np.nanmedian((demo / ref)[sunny])); print('scale', scale, 'from', int(sunny.sum()), 'blocks', flush=True)
+            h, w = demo.shape; ref = np.asarray(Image.fromarray(t.astype(np.float32)).resize((w, h), Image.BOX))
+            np.save(path(f'light {called(gi, q)} {view}', '.npy'), demo.astype(np.float32))
             shade = ref < 0.1 * known['sunlit']; a, b = m.smooth(np.nan_to_num(demo, nan=0)), m.smooth(ref * scale); d = np.log2(np.maximum(a, 0.02) / np.maximum(b, 0.02)); use = shade & (b > 0.3)
             if use.sum() < 30: note('Against the path tracer', f'{called(gi, q)}, {view}', '', True, dict(blocks=int(use.sum()), median_light=float(np.median(b))), control=True); continue
             v = dict(middle=round(float(np.median(d[use])), 2), darkest_tenth=round(float(np.percentile(d[use], 10)), 2), brightest_tenth=round(float(np.percentile(d[use], 90)), 2), blocks=int(use.sum()))
