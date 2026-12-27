@@ -73,6 +73,9 @@ public:
     bool init(const AppWindowSettings& settings, std::string* error);
     void shutdown();
 
+    // Before pollEvents(): waits for the GPU as endFrame() would have to, so that the frame is made from input read after
+    // the wait instead of before it. Returns how long it took in milliseconds (0: the GPU was not the limit).
+    double waitForFrame();
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);

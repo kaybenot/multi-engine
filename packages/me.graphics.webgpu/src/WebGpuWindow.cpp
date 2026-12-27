@@ -96,6 +96,7 @@ public:
         return !state.active;
     }
 #endif
+    double waitForFrame() override { return device_.waitForFrame(); }
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override { return device_.beginFrame(commands, frameIndex); }
     void endFrame(ImDrawData* ui) override {
         device_.endFrame([ui](WGPURenderPassEncoder pass) {
