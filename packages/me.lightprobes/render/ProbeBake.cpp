@@ -56,6 +56,7 @@ struct Leaf {  // a brick
 // What a probe gets of one source of distant light.
 struct Answer {
     float l0[3] = {}, l1[3] = {};  // L1: of the luminance
+    float noise = 0.0f, paths = 0.0f;
 };
 
 struct Sample {
@@ -67,7 +68,8 @@ struct Sample {
     uint32_t free = 0;      // DistanceResult::free
     uint32_t map = kNone;   // of Work::maps; none: nothing is near
     Vec3 moved;
-    float noise = 0.0f;
+    float noise = 0.0f;                   // of `light`, and of the lamps' alone
+    float lampNoise = 0.0f, paths = 0.0f;
     ProbeBake::Light light;
 };
 
@@ -181,6 +183,9 @@ struct ProbeBake::Work {
     std::mutex mutex;                      // maps and `moved`, while several portions are looked at
     std::vector<Leaf> leaves;
     Places leafAt[kMostLevel + 1];
+    std::vector<uint32_t> traced;          // which of `dark` get paths now
+    std::vector<std::vector<uint32_t>> again;  // per kind of light: which of them get more in the next round
+    float usualLight = 0.0f;               // the average of those
     std::vector<uint32_t> fresh, moved, dark;  // samples that were not looked at yet; those moved off surfaces; those without light
     std::atomic<int> busy = 0;             // pieces of work on other threads
     std::shared_ptr<ProbeGrid> grid;
@@ -260,6 +265,7 @@ struct ProbeBake::Work {
                         s.lit = true;
                         s.light = samples[o].light;
                         s.noise = samples[o].noise;
+                        s.lampNoise = samples[o].lampNoise;
                         if (answersEach) {
                             lamps.push_back(lamps[o]);
                             for (size_t a = 0; a < answersEach; ++a) answers.push_back(answers[o * answersEach + a]);
@@ -326,11 +332,15 @@ struct ProbeBake::Work {
         }
     }
     void listDark() {
+        rounds = 0;
         dark.clear();
         for (const uint32_t i : fresh) {
             Sample& s = samples[i];
             s.lit = s.lit && !s.inWall && lengthSq(s.moved) == 0.0f;
-            if (!s.lit && !s.inWall) dark.push_back(i);
+            if (s.lit || s.inWall) continue;
+            dark.push_back(i);
+            s.paths = s.lampNoise = 0.0f;  // (what it took over from a larger brick was measured elsewhere)
+            for (size_t a = 0; a < answersEach; ++a) answers[i * answersEach + a] = {};
         }
     }
     Light lightOf(const TraceResult& r) const {
@@ -339,31 +349,36 @@ struct ProbeBake::Work {
         for (int a = 0; a < 3; ++a) l.l1[a] = (r.along[0] * axes[a].x + r.along[1] * axes[a].y + r.along[2] * axes[a].z) * 2.0f;
         return l;
     }
-    // One kind of light (0: the scene's own lamps, or all there is; then the distant sources).
-    void takeLight(size_t first, const std::vector<TraceResult>& results, size_t pass, const std::vector<Vec3>& colors) {
+    // One kind of light (0: the scene's own lamps, or all there is; then the distant sources) at the probes `traced`, a portion of
+    // them, with `count` paths more than they had.
+    void takeLight(size_t first, const std::vector<TraceResult>& results, size_t kind, uint32_t count) {
+        const float now = static_cast<float>(count);
         for (size_t i = 0; i < results.size(); ++i) {
-            const uint32_t at2 = dark[first + i];
-            Sample& s = samples[at2];
+            const uint32_t at2 = traced[first + i];
             const TraceResult& r = results[i];
             const Light l = lightOf(r);
-            if (pass == 0) {
-                s.light = l;
-                s.noise = r.noise;
-                s.lit = true;
-                if (answersEach) lamps[at2] = l;
+            if (kind == 0) {
+                Sample& s = samples[at2];
+                Light& to = answersEach ? lamps[at2] : s.light;
+                const float k = now / (s.paths + now), rest = 1.0f - k;
+                to.l0 = to.l0 * rest + l.l0 * k;
+                for (int a = 0; a < 3; ++a) to.l1[a] = to.l1[a] * rest + l.l1[a] * k;
+                s.lampNoise = std::hypot(s.lampNoise * rest, r.noise * k);
+                s.paths += now;
+                if (r.back > kDeepInside) s.inWall = true;
             } else {
-                Answer& a = answers[at2 * answersEach + pass - 1];
-                const Vec3 c = colors[pass - 1];
-                a = {{l.l0.x, l.l0.y, l.l0.z}, {luminance(l.l1[0]), luminance(l.l1[1]), luminance(l.l1[2])}};
-                const auto times = [&](Vec3 v) { return Vec3{v.x * c.x, v.y * c.y, v.z * c.z}; };
-                s.light.l0 = s.light.l0 + times(l.l0);
-                for (int k = 0; k < 3; ++k) s.light.l1[k] = s.light.l1[k] + times(l.l1[k]);
-                s.noise = std::sqrt(s.noise * s.noise + r.noise * r.noise * luminance(c) * luminance(c));
+                Answer& to = answers[at2 * answersEach + kind - 1];
+                const float k = now / (to.paths + now), rest = 1.0f - k;
+                const float l0[3] = {l.l0.x, l.l0.y, l.l0.z};
+                for (int a = 0; a < 3; ++a) {
+                    to.l0[a] = to.l0[a] * rest + l0[a] * k;
+                    to.l1[a] = to.l1[a] * rest + luminance(l.l1[a]) * k;
+                }
+                to.noise = std::hypot(to.noise * rest, r.noise * k);
+                to.paths += now;
             }
-            if (r.back > kDeepInside) s.inWall = true;
         }
     }
-
     // ---------------------------------------------------------------- which probes see each other
     // Neighbours of one level (at most one step apart each way). Asked from both: a surface may be met from one side only.
     bool sees(uint32_t a, uint32_t b) const {
@@ -380,6 +395,147 @@ struct ProbeBake::Work {
                     if (dx || dy || dz)
                         if (const uint32_t n = find(s.level, s.at + Place{dx, dy, dz} * step); n != kNone) f(n, dx, dy, dz);
     }
+    // Every kind was traced: what the probes get of all of them today.
+    void addLight(const std::vector<Vec3>& colors) {
+        for (const uint32_t i : dark) {
+            Sample& s = samples[i];
+            s.lit = true;
+            s.noise = s.lampNoise;
+            if (answersEach) s.light = lamps[i];
+            for (size_t k = 0; k < answersEach; ++k) {
+                const Answer& a = answers[i * answersEach + k];
+                const Vec3 c = colors[k], l0{a.l0[0] * c.x, a.l0[1] * c.y, a.l0[2] * c.z};
+                const float whole = luminance({a.l0[0], a.l0[1], a.l0[2]});
+                s.light.l0 = s.light.l0 + l0;
+                for (int d = 0; d < 3 && whole > 0.0f; ++d) s.light.l1[d] = s.light.l1[d] + l0 * (a.l1[d] / whole);
+                s.noise = std::hypot(s.noise, a.noise * luminance(c));
+            }
+        }
+        double sum = 0.0;
+        for (const uint32_t i : dark) sum += static_cast<double>(luminance(samples[i].light.l0));
+        usualLight = dark.empty() ? 0.0f : static_cast<float>(sum / static_cast<double>(dark.size()));
+    }
+    std::vector<Vec3> colorsNow() const {
+        std::vector<Vec3> colors;
+        if (!answersEach) return colors;
+        const render::DistantLight& day = settings.day;
+        std::vector<float> weights;
+        render::sunWeights(settings.suns, day.toSun, weights);
+        colors = {day.up, day.horizon, day.down};
+        for (const float k : weights) colors.push_back(day.sun * k);
+        return colors;
+    }
+    // One kind of light at a probe, all of its numbers in the order of pack().
+    struct Part {
+        float* v[4] = {};  // three each; the lamps' L1 is in color, that of the others the luminance: v[1] only
+        float noise = 0.0f;
+        float bright() const { return luminance({v[0][0], v[0][1], v[0][2]}); }
+    };
+    Part part(uint32_t i, size_t kind) {
+        Part p;
+        if (kind == 0) {
+            Light& l = answersEach ? lamps[i] : samples[i].light;
+            p.v[0] = &l.l0.x;
+            for (int a = 0; a < 3; ++a) p.v[a + 1] = &l.l1[a].x;
+            p.noise = samples[i].lampNoise;
+        } else {
+            Answer& a = answers[i * answersEach + kind - 1];
+            p.v[0] = a.l0;
+            p.v[1] = a.l1;
+            p.noise = a.noise;
+        }
+        return p;
+    }
+    // Calls f(another, how much it counts) for the probes around one that it sees and whose light is known; and for itself.
+    template <class F>
+    void company(uint32_t i, F&& f) const {
+        f(i, 1.0f);
+        around(samples[i], [&](uint32_t n, int dx, int dy, int dz) {
+            if (samples[n].lit && !samples[n].inWall && sees(i, n)) f(n, 1.0f / static_cast<float>(dx * dx + dy * dy + dz * dz));
+        });
+    }
+    // The probes whose light of a kind is still too uncertain: in dark places a few paths bring all of it, and neighbours come out
+    // red, green and black. A probe that found none of them knows nothing of its error, so its neighbours are asked too. Its share
+    // in the light of today counts, and four times less what it is by itself (another hour of the day). Down to a hundred thousandth
+    // of what is usual: eyes and exposure get used to the dark.
+    void findNoisy(bool again2) {
+        const std::vector<Vec3> colors = colorsNow();
+        again.assign(1 + answersEach, {});
+        JobSystem::instance().parallelFor(again.size(), 1, [&](size_t begin2, size_t end, unsigned) {
+            for (size_t kind = begin2; kind < end; ++kind) {
+                const float strength = kind ? luminance(colors[kind - 1]) : 1.0f, least = usualLight * 1e-5f;
+                for (const uint32_t i : dark) {
+                    if (samples[i].inWall) continue;
+                    float error = 0.0f, own = 0.0f, all = 0.0f, total = 0.0f, most2 = 0.0f;
+                    company(i, [&](uint32_t n, float w) {
+                        const Part p = part(n, kind);
+                        error += p.noise * p.noise * w;
+                        own += p.bright() * w;
+                        most2 = std::max(most2, p.bright());
+                        all += luminance(samples[n].light.l0) * w;
+                        total += w;
+                    });
+                    // (where nobody found any light it may still be there: one path that brings a tenth of what is usual. A second round
+                    // tells; places that are shut off get no more)
+                    const float paths = kind ? answers[i * answersEach + kind - 1].paths : samples[i].paths;
+                    const float unseen = most2 > 0.0f || !again2 ? 0.1f * usualLight / std::max(paths, 1.0f) : 0.0f;
+                    const float off = std::max(std::sqrt(error / total) * strength, unseen);
+                    const bool noisy = off > settings.noise * (all / total + least) || off > 4.0f * settings.noise * (own / total * strength + least);
+                    if (noisy) again[kind].push_back(i);
+                }
+            }
+        });
+    }
+    // What is still uncertain leans on the probes around it, the more its own error is of how much they really differ.
+    void share() {
+        std::vector<float> all;
+        for (size_t kind = 0; kind <= answersEach; ++kind) {
+            const size_t many = kind ? 6 : 12;
+            all.assign(dark.size() * many, 0.0f);
+            JobSystem::instance().parallelFor(dark.size(), 256, [&](size_t begin2, size_t end, unsigned) {
+                for (size_t k = begin2; k < end; ++k) {
+                    const uint32_t i = dark[k];
+                    const Part own = part(i, kind);
+                    float* to = &all[k * many];
+                    for (size_t c = 0; c < many; ++c) to[c] = own.v[c / 3][c % 3];
+                    if (samples[i].inWall) continue;
+                    float mean[12] = {}, error = 0.0f, square = 0.0f, bright = 0.0f, total = 0.0f;
+                    company(i, [&](uint32_t n, float w) {
+                        const Part p = part(n, kind);
+                        for (size_t c = 0; c < many; ++c) mean[c] += p.v[c / 3][c % 3] * w;
+                        const float b = p.bright();
+                        bright += b * w;
+                        square += b * b * w;
+                        error += p.noise * p.noise * w;
+                        total += w;
+                    });
+                    bright /= total;
+                    error = std::max(error / total, own.noise * own.noise);
+                    if (!(error > 4e-4f * bright * bright)) continue;  // (2 %)
+                    const float apart = std::max(square / total - bright * bright - error, 0.0f), lean = error / (error + apart);
+                    for (size_t c = 0; c < many; ++c) to[c] += (mean[c] / total - to[c]) * lean;
+                }
+            });
+            for (size_t k = 0; k < dark.size(); ++k) {
+                const Part own = part(dark[k], kind);
+                for (size_t c = 0; c < many; ++c) own.v[c / 3][c % 3] = all[k * many + c];
+            }
+        }
+    }
+    // Every kind of light was traced once more. `refine`: is it enough, or who needs more?
+    bool refine = false;
+    uint32_t rounds = 0;
+    void endRound() {
+        addLight(colorsNow());
+        again.clear();
+        if (refine) findNoisy(rounds > 0);
+        ++rounds;
+        if (std::any_of(again.begin(), again.end(), [](const auto& list) { return !list.empty(); })) return;
+        again.clear();
+        share();
+        addLight(colorsNow());
+    }
+
     // The probes around one inside a wall: true when they fall into groups that do not see each other, so on both sides of it.
     bool onBothSides(const Sample& s) const {
         uint32_t found[26];
@@ -406,7 +562,24 @@ struct ProbeBake::Work {
             }
         return groups > 1;
     }
-    std::vector<uint8_t> between;  // per sample inside a wall: probes stand on both sides of it
+    std::vector<uint8_t> between;  // per sample inside a wall: what is around it is not one place, so what it took over from there is nobody's
+    std::vector<float> levels;     // per sample 1 + answersEach: how bright each kind of light is there
+    std::vector<float> usual;      // the same over all of them
+    // The probes around one inside something are not alike: the sunlit side of a pillar and its shaded one see each other past it,
+    // and have different light for all that.
+    bool betweenLights(uint32_t i) const {
+        const size_t kinds = usual.size();
+        for (size_t k = 0; k < kinds; ++k) {
+            float least = 1e30f, most2 = 0.0f;
+            around(samples[i], [&](uint32_t n, int, int, int) {
+                if (!samples[n].wanted || samples[n].inWall) return;
+                least = std::min(least, levels[n * kinds + k]);
+                most2 = std::max(most2, levels[n * kinds + k]);
+            });
+            if (most2 - least > 0.75f * most2 + 0.05f * usual[k]) return true;
+        }
+        return false;
+    }
     bool guardedCell(uint32_t level, Place lo) const {
         uint32_t seen[8];
         int count = 0;
@@ -584,6 +757,23 @@ void ProbeBake::Work::pack() {
         for (const uint32_t i : found) known[i] = 1;  // (after the ring: the order of the probes does not matter)
         inside = std::move(left);
     }
+    const size_t kinds = 1 + answersEach;
+    levels.resize(samples.size() * kinds);
+    usual.assign(kinds, 0.0f);
+    size_t lit = 0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const float* v = &values[i * each];
+        for (size_t k = 0; k < kinds; ++k) {
+            const float* c = k > 0 ? v + 24 + (k - 1) * 6 : answersEach ? v + 12 : v;
+            levels[i * kinds + k] = luminance({c[0], c[1], c[2]});
+        }
+        if (!known[i] || samples[i].inWall) continue;
+        ++lit;
+        for (size_t k = 0; k < kinds; ++k) usual[k] += levels[i * kinds + k];
+    }
+    for (float& u : usual) u /= static_cast<float>(std::max<size_t>(lit, 1));
+    for (uint32_t i = 0; i < samples.size(); ++i)
+        if (used[i] && samples[i].wanted && samples[i].inWall && !between[i]) between[i] = betweenLights(i);
     // Where a brick stands beside a coarser one, their light must be the same on the side they share: the closer probes there
     // take what is read between the others. From the coarsest down, so that a corner of three sizes agrees too.
     if (most > 0) {
@@ -704,11 +894,12 @@ void ProbeBake::Work::pack() {
                     for (size_t c = 0; c < 3; ++c) most2 = std::max(most2, values[ids[b * 64 + k] * each + from + c]);
                 for (size_t k = 0; k < 64; ++k) {
                     const float* v = &values[ids[b * 64 + k] * each + from];
-                    uint8_t* to = &tile->response[n * ProbeTile::kResponseBytes + k * 6];
-                    for (size_t c = 0; c < 3; ++c) to[c] = most2 > 0.0f ? static_cast<uint8_t>(std::sqrt(std::clamp(v[c] / most2, 0.0f, 1.0f)) * 255.0f + 0.5f) : uint8_t{0};
+                    uint8_t* to = &tile->response[n * ProbeTile::kResponseBytes + k * 7];
+                    const float over2 = most2 > 0.0f ? 1.0f / most2 : 0.0f;
+                    render::packShare({v[0] * over2, v[1] * over2, v[2] * over2}, to);
                     const float whole = luminance({v[0], v[1], v[2]});
                     for (size_t a = 0; a < 3; ++a)
-                        to[3 + a] = static_cast<uint8_t>(128.5f + std::clamp(whole > 1e-12f ? v[3 + a] / whole : 0.0f, -2.0f, 2.0f) * 63.5f);
+                        to[4 + a] = static_cast<uint8_t>(128.5f + std::clamp(whole > 1e-12f ? v[3 + a] / whole : 0.0f, -2.0f, 2.0f) * 63.5f);
                 }
             }
         }
@@ -813,24 +1004,38 @@ bool ProbeBake::startDistances(std::string* why) {
     return distanceJob_ != nullptr;
 }
 
+// All kinds of light at every probe, then more paths for those where it is still noisy: four times as many in all, 16 times, ...
+void ProbeBake::beginLight() {
+    next_ = pass_ = 0;
+    times_ = 1;
+    done_ = 0;
+    ending_ = false;
+    work_->traced = work_->dark;
+}
+
+// The next portion of this round. False: there is none (or `why`).
 bool ProbeBake::startLight(std::string* why) {
-    const Work& w = *work_;
-    const size_t passes = 1 + w.answersEach;
-    if (next_ == w.dark.size() && next_ > 0) next_ = 0, ++pass_;
-    running_ = pass_ < passes ? std::min(kLightPortion, w.dark.size() - next_) : 0;
-    if (running_ == 0) return false;
+    Work& w = *work_;
+    while (next_ >= w.traced.size()) {
+        if (pass_ >= w.answersEach) return false;
+        ++pass_;
+        next_ = 0;
+        if (done_ > 0) w.traced = std::move(w.again[pass_]);
+    }
+    running_ = std::min(kLightPortion, w.traced.size() - next_);
     std::vector<Receiver> receivers;
     receivers.reserve(running_);
     for (size_t i = 0; i < running_; ++i) {
-        const Sample& s = w.samples[w.dark[next_ + i]];
+        const Sample& s = w.samples[w.traced[next_ + i]];
         receivers.push_back({w.positionOf(s), Receiver::Kind::Probe, {0, 1, 0}, w.seedOf(s)});
     }
     TraceSettings s;
-    s.samples = std::max(pass_ == 0 ? w.settings.samples : w.settings.daySamples, 1u);
+    s.samples = std::max(pass_ == 0 ? w.settings.samples : w.settings.daySamples, 1u) * times_;
     s.bounces = std::max(w.settings.bounces, 1u);
     s.portionMs = w.settings.portionMs;
     s.pace = w.settings.pace;
-    s.seed = static_cast<uint32_t>(pass_);
+    s.seed = static_cast<uint32_t>(pass_) + 0x10000u * times_;
+    count_ = s.samples;
     if (w.answersEach) {
         RaySky sky;
         const Vec3 one{1, 1, 1};
@@ -873,18 +1078,10 @@ bool ProbeBake::update() {
     }
     if (lightJob_) {
         if (!lightJob_->update()) return false;
-        std::vector<Vec3> colors;
-        if (w.answersEach) {
-            const render::DistantLight& day = w.settings.day;
-            std::vector<float> weights;
-            render::sunWeights(w.settings.suns, day.toSun, weights);
-            colors = {day.up, day.horizon, day.down};
-            for (const float k : weights) colors.push_back(day.sun * k);
-        }
-        w.takeLight(next_, lightJob_->results(), pass_, colors);
+        w.takeLight(next_, lightJob_->results(), pass_, count_);
         lightJob_.reset();
         next_ += running_;
-        progress_ = std::max(progress_, progress_ + (0.97f - progress_) * 0.5f * static_cast<float>(running_) / static_cast<float>(std::max<size_t>(w.dark.size() * (1 + w.answersEach), 1)));
+        progress_ += (0.97f - progress_) * 0.5f * static_cast<float>(running_) / static_cast<float>(std::max<size_t>(w.traced.size() * (1 + w.answersEach), 1));
         if (startLight(&why)) return false;
         if (!why.empty()) return fail(why);
     }
@@ -912,12 +1109,28 @@ bool ProbeBake::update() {
             [[fallthrough]];
         case Stage::MovedDistances:
             stage_ = Stage::Light;
-            next_ = pass_ = 0;
             w.listDark();
+            beginLight();
             if (startLight(&why)) return false;
             if (!why.empty()) return fail(why);
             [[fallthrough]];
         case Stage::Light:
+            if (!ending_) {
+                ending_ = true;
+                done_ += times_;
+                const uint32_t most = std::max(w.settings.mostTimes, 1u);
+                times_ = std::min(done_ * 3, most - std::min(done_, most));
+                w.refine = times_ > 0;
+                background([](Work& work) { work.endRound(); });
+                return false;
+            }
+            ending_ = false;
+            if (!w.again.empty()) {
+                next_ = pass_ = 0;
+                w.traced = std::move(w.again[0]);
+                if (startLight(&why)) return false;
+                return fail(why);
+            }
             stage_ = Stage::Choosing;
             background([](Work& work) { work.choose(); });
             return false;
