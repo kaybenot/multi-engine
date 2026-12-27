@@ -20,6 +20,8 @@ struct SsgiMemoryParams
     float4 uvToView;  // meScreenViewRay of the (jittered) projection the depth was drawn with
     float4 full;      // xy = render resolution, zw = 1 / it
     float4 history;   // x = nits of 1 in the color history (0: none), y = its mips, z = pixels per meter at 1 m, w = the sky's multiplier
+    float4 eye;       // xyz = where the depth around the camera was taken (render space), w = its first shadow tile + 1 (0: none)
+    float4 eyePlanes; // x, y = near and far plane of its six sides
     MELightMemory memory;
 };
 [[vk::binding(0, 1)]] ConstantBuffer<SsgiMemoryParams> mp;
@@ -30,7 +32,8 @@ struct SsgiMemoryParams
 [[vk::binding(9, 1)]] SamplerState linearSampler;
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> grid;
 
-static const float SUNLIT_ALBEDO = 0.5;  // of what only the sun has seen so far
+static const float SUNLIT_ALBEDO = 0.65;  // of what only the sun has seen so far
+static const float UNSEEN_ALBEDO = 0.65;  // of what nobody has seen the light of
 static const float GUESSED = 0.03;  // how well the light of such a cell counts as known (less than after one look of the camera)
 static const float EMPTIES = 1.0 / 48.0;  // how much less filled a cell is taken to be each time it is seen through
 static const float BRIGHTEST = 60000.0;  // (nits: what a half float holds)
@@ -81,6 +84,59 @@ bool sunSees(float3 p, float width, out float meters, out float3 surface, out fl
         return true;
     }
     return false;
+}
+
+// ------------------------------------------------------------------------------ what stands around the camera
+// The walls behind the camera, as depth alone (SceneRenderer::planShadows): the way to p (render space) is free for `meters` more than the
+// distance of p (below 0: something stands before it). False: nothing is known there.
+float eyeDepth(int2 texel, int2 first, int2 last)
+{
+    const float d = meShadowAtlas.Load(int3(clamp(texel, first, last), 0));
+    const float n = mp.eyePlanes.x, f = mp.eyePlanes.y;
+    return d >= 1.0 ? 1e6 : n * f / (f - d * (f - n));
+}
+bool eyeSees(float3 p, float width, out float meters, out float3 surface, out float3 normal)
+{
+    const float3 way = p - mp.eye.xyz;
+    const float distance = length(way);
+    meters = 0.0;
+    surface = p;
+    normal = way / -max(distance, 1e-4);
+    const float3 a = abs(way);
+    const float deep = max(a.x, max(a.y, a.z));
+    if (mp.eye.w < 0.5 || deep < mp.eyePlanes.x || deep > 0.95 * mp.eyePlanes.y)
+        return false;
+    const uint face = deep == a.x ? (way.x > 0.0 ? 0u : 1u) : deep == a.y ? (way.y > 0.0 ? 2u : 3u) : (way.z > 0.0 ? 4u : 5u);
+    const MEShadowView side = meShadowViews[uint(mp.eye.w - 0.5) + face];
+    const float4x4 to = meColumns(side.viewProj[0], side.viewProj[1], side.viewProj[2], side.viewProj[3]);
+    const float4 clip = mul(to, float4(p, 1.0));
+    const float2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    const float atlas = meFrame.shadowAtlas.y, texels = side.rect.z * atlas;
+    const int2 first = int2(side.rect.xy * atlas + 0.5), last = first + int(texels + 0.5) - 1;
+    const int2 texel = first + int2(uv * texels);
+    const float d = eyeDepth(texel, first, last);
+    meters = d >= 1e6 ? 1e6 : distance * (d / clip.w - 1.0);
+    if (d >= 1e6)
+        return true;
+    // the surface: its place and its slope (the flatter side of each: an edge is not a slope)
+    const float3 forward = to[3].xyz, x = to[0].xyz / dot(to[0].xyz, to[0].xyz), y = to[1].xyz / dot(to[1].xyz, to[1].xyz);
+    const int wide = clamp(int(0.3 * width * texels * 0.5 / clip.w), 1, 8);
+    const float2 ndc = (float2(texel - first) + 0.5) / texels * 2.0 - 1.0;
+    const float apart = 2.0 * float(wide) / texels;
+    const float3 middle = (forward + x * ndc.x + y * ndc.y) * d;
+    surface = mp.eye.xyz + middle;
+    const float dl = eyeDepth(texel - int2(wide, 0), first, last), dr = eyeDepth(texel + int2(wide, 0), first, last);
+    const float du = eyeDepth(texel - int2(0, wide), first, last), dd = eyeDepth(texel + int2(0, wide), first, last);
+    const bool right = abs(dr - d) < abs(dl - d), down = abs(dd - d) < abs(du - d);
+    const float sx = right ? 1.0 : -1.0, sy = down ? 1.0 : -1.0;
+    const float3 across = ((forward + x * (ndc.x + sx * apart) + y * ndc.y) * (right ? dr : dl) - middle) * sx;
+    const float3 along = ((forward + x * ndc.x + y * (ndc.y + sy * apart)) * (down ? dd : du) - middle) * sy;
+    const float3 n = cross(across, along);
+    if (dot(n, n) > 1e-12)
+        normal = normalize(n);
+    if (dot(normal, middle) > 0.0)
+        normal = -normal;
+    return true;
 }
 
 // ------------------------------------------------------------------------------ what the picture shows
@@ -196,6 +252,32 @@ void csSsgiMemorySee(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID)
             }
         }
     }
+    {   // what stands there and is not in the picture: a wall that keeps light out, its own light is not known
+        const uint random = hashOf(cell);
+        for (uint i = 0; i < 2u; ++i)
+        {
+            const float3 at = frac(float3(0.8191725134, 0.6710436067, 0.5497004779) * float(((frame >> 2) * 2u + i + (random & 1023u)) & 4095u) + 0.71);
+            float meters;
+            float3 surface, normal;
+            if (!eyeSees((float3(cell) + at) * size - mp.memory.shift.xyz, size, meters, surface, normal))
+                continue;
+            const float count = min(about.w, 31.0);
+            if (meters > 1.75 * size)
+            {
+                light.w = about.w <= 0.0 ? 0.0 : light.w * (1.0 - EMPTIES);
+                about.w = count + 1.0;
+                changed = true;
+            }
+            else if (all(int3(floor((surface + mp.memory.shift.xyz) / size)) == cell))
+            {
+                light.w = 1.0;
+                about.w = count + 1.0;
+                changed = true;
+                if (about.z <= 0.0)
+                    about.xy = meOctEncode(normal);
+            }
+        }
+    }
     if (changed)
     {
         grid[lightTexel] = light;
@@ -247,6 +329,22 @@ Ray follow(float3 from, float3 direction, int first)
                 const float w = filled * sure * facing * saturate(about.z * 32.0);
                 o.light += w * meRgbToYCoCg(light.rgb);
                 o.known += w;
+                if (about.z <= 0.0 && facing > 0.0)
+                {
+                    // Nobody has seen its light: what it gives back of the light that arrives in front of it. (The probes grow into it, bounce
+                    // by bounce.)
+                    const float3 normal = meOctDecode(about.xy);
+                    const int3 probe = int3(floor((float3(cell) + 0.5 + normal * 2.0) / float(ME_MEMORY_RATIO)));
+                    const int3 at = meMemoryProbeTexel(probe, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
+                    const float4 around = grid[at + part];
+                    const float4 lobe = float4(0.282095, (2.0 / 3.0) * 0.488603 * normal);
+                    const float known = saturate(dot(grid[at + 2 * part], lobe)) * saturate(around.w * 2.0);
+                    const float4 first = grid[at];
+                    const float arrives = max(dot(first, lobe), 0.0);
+                    const float back = filled * sure * facing * saturate(around.w * 2.0) * UNSEEN_ALBEDO;
+                    o.light += back * float3(arrives, around.xy * (arrives / max(first.x, 1e-6)));
+                    o.known += filled * sure * facing * known;
+                }
                 if (t < 2.0 * size)
                     o.inside += filled * (t <= 0.0 ? 1.0 : 1.0 - facing);  // (in a cell with a surface: it may be on either side of it)
                 through -= filled;
@@ -260,7 +358,7 @@ Ray follow(float3 from, float3 direction, int first)
         }
     }
     // out of the grid: the sky. (What is left of a ray that was given up is little, but the sky is so much brighter than a room.)
-    const float open = saturate(through * sure * 1.05 - 0.05);
+    const float open = saturate(through * sure * sure * 1.05 - 0.05);
     const float3 sky = (meSkyLighting() ? meSkyRadiance(direction) * meFrame.sky.w : meAmbient(direction)) * (meFrame.exposure.y * mp.history.w);
     o.light += open * meRgbToYCoCg(sky);
     o.known += open;

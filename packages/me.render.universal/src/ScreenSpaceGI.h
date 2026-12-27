@@ -22,6 +22,9 @@ namespace me::render {
 
 class ScreenSpaceGI {
 public:
+    static constexpr float kEyeRange = 24.0f;  // m the depth around the camera reaches
+    static constexpr float kEyeStep = 0.5f;    // m the camera goes before it is taken again
+    bool hasMemory() const { return see_ && forget_ && gather_; }  // there is a memory of light (the Full tier)
     static constexpr float kSunAround = 16.0f;  // m around the camera in which the shadow map must know what the sun lights (csSsgiMemorySee)
     bool init(rhi::Device& context, ScreenEffects* effects, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
@@ -55,6 +58,9 @@ public:
         bool reset = false;        // camera cut: no history
         Vec3 origin, camera;       // the render origin (world space), the camera (render space): the memory of light stays in the world
         const SceneLighting* lighting = nullptr;
+        int eyeView = -1;          // the first of the six shadow tiles with the depth around eyePosition (-1: none), and their planes
+        Vec3 eyePosition;
+        float eyeNear = 0.0f, eyeFar = 0.0f;
         uint32_t debug = 0;        // debug views: 1 no filter, 2 neither accumulation nor filter
         const rhi::ResourceSet* frameSet = nullptr;  // filled before the passes run (Fog does the same)
         const size_t* frameOffset = nullptr;

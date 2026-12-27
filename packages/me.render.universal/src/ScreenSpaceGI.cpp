@@ -47,7 +47,7 @@ struct LightMemory {
 };
 // Must match SsgiMemoryParams in shaders/ssgimemory.slang.
 struct SsgiMemoryParams {
-    float uvToView[4], full[4], history[4];
+    float uvToView[4], full[4], history[4], eye[4], eyePlanes[4];
     LightMemory memory;
 };
 
@@ -593,6 +593,8 @@ void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture sur
     set4(p.full, static_cast<float>(full.width), static_cast<float>(full.height), 1.0f / static_cast<float>(full.width), 1.0f / static_cast<float>(full.height));
     set4(p.history, history ? historyNits : 0.0f, static_cast<float>(std::max(in.pyramidMips, 1u)),
          static_cast<float>(full.height) / (2.0f * std::max(std::abs(p.uvToView[1]), 1e-3f)), std::max(in.env->ssgi.fallbackIntensity, 0.0f));
+    set4(p.eye, in.eyePosition.x, in.eyePosition.y, in.eyePosition.z, static_cast<float>(in.eyeView + 1));
+    set4(p.eyePlanes, in.eyeNear, in.eyeFar);
     std::memcpy(&p.memory, placed, sizeof(p.memory));
     ScreenEffects::ScreenBindings sb;
     sb.uniformSize = sizeof(p);

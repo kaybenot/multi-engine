@@ -359,7 +359,8 @@ bool ShadowPlanner::allocate(uint32_t size, Block& out) {
 void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, std::span<const Candidate> candidates) {
     views_.clear();
     lights_.clear();
-    if (!s.enabled || s.maxLocalShadows == 0 || candidates.empty()) return;
+    const bool eye = std::any_of(candidates.begin(), candidates.end(), [](const Candidate& c) { return c.eye; });
+    if (!s.enabled || (s.maxLocalShadows == 0 && !eye) || candidates.empty()) return;
     const uint32_t atlas = std::max<uint32_t>(s.atlasSize, 64);
 
     struct Request {
@@ -381,6 +382,7 @@ void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, st
         const float d = length(l.position - view.cameraPosition);
         if (view.orthographic || d <= l.range) r.coverage = 1.0f;
         else r.coverage = std::min(1.0f, l.range / (std::sqrt(d * d - l.range * l.range) * tanHalf));
+        if (c.eye) r.coverage = 2.0f;  // (first, and beside the lights' limit)
         r.id = l.id ? l.id : (uint64_t{1} << 40) + c.gpuLight;
         r.size = 0;
         requests.push_back(r);
@@ -390,12 +392,13 @@ void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, st
         if (a.coverage != b.coverage) return a.coverage > b.coverage;
         return a.id < b.id;
     });
-    if (requests.size() > s.maxLocalShadows) requests.resize(s.maxLocalShadows);
+    if (const size_t most = size_t{s.maxLocalShadows} + (eye ? 1 : 0); requests.size() > most) requests.resize(most);
 
     const uint32_t minTile = std::min(std::max<uint32_t>(64, atlas / 64), atlas / 8);
     for (Request& r : requests) {
         const uint32_t maxTile = r.faces == 1 ? atlas / 4 : atlas / 8;
         r.size = std::clamp(ceilPowerOfTwo(static_cast<float>(maxTile) * r.coverage), std::min(minTile, maxTile), maxTile);
+        if (r.c.eye) r.size = std::min(kEyeTile, maxTile);
     }
     // big tiles first (a buddy allocator packs best that way); stable order keeps the layout - and
     // with it the cached tiles - the same from frame to frame
@@ -428,6 +431,7 @@ void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, st
         shadowed.firstView = static_cast<uint32_t>(views_.size());
         shadowed.viewCount = r.faces;
         shadowed.strength = std::clamp(l.shadowStrength, 0.0f, 1.0f);
+        shadowed.eye = r.c.eye;
         lights_.push_back(shadowed);
 
         // A receiver is looked up moved along its normal (normalBias texels), in the cube face its unmoved position is in: at
@@ -436,7 +440,7 @@ void ShadowPlanner::planLocal(const SceneView& view, const ShadowSettings& s, st
         const float moved = r.faces == 6 ? std::max(s.normalBias, 0.0f) * 2.45f : 0.0f;
         const float kept = std::min(margin + moved, static_cast<float>(size) * 0.25f);
         const float stretch = static_cast<float>(size) / std::max(1.0f, static_cast<float>(size) - 2.0f * kept);
-        const float nearPlane = std::clamp(l.range * 0.01f, 0.02f, 0.5f);
+        const float nearPlane = nearPlaneOf(l.range);
         static const Vec3 kFaces[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         for (uint32_t face = 0; face < r.faces; ++face) {
             ShadowView v;

@@ -1,9 +1,9 @@
 // Global illumination while the camera moves (docs/design/gi-in-motion.md): does the light on a wall stay what it is when the
 // camera turns, walks past columns or stops? Still pictures and means over the picture do not show that. Here places in the world
 // are followed: every frame says how much light each of them has, and the path tracer of me.raytracing says how much it should be.
-//   gi_motion --gi screen|cache|rays|none [--quality 1|2|3|4] [--path <part of a name>] [--frames <n>] [--size <width>x<height>]
+//   gi_motion --gi screen|cache|rays|none [--quality 1|2|3|4] [--path <part of a name>] [--size <width>x<height>]
 //             [--forward] [--aa none|taa|msaa2|msaa4] [--ao <intensity>] [--shaders <dir>] [--out <prefix>] [--every <n>]
-//             [--truth <dir>] [--samples <paths per place>] [--eyes] [--check]
+//             [--truth <dir>] [--samples <paths per place>] [--ev <exposure; without it: one that shows the shade>] [--eyes] [--check]
 //   gi_motion --scene <file> --path <file> --sun <x>,<y>,<z>,<light> --sky <light> ...   another scene (the format: loadScene, readPath)
 //   --out: pictures (<prefix>_<path>_*.ppm): every n-th frame, the places in the last one, and the strip (see saveStrip);
 //   --truth: a folder that keeps the path tracer's answers between runs;  --eyes: also what automatic exposure makes of it
@@ -38,11 +38,13 @@
 
 #include "DeferredLighting.h"
 #include "me/assets/MeshLods.h"
+#include "me/assets/Texture.h"
 #include "LiveLightRendering.h"
 #include "me/core/Log.h"
 #include "me/raytracing/RaySceneData.h"
 #include "me/raytracing/RayTracer.h"
 #include "me/render/AppWindow.h"
+#include "me/render/Hdr.h"
 #include "me/render/SceneRenderer.h"
 
 using namespace me;
@@ -373,6 +375,7 @@ struct Stage {
         v.drawGrid = false;
         v.environment.exposure.mode = 0;
         v.environment.exposure.fixedEV = ev;
+        v.environment.tonemapping.mode = 0;
         v.environment.bloom.intensity = 0.0f;
         v.environment.ssgi.enabled = gi == Gi::Screen ? 1 : 0;
         v.environment.surfaceCache.enabled = gi == Gi::Cache ? 1 : 0;
@@ -404,12 +407,27 @@ struct Stage {
         app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
     }
     float gain() const { return one * std::exp2(13.5f - ev); }  // what the light 1 on white shows
+    // Half floats, as an HDR display gets them: a wall in the dark is only a few of an ordinary picture's 255 steps.
     Picture read() const {
-        const auto rgba = rhi::readTexture(app.device(), renderer.colorImage(), W, H);
-        float table[256];
-        for (int i = 0; i < 256; ++i) table[i] = srgbToLinear(static_cast<float>(i) / 255.0f) / gain();
+        rhi::Device& device = app.device();
+        const size_t bytes = size_t{W} * H * 4 * sizeof(uint16_t);
+        const rhi::Buffer buffer = device.createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "GI in motion"});
+        device.waitIdle();
+        device.immediate([&](rhi::CommandList& cmd) {
+            const rhi::Texture image = renderer.colorImage();
+            rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferSrc, rhi::stage::AllCommands, rhi::access::MemoryWrite, rhi::stage::Copy, rhi::access::TransferRead);
+            rhi::BufferTextureCopy copy;
+            copy.texture.width = W, copy.texture.height = H;
+            cmd.copyTextureToBuffer(image, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
+            rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::TransferSrc, rhi::Layout::ShaderReadOnly, rhi::stage::Copy, 0, rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
+        });
+        device.invalidate(buffer, 0, bytes);
+        std::vector<uint16_t> halves(bytes / sizeof(uint16_t));
+        std::memcpy(halves.data(), device.mapped(buffer), bytes);
+        device.destroyBuffer(buffer);
         Picture p(size_t{W} * H);
-        for (size_t i = 0; i < p.size(); ++i) p[i] = {table[rgba[i * 4]], table[rgba[i * 4 + 1]], table[rgba[i * 4 + 2]]};
+        const auto linear = [&](size_t i) { return srgbToLinear(halfToFloat(halves[i])) / gain(); };
+        for (size_t i = 0; i < p.size(); ++i) p[i] = {linear(i * 4), linear(i * 4 + 1), linear(i * 4 + 2)};
         return p;
     }
     void save(const std::string& name, const Picture& p, uint32_t w, uint32_t h, float shown) const {
@@ -439,9 +457,20 @@ bool calibrate(Stage& s) {
         for (int f = 0; f < 6; ++f) s.render(v, {ground}, f == 0);
         s.app.device().waitPipelines();
     }
+    const auto middle = [&] { return luminance(s.read()[size_t{H / 2} * W + W / 2]); };
     s.one = 1.0f;
-    s.one = s.read()[size_t{H / 2} * W + W / 2].y;
-    return s.one > 0.01f && s.one < 0.9f;
+    s.one = middle();
+    if (s.one < 0.01f) return false;
+    // the same light has to be read in a picture 4 and 8 stops darker, or dark places cannot be judged
+    for (const float darker : {4.0f, 8.0f}) {
+        s.ev = 13.5f + darker;
+        v.environment.exposure.fixedEV = s.ev;
+        for (int f = 0; f < 3; ++f) s.render(v, {ground}, f == 0);
+        const float light = middle();
+        std::printf("the light 1 read %.0f stops darker: %.3f\n", darker, light);
+        if (std::abs(light - 1.0f) > 0.05f) return false;
+    }
+    return true;
 }
 
 // ------------------------------------------------------------------------------ the places
@@ -909,7 +938,7 @@ int main(int argc, char** argv) {
     uint32_t quality = 3, samples = 4096, every = 10;
     bool deferredPath = true, eyes = false, check = false;
     AntiAliasing aa = AntiAliasing::MSAA2;
-    float ao = 0.0f;
+    float ao = 0.0f, fixedEv = 0.0f;
     float sun[4] = {}, sky = 0.0f;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -937,6 +966,7 @@ int main(int argc, char** argv) {
             else if (arg == "--scene") sceneFile = value;
             else if (arg == "--sun") known = std::sscanf(next, "%f,%f,%f,%f", &sun[0], &sun[1], &sun[2], &sun[3]) == 4;
             else if (arg == "--sky") sky = static_cast<float>(std::atof(next));
+            else if (arg == "--ev") fixedEv = static_cast<float>(std::atof(next));
             else if (arg == "--ao") ao = static_cast<float>(std::atof(next));
             else if (arg == "--shaders") ws.shaderDirectory = value;
             else if (arg == "--out") out = value;
@@ -987,6 +1017,10 @@ int main(int argc, char** argv) {
             if (!truth.empty()) std::filesystem::create_directories(truth);
             const auto target = renderer.createTarget();
             renderer.setTarget(target);
+            HdrState floats;  // (Stage::read)
+            floats.active = true, floats.output = HdrOutput::Hdr10, floats.format = rhi::Format::RGB10A2Unorm;
+            floats.paperWhite = floats.uiWhite = 100.0f, floats.peak = 10000.0f;
+            renderer.setHdr(floats);
             renderer.ensureTarget(W, H);
             renderer.setRenderPath(deferredPath ? RenderPath::Deferred : RenderPath::ClusteredForward);
             renderer.setShadowSettings(ShadowSettings{});
@@ -995,7 +1029,8 @@ int main(int argc, char** argv) {
             level.ssgiQuality = quality;
             level.surfaceCacheQuality = level.liveLightQuality = std::min(quality, 3u);
             renderer.setQuality(level);
-            if (calibrate(s)) {
+            if (!calibrate(s)) std::printf("the picture cannot be read as light\n");
+            else {
                 int faults = 0;
                 for (auto& [scene, paths] : runs) {
                     if (paths.empty() || faults < 0) continue;
@@ -1024,7 +1059,11 @@ int main(int argc, char** argv) {
                         // the shade in the middle of the display's range; what the sun shines on is cut off, and not measured
                         std::vector<float> shown;
                         for (const Place& p : what.places) shown.push_back(luminance({p.light.x * p.color.x, p.light.y * p.color.y, p.light.z * p.color.z}));
-                        s.ev = 13.5f + std::log2(s.one * std::max(quantile(shown, 0.6f), 1e-4f) / 0.18f);
+                        // Not more than 7 stops below what shows a white wall in the sun as white: no game opens further by day, and
+                        // the engine caps rays after exposure, so its light would be too dark (Sponza's arcade: 4 stops at EV 3).
+                        const float shade = 13.5f + std::log2(s.one * std::max(quantile(shown, 0.6f), 1e-4f) / 0.18f);
+                        s.ev = fixedEv != 0.0f ? fixedEv : std::max(shade, 13.5f + std::log2(std::max(scene.sunLight, scene.sky)) - 7.0f);
+                        std::printf("  exposure EV %.1f; a tenth, half and nine tenths of the places give back less light than %.5f, %.5f, %.5f\n", s.ev, quantile(shown, 0.1f), quantile(shown, 0.5f), quantile(shown, 0.9f));
                         const std::string name = path.name + "_" + kGiNames[static_cast<int>(gi)] + std::to_string(quality);
                         const auto start = std::chrono::steady_clock::now();
                         const std::string keep = std::exchange(s.out, {});

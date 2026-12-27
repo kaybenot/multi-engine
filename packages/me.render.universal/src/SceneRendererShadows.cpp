@@ -33,7 +33,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         measured = effects_->depthRange(current_, build_.frameIndex);
     }
     // (screen-space GI takes the light of sunlit walls behind the camera from the map)
-    const float sunAround = ssgi_ && !view.orthographic && globalIlluminationOf(view.environment, quality_).screenSpace ? std::min(ScreenSpaceGI::kSunAround, settings.distance) : 0.0f;
+    const float sunAround = ssgi_ && !prepassSpirv_.empty() && !view.orthographic && globalIlluminationOf(view.environment, quality_).screenSpace ? std::min(ScreenSpaceGI::kSunAround, settings.distance) : 0.0f;
     planner.planCascades(view, settings, sun ? shadowSun_ : Vec3{0, 0, 0}, &fit, measured, view.deltaTime, sunAround);
     planner.scheduleCascades(settings.cascadeUpdate, current_, view.renderOrigin, cut);
     ClusteredLights& cl = *clusters_;
@@ -43,13 +43,37 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
             const SceneLight* l = cl.sources()[i];
             if (l && l->castShadows && l->shadowStrength > 0.0f && l->type != LightType::Directional) candidates.push_back({l, i});
         }
+    // Screen-space GI wants to know what stands around the camera, behind it too (csSsgiMemorySee): a cube of depth, taken again when
+    // the camera has gone a little way from where it was taken.
+    SceneLight eye;
+    build_.eyeView = -1;
+    if (on && sunAround > 0.0f && !view.orthographic && ssgi_->hasMemory()) {
+        Target& target = targets_[current_];
+        const Vec3 at = target.eye + (target.eyeOrigin - view.renderOrigin);
+        if (cut || !target.hasEye || lengthSq(at - view.cameraPosition) > ScreenSpaceGI::kEyeStep * ScreenSpaceGI::kEyeStep) {
+            target.eye = view.cameraPosition;
+            target.eyeOrigin = view.renderOrigin;
+            target.hasEye = true;
+        }
+        eye.type = LightType::Point;
+        eye.position = target.eye + (target.eyeOrigin - view.renderOrigin);
+        eye.range = ScreenSpaceGI::kEyeRange;
+        eye.castShadows = true;
+        eye.id = UINT64_MAX >> 4;
+        candidates.push_back({&eye, 0, true});
+        build_.eyePosition = eye.position;
+    }
     planner.planLocal(view, settings, candidates);
     for (const ShadowedLight& s : planner.lights()) {
+        if (s.eye) {
+            build_.eyeView = static_cast<int>(s.firstView);
+            continue;
+        }
         GpuLight& g = cl.lights()[s.gpuLight];
         g.up[3] = static_cast<float>(s.firstView + 1);
         g.right[3] = s.strength;
     }
-    stats_.shadowLights = static_cast<uint32_t>(planner.lights().size());
+    stats_.shadowLights = static_cast<uint32_t>(planner.lights().size()) - (build_.eyeView >= 0 ? 1u : 0u);
     if (planner.cascades().empty() && planner.views().empty()) {
         return;  // (the atlas keeps its tiles: nothing is drawn over them)
     }
