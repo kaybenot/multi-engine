@@ -91,6 +91,27 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
     return 0.0;
 }
 
+// Do the probes beside one see the light change the same way? Their turns in a row (below 0: less light), of those that can tell.
+bool memoryAgrees(int3 cell, int level, bool more)
+{
+    const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz)), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
+    float same = 0.0, asked = 0.0;
+    for (int i = 0; i < 6; ++i)
+    {
+        int3 beside = cell;
+        beside[i >> 1] += (i & 1) != 0 ? 1 : -1;
+        if (any(beside < corner) || any(beside >= corner + ME_MEMORY_PROBES))
+            continue;
+        const int3 at = meMemoryProbeTexel(beside, level, 0);
+        if (probeGrid[at + part].w < 0.1 || probeGrid[at + 2 * part].x < float(MEMORY_CYCLE))
+            continue;
+        const float changed = probeGrid[at + 2 * part].y;
+        asked += 1.0;
+        same += (more ? changed : -changed) >= 2.0 ? 1.0 : 0.0;
+    }
+    return same >= 0.6 * asked;
+}
+
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
@@ -189,7 +210,8 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     probeDistances[memoryKept(cell, level, turn, 1)] = about;
     // A lamp switched, a door opened: every turn finds more light than the same rays did a cycle ago, or every turn finds less. What was
     // found before the change is then brought to what it would be now. One turn that finds other light is no change: a leaf in the wind
-    // lets a ray through to the sun or not. (Once the mean was thrown away for that. The few turns after it are a poor guess where one ray
+    // lets a ray through to the sun or not. Nor are three in a row of one probe alone, which a whole tree in the wind brings about every few
+    // seconds: a lamp changes the light of those beside it as well. (Once the mean was thrown away for that. The few turns after it are a poor guess where one ray
     // in hundreds brings most of the light, as in a dark hall: a wall lit up in an instant, long after the camera had stopped.)
     float counted = turns + 1.0, changed = 0.0;
     if (turns >= cycle && abs(light.x - ago) > 0.2 * max(light.x, ago))
@@ -197,7 +219,7 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         const bool more = light.x > ago;
         changed = more ? max(watched, 0.0) + 1.0 : min(watched, 0.0) - 1.0;
         const uint since = min(uint(abs(changed)), MEMORY_CYCLE);
-        if (since >= MEMORY_CHANGED)
+        if (since >= MEMORY_CHANGED && memoryAgrees(cell, level, more))
         {
             counted = min(counted, 1.5 * cycle);  // (how far it sees follows faster as well)
             // from next to nothing no factor leads to the light of a lamp: what the turns since the change found stands in

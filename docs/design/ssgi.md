@@ -642,6 +642,7 @@ Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %
 **What it does now.**
 
 - A change is one that three turns in a row see, all of them more light or all of them less. A single bright ray belongs to one turn.
+- Most of the six probes beside it must see it as well, for two turns or more. A tree in the wind changes the light of one probe or another three times in a row every few seconds; a lamp changes that of all in the room.
 - The mean is never thrown away. What the turns before the change found is multiplied by the change (half of the way each turn), so what was known about the place, and how the light is spread, stays. Where there was next to nothing to multiply, the mean of the turns since the change stands in for them.
 - How far a probe sees is averaged as before, it only follows faster for a while.
 - A new probe has a turn in every frame, not in every eighth, until its 32 turns are whole. It then knows after half a second, not after four, all the light it will ever find. Before, a ray that met a sunlit place for the first time in a late turn lit a wall up long after the camera had stopped, and with a young grid that was the larger fault of the two. Probes that are not due leave at once.
