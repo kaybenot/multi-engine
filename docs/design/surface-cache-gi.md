@@ -322,14 +322,14 @@ Harmonics over the whole sphere in the patches or in the shared picture were no 
 
 - Leaves and cloth now take the light behind them from the probes of that grid that stand on the far side (`meLightBehind`). Light probes a map has go first, and where the grid knows nothing all is as before.
 - The surface cache and the ray traced method fill the same grid, but only in a scene with a material that light shines through (`ExtensionFrame::leaves`). The light on the front stays that of their rays (`lightMemoryCorner[0].w`), so nothing is counted twice.
-- Beside them a quarter of the grid's rays is enough: 384 of the 12,288 probes have their turn in a frame, 25,000 rays. A lamp that is switched shows through a curtain after one to two seconds.
+- Beside them a quarter of the grid's rays is enough: 384 of the 12,288 probes have their turn in a frame, 25,000 rays. New and changed ones have it in every frame, as with screen space ([why](ssgi.md#29-a-probe-that-starts-again-is-seen)). A change is noticed later: a lamp that is switched shows through a curtain after one to two seconds.
 
 **Test**: `livelight_tests --only curtain`, a curtain in the doorway of a dark room, the room behind it in the sun. Against the light the path tracer finds on both sides of the cloth:
 
 | method | before | now |
 |---|---|---|
-| ray traced | -5.7 stops | -0.2 |
-| surface cache, with ray tracing units or its own tree | -5.7 | -0.2 |
+| ray traced | -5.7 stops | -0.1 |
+| surface cache, with ray tracing units or its own tree | -5.7 | -0.1 |
 | screen space | -0.8 | +0.5 |
 
 **Limits.** Light that shines through is in the picture, but not in the rays: they take a curtain for a wall, so it does not light the room behind it. The probes stand 1 m apart near the camera, so a fold does not have its own light behind it. What the grid costs beside the surface cache on a graphics card is not measured yet.
