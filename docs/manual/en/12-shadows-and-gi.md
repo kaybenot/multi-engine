@@ -155,12 +155,12 @@ The surfaces in view are covered with patches, about 24 pixels wide on Medium. E
 | Range (m) | how far rays reach, and how far around the camera objects count. Smaller: less work in big maps |
 | Bounce | the light surfaces give back; below 1 when closed bright rooms get too bright |
 | Patch Size (m) | the smallest patches, near the camera. Smaller: finer light and more to compute |
-| Settle Frames | how many frames a patch averages. Fewer: follows changes faster; more: calmer |
+| Settle Frames | how many frames a patch averages at least; while its light stays the same it averages longer. Fewer: follows changes faster; more: calmer |
 | Small Detail | how much things smaller than a patch shade what is next to them (looked up on the screen) |
 
 Good to know:
 
-- On cards without ray tracing the engine builds what the rays need itself. For the first moments on a map SSGI runs until that is ready, and animated characters do not give light back there.
+- For the first moments on a map SSGI runs, until what the rays need is built. On cards without ray tracing the engine builds it itself, and animated characters do not give light back there.
 - After a change most of the light follows within a second.
 - Light through very small gaps (a keyhole, blinds) is blurred over a patch.
 
