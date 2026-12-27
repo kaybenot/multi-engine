@@ -12,6 +12,8 @@ namespace {
 
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr uint32_t kSetsPerPool = 16;
+constexpr float kLightJump = 4.0f;  // the sun this many times brighter or darker in one frame: the last frame's fog is not kept
+constexpr float kNoLight = 0.01f;   // lux: below it the sun counts as out
 
 // Must match FogParams in shaders/lib/me_fog_params.slang.
 struct FogParams {
@@ -23,8 +25,9 @@ struct FogParams {
     float noise[4];
     float wind[4];
     float prevForward[4];
+    float jitter[4];
 };
-static_assert(sizeof(FogParams) == 11 * 16);
+static_assert(sizeof(FogParams) == 12 * 16);
 
 // Must match FogVolume (std430).
 struct FogVolumeGpu {
@@ -80,12 +83,13 @@ bool Fog::init(rhi::Device& context, PostProcess* post, rhi::ResourceSetLayout f
         return false;
     }
     const rhi::ShaderStages stages = rhi::shader_stage::Compute | rhi::shader_stage::Fragment | rhi::shader_stage::Vertex;
-    rhi::ResourceBinding b[4]{};
+    rhi::ResourceBinding b[5]{};
     b[0] = {0, rhi::ResourceType::UniformBuffer, 1, stages, {}};
     b[1] = {1, rhi::ResourceType::StorageTexture, 1, stages, {}};
     b[2] = {2, rhi::ResourceType::CombinedTextureSampler, 1, stages, sampler_};
     b[3] = {3, rhi::ResourceType::StorageBuffer, 1, stages, {}};
-    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 4));
+    b[4] = {4, rhi::ResourceType::CombinedTextureSampler, 1, stages, sampler_};
+    setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, 5));
     if (!setLayout_) {
         if (error) *error = "fog descriptor set layout";
         return false;
@@ -209,7 +213,7 @@ rhi::ResourceSet Fog::allocateSet(uint32_t frameIndex) {
         if (f.pool == f.pools.size()) {
             const rhi::PoolSize sizes[4] = {{rhi::ResourceType::UniformBuffer, kSetsPerPool},
                                             {rhi::ResourceType::StorageTexture, kSetsPerPool},
-                                            {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool},
+                                            {rhi::ResourceType::CombinedTextureSampler, kSetsPerPool * 2},
                                             {rhi::ResourceType::StorageBuffer, kSetsPerPool}};
             const rhi::ResourceSetPool pool = ctx_->createSetPool(kSetsPerPool, sizes);
             if (!pool) return {};
@@ -223,13 +227,14 @@ rhi::ResourceSet Fog::allocateSet(uint32_t frameIndex) {
 }
 
 void Fog::writeSet(rhi::ResourceSet set, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::TextureView sampled,
-                   rhi::Layout sampledLayout, rhi::Buffer volumes) {
-    const rhi::ResourceWrite w[4] = {
+                   rhi::Layout sampledLayout, rhi::Buffer volumes, rhi::TextureView depth) {
+    const rhi::ResourceWrite w[5] = {
         rhi::bufferWrite(0, rhi::ResourceType::UniformBuffer, uniform, offset, sizeof(FogParams)),
         rhi::textureWrite(1, rhi::ResourceType::StorageTexture, storage ? storage : post_->dummyStorage_.view, rhi::Layout::General),
         rhi::textureWrite(2, rhi::ResourceType::CombinedTextureSampler, sampled ? sampled : dummy_.view,
                           sampled ? sampledLayout : rhi::Layout::ShaderReadOnly),
         rhi::bufferWrite(3, rhi::ResourceType::StorageBuffer, volumes ? volumes : post_->dummyBuffer_.buffer),
+        rhi::textureWrite(4, rhi::ResourceType::CombinedTextureSampler, depth ? depth : post_->dummySampled_.view, rhi::Layout::ShaderReadOnly),
     };
     ctx_->updateSet(set, w);
 }
@@ -359,7 +364,9 @@ bool Fog::record(const Inputs& in) {
     p.grid[1] = static_cast<float>(gy);
     p.grid[2] = static_cast<float>(slices);
     p.grid[3] = halton(jitterIndex, 2) - 0.5f;
-    const bool history = !in.reset && t.historyValid && f.temporalBlend > 0.0f && t.prevPreExposure > 0.0f;
+    const float sunLight = std::max(in.sunLight, kNoLight);
+    const bool lightJumped = sunLight > t.prevSunLight * kLightJump || sunLight * kLightJump < t.prevSunLight;
+    const bool history = !in.reset && !lightJumped && t.historyValid && f.temporalBlend > 0.0f && t.prevPreExposure > 0.0f;
     const Mat4& prev = history ? t.prevViewProj : in.viewProj;
     std::memcpy(p.prevViewProj, &prev.m[0][0], sizeof(p.prevViewProj));
     p.prevCamera[0] = t.prevCamera.x;
@@ -369,6 +376,9 @@ bool Fog::record(const Inputs& in) {
     p.prevForward[0] = t.prevForward.x;
     p.prevForward[1] = t.prevForward.y;
     p.prevForward[2] = t.prevForward.z;
+    p.prevForward[3] = in.depth ? 1.0f : 0.0f;
+    p.jitter[0] = halton(jitterIndex, 3);
+    p.jitter[1] = halton(jitterIndex, 5);
     for (int c = 0; c < 3; ++c) p.scatter[c] = std::clamp(f.albedo[static_cast<size_t>(c)], 0.0f, 1.0f);
     p.scatter[3] = std::clamp(f.anisotropy, -0.95f, 0.95f);
     p.mult[0] = std::max(f.sunIntensity, 0.0f);
@@ -415,24 +425,26 @@ bool Fog::record(const Inputs& in) {
         return d.shader ? ctx_->createComputePipeline(d) : rhi::Pipeline{};
     });
     auto bindSets = [this, frameSet, frameOffset, frameIndex, layout](rhi::CommandList& cmd, rhi::Buffer buffer, uint64_t offset, rhi::TextureView storage,
-                                                                        rhi::TextureView sampled, rhi::Layout sampledLayout, rhi::Buffer volumes) {
+                                                                        rhi::TextureView sampled, rhi::Layout sampledLayout, rhi::Buffer volumes, rhi::TextureView depth) {
         rhi::ResourceSet set = allocateSet(frameIndex);
         if (!set || !*frameSet) return false;
-        writeSet(set, buffer, offset, storage, sampled, sampledLayout, volumes);
+        writeSet(set, buffer, offset, storage, sampled, sampledLayout, volumes, depth);
         const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
         rhi::ResourceSet sets[2] = {*frameSet, set};
         cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
         return true;
     };
     const auto reads = in.reads;
+    const RGTexture depth = in.depth;
     g.addPass("Fog Inject", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         if (reads) reads(b);
         if (historyTex) b.read(historyTex);
+        if (depth) b.read(depth);
         b.write(froxels, RGUsage::StorageWrite);
         return [=](RGContext& c) {
             c.cmd.bindPipeline( rhi::BindPoint::Compute, inject);
             if (!bindSets(c.cmd, ub, uo, c.view(froxels), historyTex ? c.view(historyTex) : rhi::TextureView{}, rhi::Layout::ShaderReadOnly,
-                          volumesBuffer))
+                          volumesBuffer, depth ? c.view(depth) : rhi::TextureView{}))
                 return;
             c.cmd.dispatch((gx + 7) / 8, (gy + 7) / 8, slices);
         };
@@ -442,7 +454,7 @@ bool Fog::record(const Inputs& in) {
         b.write(integrated, RGUsage::StorageWrite);
         return [=](RGContext& c) {
             c.cmd.bindPipeline( rhi::BindPoint::Compute, integratePipe);
-            if (!bindSets(c.cmd, ub, uo, c.view(integrated), c.view(froxels), rhi::Layout::ShaderReadOnly, {})) return;
+            if (!bindSets(c.cmd, ub, uo, c.view(integrated), c.view(froxels), rhi::Layout::ShaderReadOnly, {}, {})) return;
             c.cmd.dispatch((gx + 7) / 8, (gy + 7) / 8, 1);
         };
     });
@@ -456,6 +468,7 @@ bool Fog::record(const Inputs& in) {
     t.prevForward = in.cameraForward;
     t.prevOrthographic = in.orthographic;
     t.prevPreExposure = in.preExposure;
+    t.prevSunLight = sunLight;
     return true;
 }
 
@@ -493,7 +506,7 @@ rhi::Pipeline Fog::applyPipeline(rhi::Format color) {
 }
 
 void Fog::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTexture depth, const rhi::ResourceSet* frameSet,
-                      const size_t* frameOffset) {
+                      const size_t* frameOffset, const std::function<void(RGBuilder&)>& reads) {
     if (!ready_ || frameData_[0] < 0.5f || !color || !depth || !frameSet || !frameOffset) return;
     const rhi::Pipeline pipeline = applyPipeline(g.desc(color).format);
     if (!pipeline) return;
@@ -507,6 +520,7 @@ void Fog::recordApply(RenderGraph& g, uint32_t frameIndex, RGTexture color, RGTe
     const RGTexture volume = frameVolume_;
     const rhi::PipelineLayout layout = layout_;
     g.addPass("Fog", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+        if (reads) reads(b);
         if (volume) b.read(volume);
         b.read(depth);
         b.setColor(0, color, RGLoad::Load);

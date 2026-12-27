@@ -62,8 +62,8 @@ public:
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
-    // The light in the air in front of the camera, for transparent surfaces (shaders/ssgivolume.slang): one pass after
-    // record() and the opaque objects, for views that draw some. False: not made (they take the light they take without GI).
+    // The light in the air in front of the camera, for the fog and transparent surfaces (shaders/ssgivolume.slang): one pass
+    // after record() and the opaque objects, for views that have some. False: not made (they take the light they take without GI).
     struct VolumeInputs {
         RenderGraph* graph = nullptr;
         uint32_t target = 0;
@@ -109,6 +109,7 @@ private:
         uint32_t frame = 0;
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
+        bool traced = false, changed = false;          // rays found last frame's light (not the screen); that was new in it
         Image volume;                                  // the light in the air (recordVolume)
     };
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1,

@@ -5,7 +5,6 @@
 //   csSSR              screen-space reflections: rays marched against the depth; where they hit (last
 //                      frame's uv) and how wide a cone gets there; materials read last frame's image
 //                      blurred for their roughness (bindings 17, 24: me_lighting.slang meReflectionsResolve)
-//   psMotionBlur       blur along the motion vectors
 #include "me_tier.slang"
 #include "me_depth.slang"
 struct FxParams
@@ -17,9 +16,8 @@ struct FxParams
     float4 camera;           // xyz = position, w = focal length in pixels (full resolution)
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
-    float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, exposure ratio
-                             // motion blur: intensity, max (px)
-    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth
+    float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -58,6 +56,25 @@ float3 fxNormal(float2 uv)
 // The normal of the surface itself around a pixel, in world space: the G-buffer's normals have the normal map in them, and one
 // thread of a woven cloth or one groove of a stone would decide for a whole pixel of the occlusion. So the mean of the normals
 // around, of the points that lie in the plane the depth shows there (a corner does not mix its two walls).
+// plane: the surface's plane as the depth shows it, towards the camera.
+float3 fxMeanNormal(float2 uv, float3 pw, float3 plane)
+{
+    const float2 step = fx.source.zw;
+    const float tolerance = 0.002 * length(fx.camera.xyz - pw) + 0.002;
+    float3 sum = float3(0, 0, 0);
+    static const float2 kTaps[8] = { float2(0, 0), float2(-1, -2), float2(2, -1), float2(1, 2), float2(-2, 1), float2(-3, -4), float2(4, -3), float2(3, 4) };
+    for (int i = 0; i < 8; ++i)
+    {
+        float2 at = uv + kTaps[i] * step;
+        float3 n = fxNormal(at);
+        if (dot(n, n) < 0.25)
+            continue;
+        float off = dot(fxWorld(at, fxDepth(at)) - pw, plane) / tolerance;
+        sum += normalize(n) * exp(-off * off);
+    }
+    return dot(sum, sum) > 1e-4 ? normalize(sum) : plane;
+}
+
 float3 fxSurfaceNormal(float2 uv, float3 pw)
 {
     float2 step = fx.source.zw;
@@ -72,19 +89,40 @@ float3 fxSurfaceNormal(float2 uv, float3 pw)
     plane = size > 1e-12 ? plane / size : normalize(toEye);
     if (dot(plane, toEye) < 0.0)
         plane = -plane;
-    float tolerance = 0.002 * length(toEye) + 0.002;
-    float3 sum = float3(0, 0, 0);
-    static const float2 kTaps[8] = { float2(0, 0), float2(-1, -2), float2(2, -1), float2(1, 2), float2(-2, 1), float2(-3, -4), float2(4, -3), float2(3, 4) };
-    for (int i = 0; i < 8; ++i)
+    return fxMeanNormal(uv, pw, plane);
+}
+
+// The same for a pixel whose own normal is known to be about right: of the planes through the point and its neighbors the one
+// nearest to that normal. (A floor seen from the side is stretched: beside a wall the wall's points are the nearer ones, and
+// the plane would be the wall's.)
+float3 fxSurfaceNormalNear(float2 uv, float3 pw, float3 n)
+{
+    const float2 step = fx.source.zw;
+    const float3 toEye = fx.camera.xyz - pw;
+    float3 dx[2], dy[2];
+    for (int i = 0; i < 2; ++i)
     {
-        float2 at = uv + kTaps[i] * step;
-        float3 n = fxNormal(at);
-        if (dot(n, n) < 0.25)
-            continue;
-        float off = dot(fxWorld(at, fxDepth(at)) - pw, plane) / tolerance;
-        sum += normalize(n) * exp(-off * off);
+        const float side = i == 0 ? -1.0 : 1.0;
+        const float2 u = uv + float2(side * step.x, 0.0), v = uv + float2(0.0, side * step.y);
+        dx[i] = (fxWorld(u, fxDepth(u)) - pw) * side;
+        dy[i] = (fxWorld(v, fxDepth(v)) - pw) * side;
     }
-    return dot(sum, sum) > 1e-4 ? normalize(sum) : plane;
+    float3 best = n;
+    float nearest = -2.0;
+    for (int k = 0; k < 4; ++k)
+    {
+        float3 plane = cross(dy[k >> 1], dx[k & 1]);
+        const float size = length(plane);
+        if (size <= 1e-12)
+            continue;
+        plane *= (dot(plane, toEye) < 0.0 ? -1.0 : 1.0) / size;
+        if (dot(plane, n) > nearest)
+        {
+            nearest = dot(plane, n);
+            best = plane;
+        }
+    }
+    return fxMeanNormal(uv, pw, best);
 }
 
 // ------------------------------------------------------------------------------ GTAO
@@ -120,11 +158,12 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     }
     radiusPx = min(radiusPx, 256.0);
     const int kSlices = 2, kSteps = 6;
-    // with TAA: interleaved gradient noise, a new one every frame (TAA averages them); without (w < 0): a
-    // 4 x 4 tile of 16 different directions that the 5 x 5 blur averages (IGN alone leaves diagonal stripes)
+    // A 4 x 4 tile of 16 different directions that the 5 x 5 blur averages: nothing of the tile is left on a flat surface in
+    // any single frame. With temporal anti-aliasing (w >= 0) every frame turns it by the golden ratio, so the frames together
+    // look in more directions. (It was interleaved gradient noise that hardly changed from one frame to the next: the blur
+    // left diagonal stripes, TAA clipped them away, and DLSS and FSR took them for a pattern on the walls and sharpened it.)
     static const float kTile[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-    float noise = fx.params0.w >= 0.0 ? fxNoise(float2(id.xy) + fx.params0.w * 7.0)
-                                       : (kTile[(id.y & 3) * 4 + (id.x & 3)] + 0.5) / 16.0;
+    float noise = frac((kTile[(id.y & 3) * 4 + (id.x & 3)] + 0.5) / 16.0 + max(fx.params0.w, 0.0) * 0.618034);
     float visibility = 0.0;
     for (int s = 0; s < kSlices; ++s)
     {
@@ -215,7 +254,9 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 // ------------------------------------------------------------------------------ SSR
 // tex0 = depth, tex1 = normals. Output: xy = the hit's uv in last frame's image, z = the hit's footprint per unit
 // cone tangent (full-resolution pixels: a cone of half-angle tan t covers z t pixels there), w = confidence.
-// The pass does not know the materials' roughness (the prepass has no material): the material picks the mip.
+// The material picks the mip for its roughness. A G-buffer's normals have the smoothness beside them (alpha = 1 + smoothness,
+// me_gbuffer.slang): where no surface around is smooth enough to show a reflection, no ray is marched. The prepass's
+// normals (alpha 1) do not say it: every surface gets a ray there.
 //
 // The reflected ray is projected to the screen and clipped to it (and to the near plane) first, so every step
 // lands on screen: 8-48 steps spread over the visible part (about one per 4 pixels on short rays). A hit is where
@@ -226,6 +267,21 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 // and a hit needed the step itself to land within 0.4 m behind a surface: long rays, the usual case for a floor
 // seen from the side, stepped over everything. The fade of rays toward the camera had its sign flipped and
 // faded the rays going away from it instead, so only views from above showed reflections.)
+
+// Whether a pixel that reads this texel shows reflections: the materials blend the four texels around them, so all pixels up to
+// one texel away count (4 x 4 at half resolution).
+bool fxReflects(float2 uv)
+{
+    const float least = 1.0 + max(fx.params0.w, 0.0);
+    for (int y = -2; y < 2; ++y)
+        for (int x = -2; x < 2; ++x)
+        {
+            const float a = ME_LOAD(tex1, int3(int2(clamp(uv + (float2(x, y) + 0.5) * fx.source.zw, 0.0, 0.9999) * fx.source.xy), 0)).a;
+            if (a > least || (a > 0.5 && a <= 1.0))
+                return true;
+        }
+    return false;
+}
 
 // The view depth (m) of the depth buffer at a uv (the texel's center), and whether it is the sky.
 float fxViewDepth(float2 uv, out bool sky)
@@ -244,13 +300,21 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
     float depth = fxDepth(uv);
     float3 nw = fxNormal(uv);
-    if (meDepthIsFar(depth) || length(nw) < 0.5)
+    if (meDepthIsFar(depth) || length(nw) < 0.5 || !fxReflects(uv))
     {
         outImage.Store(id.xy, 0);
         return;
     }
     float3 p = fxWorld(uv, depth);
     float3 n = normalize(nw);
+    // A rough surface reflects a wide cone, wider than its normal map turns the normal from pixel to pixel: one ray along the
+    // normal of a single grain or thread finds a bright wall here and nothing beside it, and the surface looks strewn with
+    // bright grains. So the rougher it is, the more the ray follows the surface itself.
+    // (The prepass's normals have no normal map.)
+    const float smoothness = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).a - 1.0;
+    const float rough = 1.0 - saturate((smoothness - 0.55) / 0.25);
+    if (smoothness > 0.0 && rough > 0.0)
+        n = normalize(lerp(n, fxSurfaceNormalNear(uv, p, n), rough));
     float3 v = normalize(p - fx.camera.xyz);
     float3 r = reflect(v, n);
     // rays back toward the camera show what is behind it (not on screen): faded out
@@ -289,7 +353,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     }
     int steps = clamp(int(lengthPx * 0.25), 8, 48);
     float tStart = min(1.5 / lengthPx, 0.5);  // past the pixel itself
-    float jitter = fxNoise(float2(id.xy));
+    float jitter = fxNoise(float2(id.xy) + fx.params1.x * 5.588238);  // (another one every frame: an upscaler keeps what stays)
     float thickness = fx.params0.y;
     float prevT = tStart, prevDiff = -1.0;
     float hitT = -1.0;
@@ -358,34 +422,4 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     // surface is (distance t) wide there, (focal distance t / (depth + distance)) pixels on screen
     float footprint = distance * fx.camera.w / max(pointDepth + distance, 1e-3);
     outImage.Store(id.xy, float4(puv, min(footprint, 60000.0), saturate(confidence)));
-}
-
-// ------------------------------------------------------------------------------ full-screen lens effects
-struct FxVaryings
-{
-    float4 position : SV_Position;
-    float2 uv;
-};
-
-// tex2 = color, tex3 = motion vectors (uv units, this frame - last frame)
-[shader("fragment")]
-float4 psMotionBlur(FxVaryings v) : SV_Target
-{
-    float2 motion = tex3.SampleLevel(v.uv, 0).xy * fx.params0.x;
-    float2 pixels = motion * fx.source.xy;
-    float len = length(pixels);
-    if (len > fx.params0.y)
-        motion *= fx.params0.y / len;
-    float4 center = tex2.SampleLevel(v.uv, 0);
-    if (len < 0.5)
-        return center;
-    const int kSamples = 12;
-    float noise = fxNoise(v.position.xy) - 0.5;
-    float3 sum = 0;
-    for (int i = 0; i < kSamples; ++i)
-    {
-        float t = (float(i) + 0.5 + noise) / float(kSamples) - 0.5;
-        sum += tex2.SampleLevel(v.uv - motion * t, 0).rgb;
-    }
-    return float4(sum / float(kSamples), center.a);
 }

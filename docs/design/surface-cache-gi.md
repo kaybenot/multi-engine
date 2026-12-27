@@ -38,19 +38,20 @@ What is different here:
 | Sweep | forgets patches nobody asked for in 180 frames, a 32nd of the table per frame; dims all of them when the day grew darker (section 10) |
 | Ask | every low-resolution pixel finds the patch it lies on, or makes it, and puts it on this frame's list |
 | Update | per patch: one direction of the walls, a lamp from points on the patch, and rays into the half sphere (table below), each lit by the patch it hits |
-| Gather | per low-resolution pixel: 3 or 4 patches around it at random places within a patch's size, put together; one short way over the screen for what is smaller than a patch, unless ambient occlusion is on: it then does that, no farther than a patch reaches |
+| Filter | per updated patch: its light smoothed with the 5 x 5 patches around it, and over six updates (section 12) |
+| Gather | per low-resolution pixel: the 3 x 3 patches around it, weighted by a spline, without chance; two sizes where one gives way to the next. One short way over the screen for what is smaller than a patch, unless ambient occlusion is on: it then does that, as far as three patches |
 | SSGI temporal, filter | 12 frames, three filter passes |
 
 | Quality | A patch covers | Rays per patch (first frame) | Pixels |
 |---|---|---|---|
-| Low | 32 lines of 1080 | 4 (16) | quarter of the resolution |
-| Medium | 24 | 8 (24) | half |
-| High | 16 | 16 (32) | half |
+| Low | 32 lines of 1080 | 12 (48) | quarter of the resolution |
+| Medium | 24 | 16 (64) | half |
+| High | 16 | 24 (64) | half |
 
 - **Patches follow the picture, not its pixels.** A patch covers the same part of the picture at 1080p and at 4K, so the rays cost the same and only the lookup grows. Near the camera they are never smaller than *Patch Size* (0.25 m).
-- **A patch** is a place (48 bytes) and 32 bytes more: luminance as L1 harmonics, chroma on average, the share of the sky, its walls, a short average. The directions of its light take another 128 bytes (64 parts of the sphere). 212 bytes with its key: 53 MB for 256 k.
+- **A patch** is a place (48 bytes) and 48 bytes more: luminance as L1 harmonics, chroma on average, the share of the sky, its walls, a short average, and the smoothed light pixels see. The directions of its light take another 128 bytes (64 parts of the sphere). 228 bytes with its key: 57 MB for 256 k.
 - **New patches** begin with what a larger or smaller one at the spot knows, or one beside it, else with more rays. In a pixel's sum they weigh little for their first eight frames.
-- **What only rays see is coarse** (`liveCoarse`): a hit looks its light up in patches of 2 m and larger, a quarter of the ray's way. The sun is asked for at every hit with a ray of its own, because a sunlit spot is smaller than that. Section 10 says why.
+- **What only rays see is coarse** (`liveCoarse`): a hit looks its light up in patches of 1 m and larger, a quarter of the ray's way. The sun is asked for at every hit with a ray of its own, because a sunlit spot is smaller than that. Section 10 says why.
 - **Settled patches rest.** On the screen a settled patch is updated in every fourth frame, one that only rays see in every sixth. Section 11 says what wakes them.
 - **When more patches are asked for than a frame can update**, chance decides, weighted by need: new patches on the screen first, settled ones and those only rays see last. A full bucket of the table gives the place that was unused longest to the new patch.
 - **A pixel's direction is that of the surface, not of its normal map**: the mean of 4 x 4 normals around it that lie in one plane. One woven cloth would otherwise be split over patches of every direction.
@@ -66,9 +67,9 @@ What did not work: distances on a linear scale (a patch made 2 cm from a wall ha
 
 ## 5. Following changes
 
-A patch averages *Settle Frames* (24), and up to twice as many while its light does not change (*Low* 2, *Medium* 1.5, *High* 1 times). A second, short average runs beside it (6 to 16 frames, the more the fewer rays a patch has). When the two are further apart than the noise explains, the long one is cut to the length of the short one and grows again.
+A patch rests once it has averaged *Settle Frames* (24, *Low* times 2, *Medium* 1.5), and goes on averaging up to four times as many while its light does not change. A second, short average runs beside it (8 to 16 frames, the more the fewer rays a patch has).
 
-Live light's notes say this did not work there, and the reason holds: rare bright rays look like more light. Therefore more light needs a clearer difference (25 % and 1.5 times the noise) than less light (10 % and the noise). Without the detection a closed door leaves light in the room for seconds.
+How far the two are apart, in what single frames are off, says how fast the long one follows: not at all when they agree, as fast as the short one when they are clearly apart, smoothly between. Beyond half of that the patch also forgets what it gathered. More light needs a clearer difference than less light, because rare bright rays look like more light. Where something moved or a lamp was switched in the last 120 frames, much smaller differences count: a closed door otherwise leaves light in the room for seconds. Section 12 says why there is no threshold.
 
 Lamps get more than that, because they are switched often and the engine knows when:
 
@@ -162,7 +163,7 @@ What is left: dim corners take a second or two until every bounce is there, and 
 A patch that is looked at less often notices less. With nothing else, the closed door of the tests left half of its light in the room after a second. So patches rest late and are woken:
 
 - around what moved (five times its size), around a lamp that was switched or carried (its range), and everywhere when the sun jumps, for 120 frames (`LiveLight::wakePatches`);
-- everywhere, for a while, when one updated patch in 25 sees its light change (`csPatchArguments`);
+- everywhere, for a while, when one in 14 of the updated patches that knew their light sees it change (`csPatchArguments`). New ones do not count: a moving camera makes them all the time, and kept every patch awake;
 - a patch rests in full only when its average is full: with less, light that goes from wall to wall came too late, and a room with a lamp was 2 to 4 % darker after 80 frames;
 - a patch whose new light looks half like a change looks again in the next frame.
 
@@ -179,3 +180,34 @@ So after a move the light still takes about two seconds to come to rest.
 **Sky in the shade.** Rays started anywhere in a patch's cell, in the plane of its anchor. Next to a round pillar or a fold of cloth that is a point in the air, and from there a ray sees the sky the pillar never does. A short ray now looks for the surface under the point; without one the ray starts at the anchor. A pillar that sees next to no sky, only the sky's direct light: 4.1 thousandths before, 2.5 now, where about 1.3 are right (the path tracer's light and the renderer's own reflections and black level). The purple floor in the shade by day is in the path tracer's picture too.
 
 **White squares on dark cloth.** The short way over the screen adds a noisy difference, and on very dark cloth it could take away more light than there was. Screen-space GI's accumulation made squares of 8 pixels out of that, brighter and brighter, and they stayed. The light a pixel gathers is now never below nothing, and has no more direction or color than light can have. On the RTX 3070, three starts: none, where up to 913 white pixels were before.
+
+## 12. Coloured stains (Sponza's arcade)
+
+After section 11 the dark arcade still showed red, green and violet stains of half a metre on its walls, at other places after every turn of the camera, and they stayed for a second with the camera at rest. The measurements until then looked at brightness per block of the screen and never at the colour of one place, so they did not show it. Now places fixed in the world are followed, their colour apart from their brightness, and the path tracer says what each should be.
+
+**Why.** The wall gets a nine-hundredth of the light in the sun, most of it from few directions: a slit of courtyard, a lit fold of cloth. A patch finds those with one ray in a hundred. Each patch averaged its own rays only, so each had its own colour until its average was long.
+
+**What changed.**
+
+- **Patches are smoothed with the patches around them** (`csPatchFilter`). How much a neighbour counts follows from how unsure both are: where the light really changes from patch to patch, it stays. Two patches count for each other only when each sees the other past its walls, and only as far as their walls are known (three sizes). The smoothed light is stored beside the patch's own and never averaged again, so nothing spreads further than two patches.
+- **Pixels blend patches without chance.** Random lookups looked right on average, but left noise for the accumulation on the screen, which starts anew wherever the camera uncovers something. A quadratic spline over 3 x 3 patches has neither noise nor lines.
+- **The guide keeps what it knew.** Every direction faded in every frame in which no ray went there. With few rays the small bright spots were forgotten and found again, each time as a stain. Now a direction changes only when a ray went there.
+- **More rays**: 12, 16 and 24 per patch instead of 4, 8 and 16. This is the part that costs, and the first to look at again.
+- **The cache starts when the scene is there.** With ray tracing units the meshes are built over several frames, and light was gathered from the first one: rays saw the sky where walls were still missing, and the halls kept that light for about a hundred frames, hundreds of times too bright at first. Until everything is built, the light now comes from the screen, and its accumulation starts anew when the rays take over.
+- **The grid lies a third of a cell off the world's origin.** A floor at height 0 lay on the border of two layers of cells and belonged to either by rounding.
+- **Hits look their light up in patches of 1 m instead of 2 m.** Cells of 2 m reached far into the next room and brought its light through a thin wall.
+- **No threshold for changes.** Until now a patch whose short average left the long one by more than a set difference was cut back to the length of the short one, 6 frames. On a dark wall chance alone did that again and again, each time with a new stain while the camera stood still. Now it follows smoothly and remembers four times as long (section 5).
+- **The limit for bright rays no longer follows the eye alone.** A ray's light was cut at 12 after exposure. The more the eye opened in a dark hall, the more of the sun's bounced light was cut: the arcade was 0.65 stops too dark at EV 5. What the sun can light is now never cut.
+- **Ambient occlusion reaches as far as three patches** (0.75 m near the camera). Up to one patch it could hardly be seen. At a place in Sponza with many edges, 50 % of the path traced picture's fine shading was there without it, 44 % with the short reach, 77 % now.
+
+Points on the walls of Sponza's arcade, averaged over 15 cm, 100 frames with the camera at rest after a turn (*Low*, 320 x 180, software renderer, one run each; two runs of the same code differ by up to a half):
+
+| | light wanders (typical, a tenth more than) | colour |
+|---|---|---|
+| before | 3.7 %, 8.3 % | 0.8 %, 2.9 % |
+| smoothed patches, more rays | 1.4 %, 3.4 % | 0.4 %, 0.8 % |
+| and no threshold | 0.7 %, 2.3 % | 0.2 %, 0.8 % |
+
+Walls come out 0.3 to 0.5 stops brighter than the path tracer's. The cost on a card has not been measured with this change, and will be higher.
+
+**Compared with Unity's surface cache** (its manual, version 6000.7, its authors' talk and its published source, read to understand the method; nothing of it was copied or translated). The smooth following of changes and the long memory are its idea. The same: patches fixed in the world and keyed by position and direction, rays from patches and not from pixels, hits that read the cache, a filter between patches, blending at a low resolution, fine detail left to ambient occlusion. Different here: directions are guided (theirs are uniform), patches know the walls around them (theirs do not, so light can leak along a floor), sizes grow with the distance in a hash table (theirs are cascades), and there is still a short accumulation on the screen.

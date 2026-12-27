@@ -2,7 +2,8 @@
 // along the view ray, and near the camera optionally a volumetric fog: a froxel grid (screen
 // tiles x depth slices) lit by the sun with its shadows, the ambient light and the clustered
 // lights, already integrated from the camera (meFogVolume: rgb = in-scattered light, a =
-// transmittance). Opaque surfaces get the fog in one full-screen pass after they are drawn;
+// transmittance). Both take the light of the place they are in where something knows it (light
+// probes, a live GI method): the air of a dark room does not glow with the sky outside. Opaque surfaces get the fog in one full-screen pass after they are drawn;
 // transparent materials call meApplyFog() themselves.
 #pragma once
 #include "me_lighting.slang"
@@ -58,6 +59,10 @@ float3 meFogColor(float3 d)
     return meReflection(d, 1.0) * meFrame.fog1.rgb;
 }
 
+// True when something may know that a place gets less light than the open sky gives: a room, an arcade, a cave. The analytic fog is
+// as much darker there (MEAirLight::open). A constant color stays as it was set.
+bool meFogKnowsPlaces() { return meFrame.fog1.w < 0.5 && (meProbesOn() || meHasGiVolume()); }
+
 // Where a view ray through p starts: the camera (perspective) or its plane (orthographic).
 float3 meFogRayOrigin(float3 p)
 {
@@ -86,8 +91,9 @@ float4 meFogVolumeAt(float2 gridUv, float distance)
     return meFogVolume.SampleLevel(meSkySampler, float3(gridUv, (z - 0.5) / slices), 0);
 }
 
-// The fog between the ray's origin o and `distance` along d: rgb = in-scattered light, a = transmittance.
-float4 meFogAlong(float3 o, float3 d, float distance, float2 gridUv)
+// The fog between the ray's origin o and `distance` along d: rgb = in-scattered light, a = transmittance. The analytic part is
+// lit in `steps` pieces, short ones near the camera.
+float4 meFogAlong(float3 o, float3 d, float distance, float2 gridUv, uint steps)
 {
     float4 f = float4(0, 0, 0, 1);
     if (!meFogEnabled())
@@ -101,9 +107,19 @@ float4 meFogAlong(float3 o, float3 d, float distance, float2 gridUv)
     }
     if (distance > start)
     {
-        float t = exp(-meFogOpticalDepth(o, d, start, distance));
-        f.rgb += f.a * meFogColor(d) * (1.0 - t);
-        f.a *= t;
+        const float3 color = meFogColor(d);
+        const uint count = meFogKnowsPlaces() ? steps : 1u;
+        float from = start;
+        for (uint i = 0u; i < count; ++i)
+        {
+            const float share = float(i + 1u) / float(count);
+            const float to = i + 1u == count ? distance : start + (distance - start) * share * share * share;
+            const float t = exp(-meFogOpticalDepth(o, d, from, to));
+            const float open = count > 1u ? meAirLight(o + d * (0.5 * (from + to))).open : 1.0;
+            f.rgb += f.a * color * (open * (1.0 - t));
+            f.a *= t;
+            from = to;
+        }
     }
     return f;
 }
@@ -118,6 +134,6 @@ float3 meApplyFog(float3 color, float3 positionWS)
     float distance = length(v);
     float4 clip = mul(meViewProjMatrix(), float4(positionWS, 1.0));
     float2 uv = clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5;
-    float4 f = meFogAlong(o, v / max(distance, 1e-6), distance, uv * meFrame.fog3.xy);
+    float4 f = meFogAlong(o, v / max(distance, 1e-6), distance, uv * meFrame.fog3.xy, 4);
     return color * f.a + f.rgb;
 }

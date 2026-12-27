@@ -11,7 +11,8 @@ struct FogParams
     float4 mult;          // x = sun, y = local lights, z = ambient, w = temporal blend (0 = no history)
     float4 noise;         // x = intensity, y = 1 / size, z = time, w = local fog volumes
     float4 wind;          // xyz = m/s, w = history exposure ratio (this frame's pre-exposure / the history's)
-    float4 prevForward;   // xyz = last frame's camera forward
+    float4 prevForward;   // xyz = last frame's camera forward, w = 1 sceneDepth holds this frame's depth
+    float4 jitter;        // xy = this frame's place in a cell's column and row (0..1)
 };
 
 // One LocalFogVolume (std430, 96 bytes; src/Fog.cpp: FogVolumeGpu).

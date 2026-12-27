@@ -56,8 +56,9 @@ public:
     uint64_t treeNodes() const { return tree_ ? tree_->nodes : 0; }
     uint64_t treeInstances() const { return tree_ ? tree_->instances : 0; }
     Vec3 treeShift() const { return tree_ ? origin_ - tree_->origin : Vec3{}; }
-    /// Enough of the scene is there to light with it (always with ray tracing units: they build it in the frame).
-    bool complete() const { return !ownTree_ || complete_; }
+    /// The scene is there, to light with it. Until then rays find the sky where walls are to come, and the light they bring home stays in
+    /// the averages of dark rooms for seconds.
+    bool complete() const { return complete_; }
     /// Most of what was there in the last frame is gone (another map).
     bool replaced() const { return replaced_; }
 
@@ -223,9 +224,11 @@ private:
     std::vector<uint64_t> groundHere_;  // keys of ground_
     Vec3 origin_;
     uint64_t trianglesLeft_ = 0;
+    void seeWhetherComplete(size_t objects);
     bool replaced_ = false;
     // without ray tracing units
     bool ownTree_ = false, complete_ = false;
+    uint32_t incomplete_ = 0;  // frames
     LiveTree trees_;
     const LiveTree::Scene* tree_ = nullptr;  // this view's
     bool uploadGround(rhi::CommandList& cmd, GroundMesh& g);
