@@ -75,8 +75,8 @@ const std::vector<EnvironmentEffect> kEffects = {
     {"surfaceCache", "Surface Cache GI", "Lighting",
      "The light from the surroundings kept on patches of the surfaces in view, a few rays per patch and frame: calm and cheap, also from what is "
      "not on screen, without a bake. Runs without ray tracing hardware too, faster with it. Quality per level (Quality > Surface cache)."},
-    {"liveLight", "Live Light (Ray Tracing)", "Lighting",
-     "Light from the surroundings and reflections found with rays every frame, also of what is not on screen: follows doors, lamps and the sun "
+    {"liveLight", "Live Light (Ray Tracing, Experimental)", "Lighting",
+     "Experimental: dark halls can come out too dark, and their light can shift slowly. Light from the surroundings and reflections found with rays every frame, also of what is not on screen: follows doors, lamps and the sun "
      "everywhere, without a bake. Needs a graphics card with ray tracing; others show the map's bake, light probes, Screen Space GI and "
      "Screen Space Reflections. Quality per level (Quality > Live light)."},
     {"lightShafts", "Light Shafts", "Fog",
@@ -294,8 +294,8 @@ std::vector<EnvironmentParam> makeParams() {
     add(kGi, "method", "Method", K::Enum, ME_ENV_OFFSET(gi.method), 0, 0,
         "From the effects: the best one turned on of Live Light, Surface Cache GI and Screen Space GI. Baked: lightmaps, light probes and the sky "
         "alone. Screen Space: cheap, only light from what is on screen. Surface Cache: light from everywhere, calm, small shapes come from the "
-        "screen. Ray Traced: the finest, needs a graphics card with ray tracing.",
-        {"From The Effects", "Baked Only", "Screen Space", "Surface Cache", "Ray Traced"});
+        "screen. Ray Traced: experimental, follows small shapes and characters best, needs a graphics card with ray tracing.",
+        {"From The Effects", "Baked Only", "Screen Space", "Surface Cache", "Ray Traced (Experimental)"});
     add(kSsgi, "enabled", "Enabled", K::Bool, ME_ENV_OFFSET(ssgi.enabled));
     add(kSsgi, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(ssgi.intensity), 0, 4);
     add(kSsgi, "radius", "Radius (m)", K::Float, ME_ENV_OFFSET(ssgi.radius), 0.25f, 20,
