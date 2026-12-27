@@ -14,6 +14,7 @@
 #include "me/core/Math.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererExtension.h"
+#include "me/render/SceneTypes.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -21,6 +22,7 @@ namespace me::render {
 
 class ScreenSpaceGI {
 public:
+    static constexpr float kSunAround = 16.0f;  // m around the camera in which the shadow map must know what the sun lights (csSsgiMemorySee)
     bool init(rhi::Device& context, ScreenEffects* effects, rhi::ResourceSetLayout frameSetLayout, std::string* error);
     void shutdown();
     void dropTarget(uint32_t target);
@@ -51,6 +53,8 @@ public:
         float preExposure = 1.0f;
         uint32_t pyramidMips = 1;
         bool reset = false;        // camera cut: no history
+        Vec3 origin, camera;       // the render origin (world space), the camera (render space): the memory of light stays in the world
+        const SceneLighting* lighting = nullptr;
         uint32_t debug = 0;        // debug views: 1 no filter, 2 neither accumulation nor filter
         const rhi::ResourceSet* frameSet = nullptr;  // filled before the passes run (Fog does the same)
         const size_t* frameOffset = nullptr;
@@ -101,6 +105,13 @@ private:
         uint32_t mipCount = 1;
         rhi::TextureView mips[4] = {};  // one view per mip, for images with several
     };
+    struct MemoryState {
+        bool placed = false;
+        Vec3 origin;                  // world space of its grid's zero
+        int32_t corner[3][4] = {};    // each level's first voxel
+        float light[7] = {};          // sun and sky of the last frame: what was seen in other light is forgotten
+        uint32_t frame = 0;
+    };
     struct TargetState {
         Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
         Image finalA[2], finalB[2];                    // what materials read, and last frame's
@@ -110,9 +121,14 @@ private:
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
         Image volume;                                  // the light in the air (recordVolume)
+        Image voxels, probes;                          // the memory of light (recordMemory)
+        MemoryState memory;
     };
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1,
                 uint32_t depth = 1);
+    // What the camera saw, for light that is not in the picture (shaders/ssgimemory.slang). False: there is none.
+    bool placeMemory(const Inputs& in, TargetState& t, bool reset, void* out);
+    void recordMemory(const Inputs& in, TargetState& t, RGTexture surfaces, RGTexture history, float historyNits, const void* placed);
     void destroy(Image& image);
     void destroyTarget(TargetState& t);
     RGTexture import(RenderGraph& g, const char* name, Image& image, bool keep);
@@ -121,11 +137,11 @@ private:
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volume_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volume_ = {}, see_ = {}, forget_ = {}, gather_ = {};
     LeanForms leanTrace_;
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_;
+    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameVoxels_;
     float frameData_[4] = {};
     bool ready_ = false;
 };

@@ -108,7 +108,7 @@ Sphere instanceBounds(const SceneInstance& in, Vec3 boundsMin, Vec3 boundsMax, V
 // ================================================================================== cascades
 
 void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s, Vec3 towardsLight, CascadeFitState* fit, const DepthFit& measured,
-                                 float deltaTime) {
+                                 float deltaTime, float around) {
     cascades_.clear();
     if (!s.enabled || dot(towardsLight, towardsLight) < 1e-12f) return;
     const uint32_t count = std::clamp<uint32_t>(s.cascadeCount, 1, kMaxCascades);
@@ -249,6 +249,18 @@ void ShadowPlanner::planCascades(const SceneView& view, const ShadowSettings& s,
         for (const Vec3& p : corners) center = center + p * 0.125f;
         float radius = 0.0f;
         for (const Vec3& p : corners) radius = std::max(radius, length(p - center));
+        if (around > 0.0f && i + 1 == count) {  // the smallest sphere around both
+            const Vec3 apart = view.cameraPosition - center;
+            const float distance = length(apart);
+            if (around >= distance + radius) {
+                center = view.cameraPosition;
+                radius = around;
+            } else if (radius < distance + around) {
+                const float both = 0.5f * (radius + distance + around);
+                center = center + apart * ((both - radius) / std::max(distance, 1e-4f));
+                radius = both;
+            }
+        }
         if (fitted && fit->farZ > 0.0f) {
             // The fitted slices change with the visible depth: the radius goes in steps of 2^(1/4)
             // (+19%) and only steps down once it fits well inside the step below (hysteresis), so the

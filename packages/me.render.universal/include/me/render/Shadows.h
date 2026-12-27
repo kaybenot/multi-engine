@@ -122,8 +122,10 @@ public:
     // Main light: cascades covering the view up to the shadow distance (none when disabled). With
     // settings.fitToDepth and a fit state, they cover only the measured depth range (smoothed into
     // `fit`; `measured` may be invalid: then the last smoothed range, or the full range).
+    // `around`: the last cascade also holds everything this far (m) from the camera, behind it as well (0: only the view):
+    // screen-space GI looks there for walls in the sun.
     void planCascades(const SceneView& view, const ShadowSettings& settings, Vec3 towardsLight, CascadeFitState* fit = nullptr,
-                      const DepthFit& measured = {}, float deltaTime = 0.0f);
+                      const DepthFit& measured = {}, float deltaTime = 0.0f, float around = 0.0f);
     // Which cascades are drawn this frame (CascadeUpdate): marks the others render = false and gives
     // them the matrices they were drawn with. Every cascade is drawn when the maps belong to another
     // target, the render origin moved, the view was cut, or invalidateCascades() was called.

@@ -34,11 +34,29 @@ struct SsgiVolumeParams {
     float uvToView[4], size[4];
 };
 
+// The memory of light (shaders/lib/me_lightmemory.slang: ME_MEMORY_*): levels, voxels and probes of one on a side, the side of a
+// voxel of the first level in m.
+constexpr int32_t kMemoryLevels = 3, kMemoryVoxels = 64, kMemoryProbes = 16, kMemoryRatio = kMemoryVoxels / kMemoryProbes;
+constexpr float kMemoryVoxel = 0.25f;
+constexpr float kMemoryReach = 4096.0f;  // m from its zero: farther away it begins anew (its cells stay exact)
+
+// Must match MELightMemory.
+struct LightMemory {
+    float shift[4], size[4];
+    int32_t corner[kMemoryLevels][4], before[kMemoryLevels][4];
+};
+// Must match SsgiMemoryParams in shaders/ssgimemory.slang.
+struct SsgiMemoryParams {
+    float uvToView[4], full[4], history[4];
+    LightMemory memory;
+};
+
 // Must match SsgiParams in shaders/ssgi.slang.
 struct SsgiParams {
     float uvToView[4], low[4], full[4], trace[4], trace2[4], light[4], temporal[4], filter[4];
+    LightMemory memory;
 };
-static_assert(sizeof(SsgiParams) == 8 * 16);
+static_assert(sizeof(SsgiParams) == 16 * 16);
 
 void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
     out[0] = x;
@@ -109,6 +127,10 @@ bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::Reso
     if (ctx_->caps().tier == rhi::Tier::Full) {
         volume_ = pipeline("csSsgiVolume", "ssgivolume");
         if (!volume_) logWarn("the light of global illumination for transparent surfaces is unavailable (ssgivolume.*)");
+        see_ = pipeline("csSsgiMemorySee", "ssgimemory");
+        forget_ = pipeline("csSsgiMemoryForget", "ssgimemory");
+        gather_ = pipeline("csSsgiMemoryGather", "ssgimemory");
+        if (!see_ || !forget_ || !gather_) logWarn("screen-space global illumination without its memory of what left the picture (ssgimemory.*)");
     }
     ready_ = true;
     return true;
@@ -140,6 +162,8 @@ void ScreenSpaceGI::destroyTarget(TargetState& t) {
     }
     destroy(t.surfaces);
     destroy(t.volume);
+    destroy(t.voxels);
+    destroy(t.probes);
 }
 
 void ScreenSpaceGI::dropTarget(uint32_t target) {
@@ -153,7 +177,7 @@ void ScreenSpaceGI::shutdown() {
     if (!ctx_) return;
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
-    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &stabilize_, &volume_})
+    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &stabilize_, &volume_, &see_, &forget_, &gather_})
         if (*p) {
             ctx_->destroyPipeline(*p);
             *p = {};
@@ -235,7 +259,7 @@ rhi::TextureView ScreenSpaceGI::volumeView(uint32_t target) const {
 }
 
 void ScreenSpaceGI::beginView() {
-    frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = {};
+    frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = frameMemory_ = frameVoxels_ = {};
     std::memset(frameData_, 0, sizeof(frameData_));
 }
 
@@ -301,6 +325,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     // units of the frame it was made in)
     set4(p.filter, growth, 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
+    const bool remembers = !in.traced && placeMemory(in, t, reset, &p.memory);
     rhi::Buffer ub[1 + kMaxFilterPasses];
     uint64_t uo[1 + kMaxFilterPasses];
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), ub[0], uo[0])) return false;
@@ -383,6 +408,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
                 dispatch(c, surfacesPipe, sb, sw, sh);
             };
         });
+        if (remembers) recordMemory(in, t, surfaces, history, historyExposure > 0.0f && !in.reset ? std::clamp(s.bounce, 0.0f, 1.0f) / historyExposure : 0.0f, &p.memory);
+        const RGTexture memory = frameMemory_, memoryVoxels = frameVoxels_;
+        const rhi::TextureView noMemory = noVolume_.view;
+        const bool full3D = ctx_->caps().tier == rhi::Tier::Full;
         // --- trace
         g.addPass("SSGI Trace", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
             if (reads) reads(b);
@@ -391,6 +420,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             b.read(surfaces);
             if (history) b.read(history);
             if (lights) b.read(lights);
+            if (memory) {
+                b.read(memory);
+                b.read(memoryVoxels);
+            }
             if (histB) b.read(histB);  // (how open the view was, for directions the screen does not show)
             b.write(rawA, RGUsage::StorageWrite);
             b.write(rawB, RGUsage::StorageWrite);
@@ -402,6 +435,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
                 sb.textures[3] = lights ? c.view(lights) : noLights;
                 sb.textures[4] = c.view(surfaces);
                 sb.textures[5] = histB ? c.view(histB) : rhi::TextureView{};
+                if (full3D) {
+                    sb.textures[6] = memory ? c.view(memory) : noMemory;
+                    sb.textures[7] = memory ? c.view(memoryVoxels) : noMemory;
+                }
                 sb.storage[0] = c.view(rawA);
                 sb.storage[1] = c.view(rawB);
                 dispatch(c, tracePipe, sb, lw, lh);
@@ -503,6 +540,102 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     frameNormal_ = accC;
     set4(frameData_, 1.0f, std::max(in.traced ? in.traced->intensity : s.intensity, 0.0f), static_cast<float>(lw), static_cast<float>(lh));
     return true;
+}
+
+bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, void* out) {
+    if (!see_ || !forget_ || !gather_ || !in.lighting) return false;
+    constexpr uint32_t voxels = kMemoryVoxels, probes = kMemoryProbes, levels = kMemoryLevels;
+    if (!ensure(t.voxels, "Light Memory Voxels", voxels, voxels, kHdr, rhi::VisualizeHint::None, 1, voxels * levels * 2)) return false;
+    if (!ensure(t.probes, "Light Memory Probes", probes, probes, kHdr, rhi::VisualizeHint::None, 1, probes * levels * 3)) return false;
+    MemoryState& m = t.memory;
+    LightMemory p{};
+    bool clear = reset || !m.placed || !t.voxels.valid || !t.probes.valid;
+    Vec3 shift = in.origin - m.origin;
+    if (clear || lengthSq(shift + in.camera) > kMemoryReach * kMemoryReach) {
+        m.origin = in.origin;
+        shift = {};
+        clear = true;
+    }
+    m.placed = true;
+    // the light that was seen is that of its time: as far as the sun and the sky are others now, it is forgotten
+    const SceneLighting& l = *in.lighting;
+    const float now[7] = {l.sunDirection.x, l.sunDirection.y, l.sunDirection.z, l.sunIntensity * (l.sunColor[0] + l.sunColor[1] + l.sunColor[2]),
+                          l.ambientIntensity, 0.0f, 0.0f};
+    float forget = 0.0f;
+    if (!clear) {
+        const Vec3 turned = Vec3{now[0], now[1], now[2]} - Vec3{m.light[0], m.light[1], m.light[2]};
+        const auto other = [](float a, float b) { return std::abs(a - b) / std::max({std::abs(a), std::abs(b), 1e-3f}); };
+        if (now[3] > 0.0f || m.light[3] > 0.0f) forget += std::sqrt(lengthSq(turned)) * 10.0f + other(now[3], m.light[3]);
+        forget = std::clamp(forget + other(now[4], m.light[4]), 0.0f, 1.0f);
+    }
+    std::copy_n(now, 7, m.light);
+    set4(p.shift, shift.x, shift.y, shift.z, 1.0f);
+    set4(p.size, kMemoryVoxel, static_cast<float>(m.frame++ & 0xFFFFu), clear ? 1.0f : 0.0f, forget);
+    const Vec3 eye = shift + in.camera;
+    for (int32_t i = 0; i < kMemoryLevels; ++i) {
+        const float probe = kMemoryVoxel * static_cast<float>(kMemoryRatio << i);
+        const float at[3] = {eye.x, eye.y, eye.z};
+        for (int k = 0; k < 3; ++k) {  // (whole probes)
+            p.corner[i][k] = (static_cast<int32_t>(std::floor(at[k] / probe + 0.5f)) - kMemoryProbes / 2) * kMemoryRatio;
+            p.before[i][k] = clear ? p.corner[i][k] : m.corner[i][k];
+            m.corner[i][k] = p.corner[i][k];
+        }
+    }
+    std::memcpy(out, &p, sizeof(p));
+    return true;
+}
+
+void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture surfaces, RGTexture history, float historyNits, const void* placed) {
+    RenderGraph& g = *in.graph;
+    const RGTextureDesc full = g.desc(in.pyramid);
+    SsgiMemoryParams p{};
+    ScreenEffects::uvToView(in.invProj, p.uvToView);
+    set4(p.full, static_cast<float>(full.width), static_cast<float>(full.height), 1.0f / static_cast<float>(full.width), 1.0f / static_cast<float>(full.height));
+    set4(p.history, history ? historyNits : 0.0f, static_cast<float>(std::max(in.pyramidMips, 1u)),
+         static_cast<float>(full.height) / (2.0f * std::max(std::abs(p.uvToView[1]), 1e-3f)), std::max(in.env->ssgi.fallbackIntensity, 0.0f));
+    std::memcpy(&p.memory, placed, sizeof(p.memory));
+    ScreenEffects::ScreenBindings sb;
+    sb.uniformSize = sizeof(p);
+    if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), sb.uniform, sb.uniformOffset)) return;
+    RGGroup group(g, "Light Memory");
+    const RGTexture voxels = import(g, "Light Memory Voxels", t.voxels, true), probes = import(g, "Light Memory Probes", t.probes, true);
+    const auto pass = [&](const char* name, rhi::Pipeline pipeline, RGTexture written, uint32_t x, uint32_t y, uint32_t z, bool looks) {
+        const RGTexture pyramid = in.pyramid;
+        g.addPass(name, RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            if (in.reads) in.reads(b);
+            if (looks) {
+                b.read(pyramid);
+                b.read(surfaces);
+                if (history) b.read(history);
+            }
+            else if (z == 1) b.read(voxels);
+            b.write(written, RGUsage::StorageReadWrite);
+            return [=, fx = effects_, layout = layout_, frameSet = in.frameSet, frameOffset = in.frameOffset, frameIndex = in.frameIndex, none = noVolume_.view](RGContext& c) {
+                ScreenEffects::ScreenBindings bindings = sb;
+                if (looks) {
+                    bindings.textures[0] = c.view(pyramid);
+                    if (history) bindings.textures[1] = c.view(history);
+                    bindings.textures[2] = c.view(surfaces);
+                }
+                bindings.textures[3] = !looks && z == 1 ? c.view(voxels) : none;
+                bindings.storage[0] = c.view(written);
+                const rhi::ResourceSet set = fx->screenSet(frameIndex, bindings);
+                if (!set || !*frameSet) return;
+                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(*frameOffset), 0};
+                const rhi::ResourceSet sets[2] = {*frameSet, set};
+                c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+                c.cmd.bindSets(rhi::BindPoint::Compute, layout, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                c.cmd.dispatch(x, y, z);
+            };
+        });
+    };
+    constexpr uint32_t v = kMemoryVoxels / 4, n = kMemoryProbes, levels = kMemoryLevels;
+    pass("Light Memory See", see_, voxels, v, v, v * levels, true);
+    pass("Light Memory Forget", forget_, probes, n / 4, n / 4, n / 4 * levels, false);
+    pass("Light Memory Gather", gather_, probes, n * n * n * levels / 8, 1, 1, false);
+    t.voxels.valid = t.probes.valid = true;
+    frameMemory_ = probes;
+    frameVoxels_ = voxels;
 }
 
 bool ScreenSpaceGI::recordVolume(const VolumeInputs& in) {

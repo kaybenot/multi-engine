@@ -1504,6 +1504,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.preExposure = preExposure_;
             si.pyramidMips = effects_->depthPyramidMips(current_);
             si.reset = cameraCut;
+            si.origin = view.renderOrigin;
+            si.camera = view.cameraPosition;
+            si.lighting = &view.lighting;
             si.debug = shadowDebug_ == ShadowDebugView::SsgiAccumulated ? 1u : shadowDebug_ == ShadowDebugView::SsgiRaw ? 2u : 0u;
             si.frameSet = &build_.frameSet;
             si.frameOffset = &build_.frameOffset;

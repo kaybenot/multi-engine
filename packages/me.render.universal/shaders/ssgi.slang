@@ -23,6 +23,8 @@
 #include "me_core.slang"
 #include "me_lighting.slang"
 #include "me_screen.slang"
+#include "me_ssgisurface.slang"
+#include "me_lightmemory.slang"
 
 struct SsgiParams
 {
@@ -37,6 +39,7 @@ struct SsgiParams
                       // exceed it by; filter passes: x = a-trous step (low-res pixels), y = luminance tolerance (times its noise),
                       // z = debug (1, 2: no filter);
                       // trace / temporal: w = this frame's pre-exposure over the history's
+    MELightMemory memory;  // trace
 };
 [[vk::binding(0, 1)]] ConstantBuffer<SsgiParams> sp;
 [[vk::binding(1, 1)]] Texture2D<float4> tex0;
@@ -48,6 +51,10 @@ struct SsgiParams
 [[vk::binding(5, 1)]] [[vk::image_format("unknown")]] Texture2D<uint4> surfaces;  // trace: SsgiSurface, half resolution, SSGI_SURFACE_MIPS mips
 [[vk::binding(6, 1)]] Texture2D<float4> tex5;
 [[vk::binding(7, 1)]] Texture2D<float4> tex6;
+#if !ME_TIER_COMPAT
+[[vk::binding(7, 1)]] Texture3D<float4> memoryProbes;  // trace: what was seen before (me_lightmemory.slang)
+[[vk::binding(8, 1)]] Texture3D<float4> memoryVoxels;
+#endif
 [[vk::binding(8, 1)]] Texture2D<float4> tex7;  // motion vectors (full resolution, uv units, this frame - last)
 [[vk::binding(9, 1)]] SamplerState linearSampler;
 [[vk::binding(11, 1)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outA;  // luminance SH
@@ -154,56 +161,6 @@ float ssgiAcos(float x)
 // reads of full-resolution images, far apart for the far samples (nothing of them is in the caches). They depend on the surface
 // alone, not on the pixel that asks, so they are worked out here once for each texel of the depth pyramid's mip 1 and packed
 // into 8 bytes. Mip k holds the same pixels as the pyramid's mip k + 1: far samples read few, neighboring texels.
-static const int SSGI_SURFACE_MIPS = 4;  // = kSurfaceMips in ScreenSpaceGI.cpp
-
-struct SsgiSurface
-{
-    float3 normal;  // view space; 0: unknown
-    float2 moved;   // where it was last frame, against where it is now (uv)
-    float valid;    // 0..1: how sure its light in last frame's color is
-    bool moving;    // it lies on a moving object
-    bool complete;  // its base light is complete (a lightmap)
-};
-
-// Two half floats in one number. Slang's f32tof16 and f16tof32 make SPIR-V that needs 16-bit types, which not every card has.
-uint ssgiPackHalves(float2 v)
-{
-    __target_switch
-    {
-    case spirv: return spirv_asm { result: $$uint = OpExtInst glsl450 PackHalf2x16 $v };
-    default: return (f32tof16(v.x) & 0xFFFFu) | (f32tof16(v.y) << 16);
-    }
-}
-float2 ssgiUnpackHalves(uint v)
-{
-    __target_switch
-    {
-    case spirv: return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v };
-    default: return float2(f16tof32(v & 0xFFFFu), f16tof32(v >> 16));
-    }
-}
-
-uint4 ssgiPackSurface(SsgiSurface s)
-{
-    const bool hasNormal = dot(s.normal, s.normal) > 0.5;
-    const uint2 oct = uint2(round((hasNormal ? meOctEncode(s.normal) : float2(0.5, 0.5)) * 4094.0));  // (even: the axes are exact)
-    const uint flags = (s.moving ? 1u : 0u) | (hasNormal ? 2u : 0u) | (s.complete ? 4u : 0u);
-    const uint moved = ssgiPackHalves(clamp(s.moved, -4.0, 4.0));
-    return uint4(moved & 0xFFFFu, moved >> 16, (oct.x << 4) | uint(round(s.valid * 15.0)),
-                 (oct.y << 4) | flags);
-}
-
-SsgiSurface ssgiUnpackSurface(uint4 p)
-{
-    SsgiSurface s;
-    s.moved = ssgiUnpackHalves(p.x | (p.y << 16));
-    s.valid = float(p.z & 15u) / 15.0;
-    s.moving = (p.w & 1u) != 0u;
-    s.complete = (p.w & 4u) != 0u;
-    s.normal = (p.w & 2u) != 0u ? meOctDecode(float2(uint2(p.z, p.w) >> 4) / 4094.0) : float3(0, 0, 0);
-    return s;
-}
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csSsgiSurfaces(uint3 id : SV_DispatchThreadID)
@@ -353,6 +310,17 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float fallbackScale = complete ? 0.0 : sp.light.y;
     float baked = complete ? 1.0 : place.probes.weight;  // how far the base light knows what is off the screen
     float2 noise = ssgiSequence(id.xy, uint(sp.trace2.y));
+    MEMemorySample memory = meMemoryNone();
+#if !ME_TIER_COMPAT
+    if (sp.memory.shift.w > 0.5 && !complete && baked < 0.99)
+        memory = meMemoryAt(sp.memory, memoryProbes, memoryVoxels, positionWS, nWS);
+#endif
+    // directions it never saw either are taken to be like those it did, once these are not few (darker, the fewer they are: what
+    // is known of a place first is the sun and the sky)
+    const float memoryShare = saturate(memory.known.x * 0.282095);  // of all directions
+    const float memorySky = saturate(memory.sky / max(memoryShare, 1e-4));  // of the known ones: how many see the sky
+    const float memoryTrust = smoothstep(0.01, 0.08, memoryShare);
+    const float3 memoryLight = float3(max(memory.light.x, 0.0), memory.chroma) * (0.282095 / max(memoryShare, 1e-4)) * lerp(0.35, 1.0, memoryShare);
 
     SsgiSH sh;
     sh.y = 0;
@@ -562,6 +530,20 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 sky = onScreen && ssgiSkyAt(end);
             }
             const int side = theta > 0.0 ? 0 : 1;
+            // the picture cannot answer: what the camera saw there before
+            if (!sky && !complete)
+            {
+                float4 m = meMemoryFrom(memory, dirWS);
+                m += float4(memoryLight, 1.0) * ((1.0 - m.w) * memoryTrust);
+                m.xyz *= meFrame.exposure.x;
+                const float rest = 1.0 - baked;
+                sh.y += m.x * basis * rest;
+                sh.cocg += m.yz * basis.x * rest;
+                visOpen += measure * m.w * memorySky * rest;
+                visClosed += measure * m.w * (1.0 - memorySky) * rest;
+                measure *= 1.0 - m.w * rest;
+                basis *= 1.0 - m.w * rest;
+            }
             sky = sky || (!onScreen && endsInSky[side]);
             if (sky || complete)
             {
@@ -668,12 +650,38 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
 // tex0 = depth pyramid, tex1 = prepass normals, tex2 = raw A, tex3 = raw B (w: depth, negative = saw a moving object),
 // tex4 = history A, tex5 = history B, tex6 = history C, tex7 = motion vectors (full resolution).
 
+// How ragged is what the texels around one show (0: a surface, 1: leaves)? The share of them that is about as far away but on no common
+// plane. On a tree every texel is another leaf, and in motion another one every frame: a history is hardly ever found, nor
+// neighbors that lie in the same plane, and what was left was the noise of a single frame (a tree that glittered). There the light
+// of the leaves around stands in for the leaf's own. depths: a texture with the view depth in w (negative: saw a moving object).
+float ssgiRagged(Texture2D<float4> depths, int2 id, float3 p0, float3 normalV, float depth)
+{
+    float off = 0.0;
+    for (int i = 0; i < 8; ++i)
+    {
+        int2 q = id + int2((i + (i > 3 ? 1 : 0)) % 3, (i + (i > 3 ? 1 : 0)) / 3) - 1;
+        if (any(q < 0) || any(q >= int2(sp.low.xy)))
+            continue;
+        float d = abs(depths.Load(int3(q, 0)).w);
+        if (meScreenIsSky(d) || abs(d - depth) > 0.15 * depth)
+            continue;
+        float3 pq = meScreenViewPosition((float2(ssgiFullPixel(uint2(q))) + 0.5) * sp.full.zw, d, sp.uvToView);
+        off += step(0.012 * depth, abs(dot(normalV, pq - p0)));
+    }
+    return smoothstep(2.0, 5.0, off);
+}
+// The weight of a texel that counts there: about as far away, better when it faces the same way.
+float ssgiRaggedWeight(float depth, float other, float cosine)
+{
+    return saturate(1.0 - abs(depth - other) / max(depth, 1e-3) * 7.0) * lerp(0.2, 1.0, saturate(cosine));
+}
+
 // The raw luminance (L0) averaged over the surface around a pixel: 5 x 5 taps three low-resolution pixels apart (with
 // fewer, the noise of a bright patch that is rarely hit hides that the patch is gone),
 // weighted by the distance from this pixel's plane, each at most `cap` (a rare very bright sample, e.g. off a
 // small sunlit patch, must not look like a change of the light to all its neighbors).
 // meanA, meanB: the light itself averaged the same way, without the cap.
-float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float4 meanA, out float3 meanB)
+float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap, out float4 meanA, out float3 meanB)
 {
     int2 size = int2(sp.low.xy);
     float2 uv0 = (float2(ssgiFullPixel(id)) + 0.5) * sp.full.zw;
@@ -696,7 +704,7 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, float cap, out float4 me
                 continue;
             int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
             float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
-            float w = exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0);
+            float w = max(exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0), 0.5 * ragged * ssgiRaggedWeight(depth, qd, 1.0));
             sum += min(a.x, cap) * w;
             meanA += a * w;
             meanB += b.xyz * w;
@@ -766,8 +774,12 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(fp) + 0.5) * sp.full.zw;
     bool sky = meScreenIsSky(depth);
     float3 normal = float3(0, 1, 0);
+    float ragged = 0.0;
     if (!sky)
+    {
         normal = ssgiSurfaceNormal(fp, depth);
+        ragged = ssgiRagged(tex3, int2(id.xy), meScreenViewPosition(uv, depth, sp.uvToView), normalize(mul(meViewMatrix(), float4(normal, 0.0)).xyz), depth);
+    }
     float4 outAv = rawA;
     float4 outBv = rawB;
     float histLen = sky ? 0.0 : 1.0;  // this frame alone counts as one
@@ -808,6 +820,30 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histWatch += tex6.Load(int3(q + int2(size.x, 0), 0)) * w;
             weights += w;
         }
+        if (weights <= 0.3 && ragged > 0.0)
+        {
+            // another leaf than last frame: the light of those around it goes on
+            const int2 middle = int2(floor(prevUv * float2(size)));
+            for (int i = 0; i < 9; ++i)
+            {
+                int2 q = middle + int2(i % 3, i / 3) - 1;
+                if (any(q < 0) || any(q >= size))
+                    continue;
+                float4 ha = tex4.Load(int3(q, 0));
+                float4 hb = tex5.Load(int3(q, 0));
+                float4 hc = tex6.Load(int3(q, 0));
+                if (!all(isfinite(ha)) || !all(isfinite(hb)) || meSsgiIsComplete(hb.z) != meSsgiIsComplete(rawB.z) || meScreenIsSky(hb.w))
+                    continue;
+                float w = 0.2 * ragged * ssgiRaggedWeight(depth, hb.w, dot(normal, meOctDecode(hc.xy)));
+                histA += ha * w;
+                histB += hb * w;
+                histLength += meSsgiHistoryFrames(hc.z) * w;
+                dynamicPrev = max(dynamicPrev, floor(max(hc.z, 0.0) / 64.0));
+                histMoment += hc.w * w;
+                histWatch += tex6.Load(int3(q + int2(size.x, 0), 0)) * w;
+                weights += w;
+            }
+        }
         if (weights > 0.05)
         {
             // (in last frame's pre-exposed units: into this frame's)
@@ -833,7 +869,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 8.0 * sigma + 1e-4 : 1e6;
             float4 meanA;
             float3 meanB;
-            float mean = max(ssgiRawMean(id.xy, depth, normal, cap, meanA, meanB), 0.0);
+            float mean = max(ssgiRawMean(id.xy, depth, normal, ragged, cap, meanA, meanB), 0.0);
             // anti-lag: did the light change (a lamp, the sun, something passing by)? This frame's samples averaged over the surface
             // around the pixel are followed twice, over SSGI_WATCH_FRAMES frames and over as many as the history; when the two are
             // further apart than the noise of the short one allows, the history counts as shorter. (One frame's average alone is so
@@ -898,7 +934,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     {
         float4 meanA;
         float3 meanB;
-        float mean = ssgiRawMean(id.xy, depth, normal, 1e6, meanA, meanB);
+        float mean = ssgiRawMean(id.xy, depth, normal, ragged, 1e6, meanA, meanB);
         watch = float4(mean, mean, 0.0, mean);
         outAv = meanA;
         outBv = float4(meanB, depth);
@@ -936,6 +972,7 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
     float3 n0v = normalize(mul(meViewMatrix(), float4(n0, 0.0)).xyz);
     float history = meSsgiHistoryFrames(c0.z);
     int step = int(sp.filter.x);
+    float ragged = ssgiRagged(tex3, int2(id.xy), p0, n0v, b0.w);
     const float kernel[3] = { 0.25, 0.5, 0.25 };
 
     float4 ta[9];
@@ -961,7 +998,8 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
         // distance from the plane of this pixel (not the depth difference: a floor seen at a grazing
         // angle changes depth fast but stays in its plane)
         float plane = abs(dot(n0v, pq - p0)) / max(b0.w, 1e-3);
-        float w = kernel[x + 1] * kernel[y + 1] * exp(-plane * 60.0) * pow(saturate(dot(n0, meOctDecode(c.xy))), 8.0);
+        float cosine = dot(n0, meOctDecode(c.xy));
+        float w = kernel[x + 1] * kernel[y + 1] * max(exp(-plane * 60.0) * pow(saturate(cosine), 8.0), 0.5 * ragged * ssgiRaggedWeight(b0.w, b.w, cosine));
         ta[k] = a;
         tb[k] = b;
         tw[k] = w;

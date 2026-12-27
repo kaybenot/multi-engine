@@ -32,7 +32,9 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     } else if (effects_) {
         measured = effects_->depthRange(current_, build_.frameIndex);
     }
-    planner.planCascades(view, settings, sun ? shadowSun_ : Vec3{0, 0, 0}, &fit, measured, view.deltaTime);
+    // (screen-space GI takes the light of sunlit walls behind the camera from the map)
+    const float sunAround = ssgi_ && !view.orthographic && globalIlluminationOf(view.environment, quality_).screenSpace ? std::min(ScreenSpaceGI::kSunAround, settings.distance) : 0.0f;
+    planner.planCascades(view, settings, sun ? shadowSun_ : Vec3{0, 0, 0}, &fit, measured, view.deltaTime, sunAround);
     planner.scheduleCascades(settings.cascadeUpdate, current_, view.renderOrigin, cut);
     ClusteredLights& cl = *clusters_;
     std::vector<ShadowPlanner::Candidate> candidates;
