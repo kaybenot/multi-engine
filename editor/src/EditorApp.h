@@ -690,6 +690,8 @@ private:
     BuildService build_;
     bool newProjectGit_ = true;
     int newProjectGameType_ = 0;  // GameType of a new project
+    std::vector<ProjectPreset> projectPresets_;  // ProjectPresets.h; read when the dialog opens
+    int newProjectPreset_ = 0;
 
     // no project open
     char cloneUrl_[512] = {};

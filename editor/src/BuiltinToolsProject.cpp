@@ -527,17 +527,29 @@ void EditorApp::registerProjectTools() {
             },
     });
 
+    // the choices and what they are for come from the engine's file, the same one the dialog and Multi Engine Hub show
+    const std::vector<ProjectPreset> presets = loadProjectPresets(options_.engineDir);
+    std::vector<std::string> presetIds;
+    std::string presetHelp = "The settings the project starts with, by the kind of game. Pick what fits what the user wants to make; everything can be "
+                             "changed later with project_settings_set and packages_set_enabled. Default: standard.";
+    for (const ProjectPreset& p : presets) {
+        presetIds.push_back(p.id);
+        presetHelp += "\n- " + p.id + ": " + p.what + " When: " + p.when;
+    }
+    if (presetIds.empty()) presetIds.push_back(kDefaultProjectPreset);
     tools_.add({
         .name = "project_create",
         .title = "Create project",
         .description = "Creates a new game project from the engine's template exactly like File > New Project (folder <parent>/<name>, "
                        "C# namespace from the name, AGENTS.md / CLAUDE.md for the game type) and opens it, closing the current one. "
+                       "Choose gameType and preset by the game the user describes; the answer says which settings the preset changed. "
                        "With git = true (default) it also makes a git repository with a first commit, like the dialog's checkbox. The "
                        "engine's path is never written into the project (the editor keeps it in Library/Engine.props).",
         .input = ToolSchema()
                      .string("name", "Project name, e.g. 'MyGame' (the folder's name too)", true)
                      .string("parent", "Folder the project folder goes into (absolute path)", true)
                      .choice("gameType", "multiplayer (default), singleplayer or both", {"multiplayer", "singleplayer", "both"})
+                     .choice("preset", presetHelp.c_str(), presetIds)
                      .boolean("git", "Create a git repository with a first commit (default true)")
                      .choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
         .destructive = true,
@@ -549,20 +561,30 @@ void EditorApp::registerProjectTools() {
                 const GameType gameType = type == "singleplayer" ? GameType::Singleplayer : type == "both" ? GameType::Both : GameType::Multiplayer;
                 Project created;
                 std::string error;
-                if (!createProject(options_.engineDir, pathFromUtf8(args.string("parent")), args.string("name"), gameType, created, &error))
+                if (!createProject(options_.engineDir, pathFromUtf8(args.string("parent")), args.string("name"), gameType, created, &error,
+                                   args.string("preset", kDefaultProjectPreset)))
                     throw ToolError("Cannot create the project: " + error);
+                json startedWith{{"id", args.string("preset", kDefaultProjectPreset)}};
+                const std::vector<ProjectPreset> all = loadProjectPresets(options_.engineDir);
+                if (const ProjectPreset* p = findProjectPreset(all, startedWith["id"].get<std::string>())) {
+                    startedWith["what"] = p->what;
+                    if (!p->settings.empty()) startedWith["settings"] = p->settings;
+                    if (!p->packages.empty()) startedWith["packages"] = p->packages;
+                    if (!p->files.empty()) startedWith["files"] = p->files;
+                }
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
                 if (play_.running()) stopPlay();
                 const bool git = args.boolean("git", true);
                 ToolReply reply = call.defer();
                 const fs::path root = created.root;
-                openProject(created.root, [this, reply, git, type, root](bool ok) {
+                openProject(created.root, [this, reply, git, type, root, startedWith](bool ok) {
                         if (!ok) {
                             reply.finish(ToolResult::error("Created, but it could not be opened (see console_read)."));
                             return;
                         }
                         if (git) initRepository(git_, root, options_.engineDir, true);
-                        reply.finish(ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}, {"gameType", type}, {"git", git}}));
+                        reply.finish(ToolResult::json({{"project", project_.name}, {"folder", pathToUtf8(project_.root)}, {"gameType", type},
+                                                         {"preset", startedWith}, {"git", git}}));
                     });
                 return ToolResult::text("");
             },

@@ -6,7 +6,18 @@ The editor's windows dock and tab. This page explains how they help to keep a gr
 
 Opening a project (from Multi Engine Hub, which starts the editor with `--project`, from the File menu and with the MCP tool `project_open`) shows a loading screen: the project's name, a progress bar, the current step and the last lines of the log. The window responds the whole time: scanning files, importers, starting .NET and reading the scene run on a worker thread, the rest on the main thread in slices that fit a frame. Until it is done the editor's menus, shortcuts and windows are locked, and MCP tool calls wait for the open project. **Cancel** stops at the next step boundary (steps that cannot be interrupted safely say so) and goes back to the start screen; an error stays on the screen with a button to go back. The time of every step goes to the console ("Project opened in ...").
 
-A new project can also be made from the command line, which is what Multi Engine Hub does: `editor --create-project <parent folder> --name <name> [--game-type multiplayer|singleplayer|both] [--git]` copies this engine's project template into `<parent folder>/<name>` and opens it (with `--git` also a repository with a first commit). The new folder is printed on the console; a project that cannot be made prints `ERROR: ...` and ends with exit code 1 before any window opens.
+File → New Project... asks for two things besides the name and the folder. The **game type** says [where the server runs](single-and-multiplayer.md#game-type). **Starting settings** fit the project to the kind of game:
+
+| Starting settings | What is different | For |
+|---|---|---|
+| **Most 3D games** (`standard`) | nothing: forward lighting, TAA, quality levels Low to Ultra | most games, open worlds of terrain and grass, or when you do not know yet |
+| **Realistic and detailed** (`realistic`) | the render path [Deferred](package:me.render.deferred), [Surface Cache GI](shadows-and-gi.md#surface-cache-gi) in the ready-made volume profiles, contact shadows | dense models, many plants or lamps, realistic interiors on desktop graphics cards |
+| **Stylized or low-poly** (`stylized`) | MSAA in place of TAA (2x on Medium, 4x on High and Ultra) | clean shapes and simple colors |
+| **Browser and weak computers** (`light`) | starts with the quality level Medium, 2 shadow cascades over 80 m, a smaller shadow atlas | browser games, laptops |
+
+They are only a starting point: each of these is an ordinary setting that you can change at any time in Project Settings, and projects you already have stay as they are. An AI assistant gets the same choice, with a description of each, in its tool `project_create`. The list is the engine's file `templates/project-presets.json`.
+
+A new project can also be made from the command line, which is what Multi Engine Hub does: `editor --create-project <parent folder> --name <name> [--game-type multiplayer|singleplayer|both] [--preset standard|realistic|stylized|light] [--git]` copies this engine's project template into `<parent folder>/<name>` and opens it (with `--git` also a repository with a first commit). The new folder is printed on the console; a project that cannot be made prints `ERROR: ...` and ends with exit code 1 before any window opens.
 
 The scene's first pictures do not stall frames either: meshes and textures are read in the background and appear when they are ready (an object whose mesh is still loading is simply not drawn; a texture shows its property's default until it is there).
 
