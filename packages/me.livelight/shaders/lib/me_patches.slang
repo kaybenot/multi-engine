@@ -302,7 +302,9 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     const float share = total > 0.0 ? lp.patches2.z : 0.0;
     const float least = total * (0.1 / float(LIVE_BINS));  // (every direction keeps a chance: something may have appeared there)
 
-    const uint rays = uint(known < 1.0 ? lp.patches.y : known < 8.0 || m.size > 3.9 * lp.cache.x ? lp.patches.x * 2.0 : lp.patches.x);
+    // More rays for a patch that is new, or its first frames stay as a stain for a while, and for a large one, which many rays ask
+    const float more = known < 16.0 ? 6.0 : m.size > 3.9 * lp.cache.x ? 2.0 : 1.0;
+    const uint rays = uint(known < 1.0 ? lp.patches.y : lp.patches.x * more);
     // Numbers that fill the square evenly (Roberts' R2 sequence) from another start in every frame. One sequence over all frames
     // would be more even still, but the guide learned from its last numbers: light came out 12 % too bright.
     const float2 from = random.next2();

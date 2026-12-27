@@ -208,6 +208,12 @@ Points on the walls of Sponza's arcade, averaged over 15 cm, 100 frames with the
 | smoothed patches, more rays | 1.4 %, 3.4 % | 0.4 %, 0.8 % |
 | and no threshold | 0.7 %, 2.3 % | 0.2 %, 0.8 % |
 
+**Right after a turn** the walls uncovered are lit by patches that are new. They now shoot six times the rays until they have averaged 16 frames (twice until 8 before). Between 20 and 45 frames after the turn, light wanders by 0.9 % typically and 1.9 % at the worst tenth of places (three runs), against 1.3 % and 2.9 to 4.6 % (two runs).
+
+What did not work: a wider filter for new patches, eight times the rays for the large patches that rays hit, and more rays for patches with few neighbours (door frames, the edges of walls), all within the difference between two runs of the same code.
+
+Leaves that lie a few centimetres under others in the shade are up to two stops too bright: a patch cannot tell them apart. That is left to ambient occlusion.
+
 Walls come out 0.3 to 0.5 stops brighter than the path tracer's. The cost on a card has not been measured with this change, and will be higher.
 
 **Compared with Unity's surface cache** (its manual, version 6000.7, its authors' talk and its published source, read to understand the method; nothing of it was copied or translated). The smooth following of changes and the long memory are its idea. The same: patches fixed in the world and keyed by position and direction, rays from patches and not from pixels, hits that read the cache, a filter between patches, blending at a low resolution, fine detail left to ambient occlusion. Different here: directions are guided (theirs are uniform), patches know the walls around them (theirs do not, so light can leak along a floor), sizes grow with the distance in a hash table (theirs are cascades), and there is still a short accumulation on the screen.
