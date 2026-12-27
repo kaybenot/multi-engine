@@ -2187,6 +2187,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCullingOrder(app, scene, outPrefix);
         }
         if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
+        if (g_deferredOnly) testReflectionsOfGBuffer(app, scene, outPrefix);
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         if (g_baseLightOnly) testBaseLight(app, scene, outPrefix, compat);
         if (g_texturesOnly) {
@@ -3397,6 +3398,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testDeformedMeshes(app, fresh, outPrefix);
             testBlendShapes(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
+            testReflectionsOfGBuffer(app, fresh, outPrefix);
             testWovenLight(app, fresh, outPrefix);
             testBaseLight(app, fresh, outPrefix, compat);
             testReflectionProbes(app, fresh, outPrefix, compat);

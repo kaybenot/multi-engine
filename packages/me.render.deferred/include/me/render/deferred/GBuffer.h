@@ -5,7 +5,7 @@
 // (what precision a surface keeps on its way through the G-buffer). Change both together.
 //
 //   target 0  RGBA8 unorm   rgb = base color, sRGB-encoded         a = occlusion
-//   target 1  RGBA16 float  rgb = normal in 0..1                   a = 1 + smoothness; 0 = no normal
+//   target 1  RGBA16 float  rgb = normal in 0..1                   a = 1 + smoothness (at least 1/1024: the prepass writes 1); 0 = no normal
 //   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + metallic + 2 x highlight (0..15); 0 = no surface
 // Leaves: target 2's alpha is that value below 0, its rgb what they let through instead of the emission. Leaves that glow
 // have both in there, packed, below 0 too.
@@ -94,7 +94,7 @@ inline GBufferTexels encodeGBuffer(const GBufferSurface& s) {
     const Vec3 c{saturate(s.baseColor.x), saturate(s.baseColor.y), saturate(s.baseColor.z)};
     t.target0 = {roundToUnorm8(linearToSrgb(c.x)), roundToUnorm8(linearToSrgb(c.y)), roundToUnorm8(linearToSrgb(c.z)), roundToUnorm8(saturate(s.occlusion))};
     const Vec3 n = normalize(s.normal);
-    t.target1 = {roundToHalf(n.x * 0.5f + 0.5f), roundToHalf(n.y * 0.5f + 0.5f), roundToHalf(n.z * 0.5f + 0.5f), roundToHalf(1.0f + saturate(s.smoothness))};
+    t.target1 = {roundToHalf(n.x * 0.5f + 0.5f), roundToHalf(n.y * 0.5f + 0.5f), roundToHalf(n.z * 0.5f + 0.5f), roundToHalf(1.0f + std::max(saturate(s.smoothness), 1.0f / 1024.0f))};
     auto emission = [](float e) { return roundToHalf(std::clamp(e, -kMaxEmission, kMaxEmission)); };
     t.target2 = {emission(s.emission.x), emission(s.emission.y), emission(s.emission.z),
                  roundToHalf(1.0f + saturate(s.metallic) + 2.0f * std::nearbyint(saturate(s.highlight) * kHighlightSteps))};

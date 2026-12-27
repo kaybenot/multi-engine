@@ -7,6 +7,15 @@
 
 namespace me::render {
 
+namespace {
+
+// The least smooth surfaces that show reflections found on the screen or with rays (they fade in from there on).
+float reflectionsMinSmoothness(const EnvironmentSettings& env, const ExtensionTracing& traced) {
+    return std::clamp(traced.reflections ? traced.minSmoothness : env.ssr.minSmoothness, 0.0f, 0.99f);
+}
+
+}  // namespace
+
 // ================================================================================== asset loader
 
 AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
@@ -1529,7 +1538,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
-                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR);
+                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced));
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
@@ -2086,7 +2095,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         if (effects_ && effects_->reflectionsTexture()) {
             fd.ssr[0] = 1.0f;
-            fd.ssr[1] = std::clamp(build_.traced.reflections ? build_.traced.minSmoothness : env.ssr.minSmoothness, 0.0f, 0.99f);
+            fd.ssr[1] = reflectionsMinSmoothness(env, build_.traced);
             fd.ssr[2] = effects_->reflectionsExposureRatio(current_);
             fd.ssr[3] = static_cast<float>(effects_->colorHistoryMips(current_) - 1);
         }
