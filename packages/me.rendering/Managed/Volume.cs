@@ -227,7 +227,7 @@ public enum GlobalIlluminationMethod
     ScreenSpace = 2,
     /// <summary>Light kept on patches of the surfaces in view (<see cref="GraphicsSettings.SurfaceCache"/>).</summary>
     SurfaceCache = 3,
-    /// <summary>Rays from the pixels (<see cref="GraphicsSettings.LiveLight"/>); needs a graphics card with ray tracing.</summary>
+    /// <summary>Experimental: rays from the pixels (<see cref="GraphicsSettings.LiveLight"/>); needs a graphics card with ray tracing.</summary>
     RayTraced = 4,
 }
 
@@ -259,7 +259,7 @@ public enum RenderPathMethod
     Deferred = 1,
 }
 
-/// <summary>Quality of live light from ray tracing (<see cref="GraphicsSettings.LiveLight"/>).</summary>
+/// <summary>Quality of live light from ray tracing, which is experimental (<see cref="GraphicsSettings.LiveLight"/>).</summary>
 public enum LiveLightQuality
 {
     /// <summary>Off: the map's bake, light probes, screen-space GI and reflections.</summary>
@@ -456,7 +456,8 @@ public static class GraphicsSettings
     /// <summary>
     /// Live light from ray tracing for this player: <see cref="LiveLightQuality.Off"/> turns it off, Low / Medium / High
     /// choose its quality; null = the quality level's setting. It only runs where the map's environment turns it on (the
-    /// Live Light effect of volumes) and the graphics card can (<see cref="LiveLightSupported"/>).
+    /// Live Light effect of volumes) and the graphics card can (<see cref="LiveLightSupported"/>). Experimental: dark halls can
+    /// come out too dark and their light can shift slowly; <see cref="SurfaceCache"/> is the calmer choice.
     /// </summary>
     public static LiveLightQuality? LiveLight
     {

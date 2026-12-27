@@ -105,6 +105,15 @@ enum class Stat : MetricId {
     ServerBytesPerClient,  ///< bytes per second sent to a client (average over clients)
     // frame (group "Frame"; last, so that the numbers above stay)
     ShownFps,         ///< pictures sent to the display per second, over the last half second: more than Fps with frame generation
+    // The whole of what the GPU did for a frame, and how evenly the pictures came (0 = not measured). Known a few frames
+    // late and then written to the frame they belong to (setPast), so the newest frames still have older values.
+    GpuTotal,         ///< GPU ms of everything the frame sent, the UI and the window's image too (GpuFrame: the scene's passes only)
+    GpuUi,            ///< GPU ms of the pass on the window's image: the game's UI, overlays (part of GpuTotal)
+    GpuIdle,          ///< ms between two frames' ends in which the GPU did nothing for this process: no work yet, a wait for the display
+    GpuInterval,      ///< ms from the GPU's end of the frame before to its end of this one: GpuTotal + GpuIdle
+    TimeStep,         ///< ms the game moved on by in the frame (its delta time)
+    MotionError,      ///< GpuInterval - TimeStep: how far the movement in a picture is from the time it really took (either sign)
+    PresentInterval,  ///< ms from handing the picture before to the display (the start of the present call) to handing over this one
     Count
 };
 constexpr MetricId id(Stat stat) { return static_cast<MetricId>(stat); }
@@ -135,6 +144,10 @@ void set(MetricId id, double value);
 /// Adds to a metric's value for this frame (any thread): PerFrame and Time metrics.
 void add(MetricId id, double value);
 inline void set(Stat stat, double value) { set(id(stat), value); }
+/// A value that is known only later (the GPU's times): written to the frame it belongs to, `frame` as frames() was while
+/// that frame ran, and the metric's value from now on. Frames the ring no longer has are left out. On the main thread.
+void setPast(MetricId id, uint64_t frame, double value);
+inline void setPast(Stat stat, uint64_t frame, double value) { setPast(id(stat), frame, value); }
 inline void add(Stat stat, double value) { add(id(stat), value); }
 
 /// Times a scope into a Time metric (and, while the profiler records, a zone named after the metric).
@@ -165,6 +178,9 @@ uint64_t frames();
 /// The value of the last complete frame.
 float value(MetricId id);
 inline float value(Stat stat) { return value(id(stat)); }
+/// The value of a complete frame the ring still has (0 for others).
+float valueAt(MetricId id, uint64_t frame);
+inline float valueAt(Stat stat, uint64_t frame) { return valueAt(id(stat), frame); }
 /// The value being collected for the frame now running (a Value metric: the last one set).
 double current(MetricId id);
 

@@ -659,12 +659,31 @@ bool AppWindow::holdSubmits(bool on) { return backend_ && backend_->holdSubmits(
 
 WindowBackend::Held AppWindow::held() const { return backend_ ? backend_->held() : WindowBackend::Held{}; }
 
+// The GPU's times of an earlier frame, written to that frame of the statistics.
+void AppWindow::takeGpuTimes() {
+    static const perf::MetricId queue = perf::metric("GPU queue", perf::Unit::Milliseconds, perf::Kind::Value, "Frame");
+    const uint64_t number = device().frameNumber();
+    sent_[number % std::size(sent_)] = {number, perf::frames()};
+    const rhi::Device::FrameTimes& ft = device().frameTimes();
+    if (ft.gpuFrame == UINT64_MAX) return;
+    const SentFrame& of = sent_[ft.gpuFrame % std::size(sent_)];
+    if (of.number != ft.gpuFrame) return;
+    const double interval = ft.gpuIntervalMs, step = perf::valueAt(perf::Stat::TimeStep, of.frame);
+    perf::setPast(perf::Stat::GpuTotal, of.frame, ft.gpuMs);
+    perf::setPast(perf::Stat::GpuUi, of.frame, ft.gpuTargetMs);
+    perf::setPast(perf::Stat::GpuInterval, of.frame, interval);
+    perf::setPast(perf::Stat::GpuIdle, of.frame, std::max(interval - ft.gpuMs, 0.0));
+    perf::setPast(perf::Stat::MotionError, of.frame, interval > 0 && step > 0 ? interval - step : 0.0);
+    if (ft.gpuQueueMs >= 0) perf::setPast(queue, of.frame, ft.gpuQueueMs);
+}
+
 void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>& renderScene) {
     ImGui::Render();
     FrameGeneration::instance().marker(FrameMarker::SimulationEnd, device().frameNumber());
     rhi::CommandList* commands = nullptr;
     uint32_t frameIndex = 0;
     if (!backend_->beginFrame(commands, frameIndex)) return;
+    takeGpuTimes();
     const auto recordStart = std::chrono::steady_clock::now();
     if (renderScene) renderScene(*commands, frameIndex);
     const double recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - recordStart).count();
@@ -675,6 +694,12 @@ void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>&
     perf::add(perf::Stat::WaitSwapchain, ft.acquireMs);
     perf::add(perf::Stat::WaitPresent, ft.presentMs);
     perf::add(perf::Stat::CpuRender, recordMs + ft.translateMs + ft.submitMs);
+    // when the picture was handed to the display: the frames can be even and the pictures still come in pairs
+    const auto presented = std::chrono::steady_clock::now() - std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                                  std::chrono::duration<double, std::milli>(ft.presentMs));
+    if (presented_ != std::chrono::steady_clock::time_point{})
+        perf::set(perf::Stat::PresentInterval, std::chrono::duration<double, std::milli>(presented - presented_).count());
+    presented_ = presented;
     // what the display got: the generated frames too. A frame's pictures belong to the time since the one before.
     const auto now = std::chrono::steady_clock::now();
     shown_.emplace_back(now, FrameGeneration::instance().takeShown());

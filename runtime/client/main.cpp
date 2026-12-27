@@ -52,7 +52,8 @@
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 // F3 shows the debug overlay: the game's name, where it plays and the FPS (always there with Project Settings >
 // Player > Name and FPS in builds), the graphics API, adapter and tier and why they were chosen, and the cells
-// of a streaming map (an open world) around the camera.
+// of a streaming map (an open world) around the camera. Pressed again it adds graphs of the last frames: where the time of
+// each went on the CPU and the GPU, and how even the movement is (me/render/FrameGraphs.h). The third time hides it all.
 //
 // Where it plays (GameSession, docs/design/singleplayer.md): a game with a local server
 // (singleplayer / both) runs the server in this process and plays through an in-memory network;
@@ -91,6 +92,7 @@
 #include "me/assets/AssetManager.h"
 #include "me/render/ClientFrame.h"
 #include "me/render/FrameGeneration.h"
+#include "me/render/FrameGraphs.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/FrameLimiter.h"
@@ -549,7 +551,7 @@ ClientRun runClient(int argc, char** argv) {
     input.focused = background ? 0 : 1;  // the background: the player's devices never reach it (tools simulate theirs)
     render::InputCollector inputCollector;
     bool toggleProfile = false;
-    bool debugOverlay = false;  // F3: graphics, the cells of a streaming map
+    int debugOverlay = 0;  // F3: 1 graphics, the cells of a streaming map; 2 the graphs of the frame times too
 
     // The session: one client (offline first: it connects once it has somewhere to go and its
     // credential, package me.auth: the player may have to sign in first, in the game's own UI) and,
@@ -755,7 +757,7 @@ ClientRun runClient(int argc, char** argv) {
             app.holdSubmits(lowLatency > 2);
             logInfo("low latency: {}", lowLatency);
         }
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = (debugOverlay + 1) % 3;
     }))
             break;
         if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
@@ -832,7 +834,7 @@ ClientRun runClient(int argc, char** argv) {
         // The corner stays empty in a game build unless the project wants the line, the player pressed F3 or records a profile.
         const profiling::Controller* control = profiling::controller();
         const bool recording = control && control->recording();
-        const bool infoLine = project.player.infoLineInBuilds || debugOverlay;
+        const bool infoLine = project.player.infoLineInBuilds || debugOverlay != 0;
         if (infoLine || recording) {
             ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
             ImGui::SetNextWindowBgAlpha(0.45f);
@@ -848,7 +850,7 @@ ClientRun runClient(int argc, char** argv) {
             }
             if (recording)
                 ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
-            if (debugOverlay) {  // F3: what draws the game and why (support asks for this first)
+            if (debugOverlay != 0) {  // F3: what draws the game and why (support asks for this first)
                 const GraphicsInfo& g = graphicsInfo();
                 ImGui::Separator();
                 ImGui::Text("%s, tier %s", g.api.c_str(), g.tier == GraphicsInfo::Tier::Full ? "Full" : "Compat");
@@ -864,13 +866,18 @@ ClientRun runClient(int argc, char** argv) {
                 perf::Stats gpu;  // over a second, like the FPS: single frames differ too much to be read
                 if (perf::stats(perf::Stat::GpuFrame, perf::framesIn(1.0), gpu) && gpu.average > 0)
                     ImGui::TextDisabled("GPU %.1f ms on average, up to %.1f ms", gpu.average, gpu.max);
+                if (perf::Stats idle; perf::stats(perf::Stat::GpuTotal, perf::framesIn(1.0), gpu) && gpu.average > 0 &&
+                                      perf::stats(perf::Stat::GpuIdle, perf::framesIn(1.0), idle))
+                    ImGui::TextDisabled("with the UI %.1f ms, then idle for %.1f ms", gpu.average, idle.average);
                 if (const UpscalingInfo& up = upscalingInfo(); up.generatedFrames > 0)
                     ImGui::TextDisabled("frame generation: %s, %u new per drawn frame", up.frameGenerator.c_str(), up.generatedFrames);
                 else if (!frameGenerationProblem().empty()) ImGui::TextDisabled("frame generation: off, %s", frameGenerationProblem().c_str());
                 ImGui::TextDisabled("%u draws, %llu triangles", stats.drawCalls, static_cast<unsigned long long>(stats.triangles));
+                if (debugOverlay == 1) ImGui::TextDisabled("F3 again: graphs of the frame times");
             }
             ImGui::End();
         }
+        if (debugOverlay == 2) render::drawFrameGraphs(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + 10, vp->Pos.y + vp->Size.y - 10));
         // A game that connects by itself (Start mode: auto) has no menu to say why nothing happens: no server, a lost
         // connection. Not while signing in: the game's login screen is there. With Start mode: menu it is up to the game.
         const bool waitingForServer = session.mode() == SessionMode::Remote && project.player.startMode == StartMode::Auto &&
@@ -883,7 +890,7 @@ ClientRun runClient(int argc, char** argv) {
             ImGui::TextUnformatted(status.c_str());
             ImGui::End();
         }
-        if (debugOverlay && host && host->cellStreamer())
+        if (debugOverlay != 0 && host && host->cellStreamer())
             render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *host->cellStreamer(),
                                          host->streamingCenter());
         // The people on this screen (C#: LocalPlayers), each with a client and a part of the picture.
