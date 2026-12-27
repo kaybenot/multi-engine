@@ -1,6 +1,7 @@
 // Motion blur, the passes before the picture (src/MotionBlur.cpp, docs/design/motion-blur.md), on the screen pass layout of
 // ScreenEffects. motionblurapply.slang blurs.
-//   csBlurVelocity   how far every pixel moves while the shutter is open, its distance, and the longest way per tile
+//   csBlurVelocity   how far every pixel moves while the shutter is open, its distance, where its color comes from, and the
+//                    longest way per tile
 //   csBlurSpread     the longest way that reaches into each tile: what moves is smeared over its surroundings
 #include "me_tier.slang"
 #include "me_depth.slang"
@@ -10,6 +11,7 @@
 [[vk::binding(0, 0)]] ConstantBuffer<MotionBlurParams> blur;
 [[vk::binding(1, 0)]] Texture2D<float4> motion;   // uv units, this frame - last | the tiles
 [[vk::binding(2, 0)]] Texture2D<float4> depths;
+[[vk::binding(3, 0)]] Texture2D<float4> picture;
 [[vk::binding(11, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> out0;
 [[vk::binding(12, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> out1;
 
@@ -44,6 +46,41 @@ float4 velocityAt(int2 pixel)
     return float4(way, eye, 0);
 }
 
+float3 pictureAt(int2 p) { return min(max(picture.Load(int3(clamp(p, int2(0, 0), int2(blur.output.xy) - 1), 0)).rgb, 0.0), 60000.0); }
+
+// The picture has smooth edges, the depth buffer has not: a pixel of a wall beside a twig has some of the twig's color. Where
+// the twig moves another way, that share would stay behind as a sharp outline. Such a pixel takes its color from further away
+// from the twig: how many pixels, and to which side, as one number (colorAt() in motionblurapply.slang).
+float colorFrom(int2 pixel, float4 self)
+{
+    int2 last = int2(blur.output.xy) - 1, away = 0;
+    float ratio = max(blur.output.x * blur.depthSize.z, 1.0);  // (pixels to a texel of the depth buffer, with an upscaler more than one)
+    int wide = int(blur.shutter.w);                            // how many texels an edge is smooth over
+    for (int far = 1; far <= wide; ++far)
+    {
+        int step = int(ceil(float(far) * ratio - 0.01));
+        int2 nearer = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            int2 o = i < 2 ? int2(i * 2 - 1, 0) : int2(0, i * 2 - 5);
+            float4 v = velocityAt(clamp(pixel + o * step, int2(0, 0), last));
+            if (v.z < self.z * 0.96 && abs(dot(v.xy - self.xy, float2(o))) > 1.0)  // (along its own edge it stays where it is)
+                nearer += o;
+        }
+        if (all(nearer == 0))
+            continue;
+        // only where the color is between those of the twig and of the wall: a joint between bricks is the wall's own
+        int2 further = -nearer * (int(ceil(float(wide) * ratio - 0.01)) + 1 - step);
+        float3 c = pictureAt(pixel), wall = pictureAt(pixel + further), between = pictureAt(pixel + nearer * step) - wall;
+        float apart = max(dot(between, between), 1.0e-8), part = dot(c - wall, between) / apart;
+        float3 off = c - wall - between * part;
+        if (part > 0.05 && dot(off, off) < 0.06 * apart)
+            away = further;
+        break;
+    }
+    return float((away.x + 16) * 64 + away.y + 16);
+}
+
 groupshared float2 gsLongest[64];
 
 [shader("compute")]
@@ -58,6 +95,7 @@ void csBlurVelocity(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, u
         if (any(p >= size))
             continue;
         float4 v = velocityAt(p);
+        v.w = colorFrom(p, v);
         out0.Store(uint2(p), v);
         longest = dot(v.xy, v.xy) > dot(longest, longest) ? v.xy : longest;
     }
