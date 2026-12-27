@@ -90,7 +90,7 @@ def note(kind, name, limit, ok, values, pictures=(), control=False):
     results.append(dict(kind=kind, name=name, limit=limit, ok=None if control else bool(ok), values=values, pictures=[os.path.basename(x) for x in pictures], minute=round((time.time() - T0) / 60, 1)))
     print(('control' if control else 'pass   ' if ok else 'FAIL   '), kind, '|', name, '|', values, flush=True)
     json.dump(results, open(os.path.join(OUT, 'results.json'), 'w'), indent=1)
-    rows = ''.join(f"<tr class={'c' if r['ok'] is None else 'p' if r['ok'] else 'f'}><td>{html.escape(r['kind'])}<td>{html.escape(r['name'])}<td>{'control' if r['ok'] is None else 'pass' if r['ok'] else 'FAIL'}"
+    rows = ''.join(f"<tr class={'c' if r['ok'] is None else 'p' if r['ok'] else 'f'}><td>{html.escape(r['kind'])}<td>{html.escape(r['name'])}<td>{'INVALID ' + str(r['invalid']) if r.get('invalid') else 'control' if r['ok'] is None else 'pass' if r['ok'] else 'FAIL'}"
                    f"<td>{html.escape(r['limit'])}<td>{html.escape(json.dumps(r['values']))}<td>{''.join(f'<a href={x}><img src={x} height=120></a> ' for x in r['pictures'])}" for r in results)
     open(os.path.join(OUT, 'index.html'), 'w', encoding='utf-8').write('<meta charset=utf-8><style>body{font:14px sans-serif;background:#222;color:#eee}td{padding:4px 8px;vertical-align:top}.f{background:#522}.p{background:#243}.c{color:#aaa}a{color:#9cf}</style><table>' + rows + '</table>')
 def wanted(name): return A.only.lower() in name.lower()
