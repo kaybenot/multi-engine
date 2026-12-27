@@ -3,6 +3,7 @@
 #include "FsrPresenter.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include "me/core/Log.h"
 
@@ -192,6 +193,21 @@ bool FsrPresenter::record(ID3D12GraphicsCommandList* list, const Slot& slot) {
 void FsrPresenter::presented() {  // (its thread presents a little later: these are of the frames before)
     UINT presents = 0;
     if (!swapchain_ || FAILED(swapchain_->GetLastPresentCount(&presents))) return;
+    if (tryingFrameGeneration("fsr-hold")) {
+        // the next frame is begun only when the new picture is out: the drawn one is put together right after it
+        static UINT due = 0;
+        due = std::max(due, presents_) + (FrameGeneration::instance().frames() > 0 ? 2 : 1);
+        if (due > presents + 4) due = presents + 2;
+        const auto from = std::chrono::steady_clock::now();
+        while (presents + 1 < due) {
+            if (std::chrono::steady_clock::now() - from > std::chrono::milliseconds(40)) {
+                due = presents;
+                break;
+            }
+            SwitchToThread();
+            if (FAILED(swapchain_->GetLastPresentCount(&presents))) break;
+        }
+    }
     FrameGeneration::instance().shown(presents - presents_);
     presents_ = presents;
 }

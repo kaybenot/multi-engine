@@ -1125,6 +1125,24 @@ void swapchainBarrier(bool sync2, VkCommandBuffer cmd, VkImage image, VkImageLay
 }
 }  // namespace
 
+VkCommandBuffer VulkanContext::beginPart(uint32_t part) {
+    std::vector<VkCommandBuffer>& all = parts_[frameIndex_];
+    if (part >= all.size()) {
+        VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        info.commandPool = frames_[frameIndex_].pool;
+        info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        info.commandBufferCount = 1;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        vkAllocateCommandBuffers(device_, &info, &cmd);
+        all.push_back(cmd);
+    }
+    vkResetCommandBuffer(all[part], 0);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(all[part], &begin);
+    return all[part];
+}
+
 void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkCommandBuffer)>& drawTarget) {
     FrameData& f = frames_[frame.frameIndex];
     vkResetCommandBuffer(f.cmd, 0);
@@ -1133,12 +1151,15 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(f.cmd, &bi);
     const auto translateStart = std::chrono::steady_clock::now();
+    VkCommandBuffer lastPart = f.cmd;  // the one submitted together with the pass on the window's image
+    uint32_t moreParts = 0;
     {
         ME_PROFILE_SCOPE("Translate commands (Vulkan)");
         stampFrame(f.cmd, f, 0);
-        record(f.cmd, f.commands);
-        stampFrame(f.cmd, f, 1);
-        vkEndCommandBuffer(f.cmd);
+        lastPart = translate(f.cmd, f.commands, frameParts_ > 1 ? &moreParts : nullptr);
+        lastFrameParts_ = moreParts + 1;
+        stampFrame(lastPart, f, 1);
+        vkEndCommandBuffer(lastPart);
         vkBeginCommandBuffer(f.targetCmd, &bi);
         swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -1168,6 +1189,17 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     const auto submitStart = std::chrono::steady_clock::now();
     submitTimes_[frame.frameIndex % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     ME_PROFILE_SCOPE("Submit");
+    const auto submitFirstParts = [&] {  // one call each: the batches of one call may reach the GPU as one
+        for (uint32_t i = 0; i < moreParts; ++i) {
+            VkSubmitInfo part{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            part.commandBufferCount = 1;
+            part.pCommandBuffers = i == 0 ? &f.cmd : &parts_[frame.frameIndex][i - 1];
+            if (const VkResult s = vkQueueSubmit(queue_, 1, &part, VK_NULL_HANDLE); s != VK_SUCCESS) {
+                logError("Vulkan: frame submit failed: {}", resultName(s));
+                checkLost(s, "submitting a frame");
+            }
+        }
+    };
     if (offscreen_) {
         // kept for readOffscreen(): ready to be copied
         swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1176,10 +1208,11 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         stampFrame(f.targetCmd, f, 3);
         vkEndCommandBuffer(f.targetCmd);
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};  // nothing acquired, nothing presented: no semaphores
-        const VkCommandBuffer commands[] = {f.cmd, f.targetCmd};
+        const VkCommandBuffer commands[] = {lastPart, f.targetCmd};
         si.commandBufferCount = 2;
         si.pCommandBuffers = commands;
         std::unique_lock queueLock(queueMutex_);
+        submitFirstParts();
         const VkResult s = vkQueueSubmit(queue_, 1, &si, f.inFlight);
         queueLock.unlock();
         if (s != VK_SUCCESS) {
@@ -1206,11 +1239,12 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     generation.marker(FrameMarker::RenderSubmitStart, frameNumber_);
     VkResult submitted;
     std::unique_lock queueLock(queueMutex_);
+    submitFirstParts();
     if (!useSync2_) {  // Vulkan 1.1
         const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo si[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_SUBMIT_INFO}};
         si[0].commandBufferCount = 1;
-        si[0].pCommandBuffers = &f.cmd;
+        si[0].pCommandBuffers = &lastPart;
         si[1].waitSemaphoreCount = 1;
         si[1].pWaitSemaphores = &f.imageAcquired;
         si[1].pWaitDstStageMask = &waitStage;
@@ -1227,7 +1261,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         signal.semaphore = renderFinished_[imageIndex_];
         signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         VkCommandBufferSubmitInfo commands[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
-        commands[0].commandBuffer = f.cmd;
+        commands[0].commandBuffer = lastPart;
         commands[1].commandBuffer = f.targetCmd;
         VkSubmitInfo2 submits[2] = {{VK_STRUCTURE_TYPE_SUBMIT_INFO_2}, {VK_STRUCTURE_TYPE_SUBMIT_INFO_2}};
         submits[0].commandBufferInfoCount = 1;
@@ -1538,6 +1572,7 @@ void VulkanContext::shutdown() {
         idle();
         destroyOffscreenTarget();  // its image is freed with the deletions below
         flushDeferred();
+        for (std::vector<VkCommandBuffer>& parts : parts_) parts.clear();
         for (FrameData& f : frames_) {
             vkDestroyCommandPool(device_, f.pool, nullptr);
             vkDestroyFence(device_, f.inFlight, nullptr);
