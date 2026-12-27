@@ -558,3 +558,35 @@ Against the path tracer (`ssgi_quality --motion off`, 640 × 360), mean error / 
 Flicker in the first view of the demo, camera still, change of a block of 16 × 16 pixels a frame, median / 90th percentile: High 0.20 / 0.41 % by day and 0.15 / 0.35 % at night, Ultra 0.19 / 0.39 and 0.15 / 0.34 %.
 
 What is lost: light in gaps narrower than four pixels, and a little more softness where two surfaces of very different light meet far away. On an RTX 3070 at 2560 × 1440 High adds 1.3 ms to a frame instead of 4.8, Medium 1.0 instead of 3.3 ([benchmark](ssgi-benchmark.md)).
+
+## 26. Light that is not in the picture
+
+In the photorealistic demo (Intel Sponza) an arcade went dark when the sunlit court left the picture, and lit up for a moment in every gap between two columns. The trace knows only the last picture; for a direction that leaves it, it guessed: the sky as far as the place seemed open, and else a part of the picture's mean light. A guess that is right in one room is 46 % too bright in the next ([§20](#20-compared-with-a-path-tracer-blotches-light-in-dark-rooms-rings-around-lamps)). Leaves and cloth had another fault, worse in motion: one texel of the light at a quarter of the resolution stands for many leaves, and takes its light from another one in every frame.
+
+**What others do.** Unreal's Lumen traces the screen first and continues in a world representation with a radiance cache of probes around the camera; HDRP falls back from the screen to rays or to probe volumes; DDGI keeps irradiance probes with distances that say what a probe can see. All of them have something in the world behind the screen.
+
+**What was built.** Where rays can be traced (package `me.livelight` in the project, [live light](live-light.md): ray tracing units, or its own tree in compute), a grid of probes follows the camera: 16³ probes in each of three levels, 1, 2 and 4 m apart (`shaders/lib/me_lightmemory.slang`, `ScreenSpaceGI::placeMemory`). A cell keeps its texel while the grid moves.
+
+- *Light Memory Rays* (`me.livelight/shaders/lib/me_livememory.slang`): an eighth of the probes a frame, 64 rays each, in other directions every time, averaged over 16 turns. A hit is lit by the sun and one lamp, each with a shadow ray, by what it emits, and by one of the probes around it that it can see: the bounces. Kept in nits, as harmonics of the first order.
+- Each probe also keeps how far it sees, in a map of 8 × 8 directions (mean and mean of the square, as DDGI does). A place it cannot see does not take its light. Without that the light above a roof came through into the hall under it.
+- The trace asks the picture first. A direction the picture cannot answer takes its light from the eight probes around the pixel, and so do directions that end on a surface without a valid history.
+- **Leaves** (the material type, cloth as well) take the light around them from this grid at full resolution, instead of from the image at a quarter of it. Light probes a map has go first.
+- When the sun is suddenly more than 8 times brighter or darker (a menu that turns noon into night), the grid and the accumulated light begin anew. Without that the old light was handed on from bounce to bounce and stayed. Every probe has a turn in each of the first three frames.
+
+Without rays (no `me.livelight` in the project, Compat tier, WebGPU) and until the ray scene is complete, all is as it was before.
+
+**Tried and dropped**: a grid of voxels that remembers what the camera saw, filled also from the sun's shadow map and a cube of depth around the camera. It needed no rays, but what nobody had seen still had to be guessed: it was 1.7 to 4 stops too bright in the same places, and its light changed with where one had looked. Filters of the image alone took the flicker of leaves from 17 to 10 % and no further.
+
+**Measured** against the path tracer in five places of the demo at noon (320 × 180, blocks of 8 × 8 pixels in the shade; stops, 0 is right; lavapipe):
+
+| place | middle | darkest tenth | brightest tenth |
+|---|---|---|---|
+| arcade | +0.04 | −0.58 | +0.99 |
+| aisle | −0.19 | −0.88 | +1.57 |
+| gallery | +0.27 | −0.24 | +0.86 |
+| tree | +0.37 | −0.82 | +1.63 |
+| dark hall behind the door | +0.32 | −1.96 | +1.53 |
+
+Leaves with a moving camera: the worst tenth changes by 2.7 % a frame, 2.6 % without any GI (16.8 % before).
+
+**Limits.** Harmonics of the first order do not know a small bright opening from a broad one. Behind a thin wall, where a level's probes are 4 m apart, some light still leaks. A lamp that is switched takes about a second to fade in the grid. Traps: the first turn of a probe must be written, not blended (the new texture held anything, and one NaN stayed for good); a picture read at a high exposure has a floor of its own, which looked like a hall that is too bright.
