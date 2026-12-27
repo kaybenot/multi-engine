@@ -115,15 +115,23 @@ def texture(im, n=64):
 def stripes(im, without):
     """(how much stronger the fine detail got, how much further it leans to a diagonal): the worst twentieth of the blocks that are plain
     without the upscaler."""
-    (a, la), (b, lb) = texture(im), texture(without); plain = b < np.percentile(b, 60)
-    return round(float(np.percentile((np.maximum(a, 1.5) / np.maximum(b, 1.5))[plain], 95)), 2), round(float(np.percentile(np.abs(la - lb)[plain & (a > 1)], 95)) if (plain & (a > 1)).sum() > 20 else 0.0, 2)
+    (a, la), (b, lb) = texture(im), texture(without); at = plain(without)
+    return round(float(np.percentile((np.maximum(a, 1.5) / np.maximum(b, 1.5))[at], 95)), 2), round(float(np.percentile(np.abs(la - lb)[at & (a > 1)], 95)) if (at & (a > 1)).sum() > 20 else 0.0, 2)
 
-def dots(im, settled, step=24):
-    """Single bright or dark pixels that the reference has not: count per million."""
-    g = np.asarray(im, np.float32) @ W; near = np.median(np.stack([np.roll(g, s, a) for a in (0, 1) for s in (-2, 2)]), 0)
-    q = np.asarray(settled, np.float32) @ W; far = np.median(np.stack([np.roll(q, s, a) for a in (0, 1) for s in (-2, 2)]), 0)
-    top = dilate_max(np.abs(q - far), 1)
-    return round(float(((np.abs(g - near) > step) & (top < step / 2)).mean() * 1e6), 1)
+def plain(without, n=64):
+    """The blocks that are plain stone or cloth without the upscaler. In leaves an upscaler rightly draws more than TAA does."""
+    t = texture(without, n)[0]; return t < min(np.percentile(t, 50), 6.0)
+
+def dots(im, without, step=10):
+    """Single bright or dark pixels on plain places, which the picture without the upscaler has not: per million pixels there."""
+    def lone(i):
+        g = np.asarray(i, np.float32) @ W; near = np.median(np.stack([np.roll(g, s, a) for a in (0, 1) for s in (-2, 2)]), 0); return np.abs(g - near)
+    k, p = np.ones((64, 64), bool), plain(without); m = np.kron(p, k); h, w = m.shape; a, b = lone(im)[:h, :w], dilate_max(lone(without)[:h, :w], 1)
+    return round(float(((a > step) & (b < step / 2) & m).sum() / max(m.sum(), 1) * 1e6), 1)
+
+def unrest(images, without):
+    """How much a pixel of a plain place changes from picture to picture at rest, 8 bit steps: the worst two hundredth."""
+    g = np.stack([np.asarray(i, np.float32) @ W for i in images]).std(0); m = np.kron(plain(without), np.ones((64, 64), bool)); return round(float(np.percentile(g[:m.shape[0], :m.shape[1]][m], 99.5)), 1)
 
 def gray(rgb, reference):
     """Washed out walls: color (chroma) and contrast of the picture against the reference, 1 = the same; the worst tenth of the places."""

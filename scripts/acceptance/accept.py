@@ -204,25 +204,29 @@ def switches():
             im = [at(view, settings(gi=3, giQuality=1, dof=k, aa=3), 7) for k in (0, 1, 2)]; s = [sharp(i) for i in im]; use = s[0] > np.percentile(s[0], 50); v = {n: round(float(np.percentile((s[k] / s[0])[use], 15)), 2) for k, n in ((1, 'simple'), (2, 'bokeh'))}
             f = path(f'dof {view}', '.jpg'); m.sheet(im, f, 3, 1000, 1.0, ['off', 'simple', 'bokeh']); note('Depth of field', view, 'the blurred part of the picture keeps < 60 % of its fine detail', max(v.values()) < 0.6, v, [f])
     if wanted('motion blur'):
-        im = []
+        im, s = [], []
         for k in (0, 1, 2):
-            do(settings(gi=3, giQuality=1, motionBlur=k, aa=3) + ',' + pose(VIEWS['arcade'] if A.places else PATHS['columns'][0])); wait(7); do('side=2.5' if A.places else 'turn=40'); wait(1.0); im.append(shot()[0]); do('side=0' if A.places else 'turn=0'); wait(0.3)
-        s = [float(np.median(sharp(i))) for i in im]; v = dict(film=round(s[1] / s[0], 2), strong=round(s[2] / s[0], 2)); f = path('motion blur', '.jpg'); m.sheet(im, f, 3, 1000, 1.0, ['off', 'film', 'strong'])
+            begin = VIEWS['arcade'] if A.places else PATHS['columns'][0]
+            do(settings(gi=3, giQuality=1, motionBlur=k, aa=3) + ',' + pose(begin)); wait(7); do('side=2.5' if A.places else 'turn=40'); wait(1.0); taken, t = shot(); do('side=0,turn=0'); wait(1.5)
+            if not A.places:  # the same place at rest: only what is left of its fine detail counts
+                log = poses(); do(pose((*(float(np.interp(t + 1000 / A.fps, log[:, 0], log[:, c])) for c in range(1, 6)), begin[5]))); wait(2.5)
+            still = shot()[0]; ratio = sharp(taken) / np.maximum(sharp(still), 0.3); im += [taken, still]; s.append(float(np.median(ratio[sharp(still) > 1.5])))
+        v = dict(film=round(s[1] / s[0], 2), strong=round(s[2] / s[0], 2), without=round(s[0], 2)); f = path('motion blur', '.jpg'); m.sheet(im, f, 2, 1200, 1.0, ['off, moving', 'at rest', 'film, moving', 'at rest', 'strong, moving', 'at rest'])
         note('Motion blur', 'turn of 40 degrees a second', 'film keeps < 75 % of the fine detail, strong < 60 %', v['film'] < 0.75 and v['strong'] < 0.6, v, [f])
 
 def upscalers():
     """DLSS, FSR, XeSS against the same picture without them: dots, stripes, gray walls; at rest and while the camera slides."""
     for view in ('tree', 'arcade'):
-        base = settings(gi=3, giQuality=1, aa=3); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own = m.dots(r2, ref); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
+        base = settings(gi=3, giQuality=1, aa=3); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own, calm = m.dots(r2, ref), m.unrest([ref, r2, shot()[0], shot()[0]], ref); ref.save(path(f'without upscaler {view}', '.png')); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
         for up, un in ((1, 'DLSS'), (2, 'FSR'), (3, 'XeSS')):
             for q, qn in enumerate(('Native', 'Quality', 'Balanced', 'Performance')):
                 name = f'{un} {qn}, {view}'
                 if not wanted(name): continue
-                do(base + f',upscaler={up},upscaleQuality={q},' + pose(VIEWS[view])); wait(5); im = [shot()[0] for _ in range(4)]; do('side=0.3'); wait(2.5); mov = shot()[0]; do('side=0'); wait(0.4)
-                b = [m.blocks(i) for i in im]; g = m.gray(b[-1], m.blocks(ref)); (rough, lean), (rough2, lean2) = m.stripes(im[-1], ref), m.stripes(mov, slide); grain = float(np.percentile(np.stack([np.asarray(i, np.float32) @ m.W for i in im]).std(0), 99.5))
-                v = dict(dots=m.dots(im[-1], ref), dots_without=own, rough=rough, rough_moving=rough2, diagonal=lean, diagonal_moving=lean2, flicker=round(grain, 1), **g)
+                do(base + f',upscaler={up},upscaleQuality={q},' + pose(VIEWS[view])); wait(5); im = [shot()[0] for _ in range(4)]; do('side=0.3'); wait(2.5); mov = shot()[0]; do('side=0'); wait(0.4); mov.save(path(name, '-moving.png'))
+                b = [m.blocks(i) for i in im]; g = m.gray(b[-1], m.blocks(ref)); (rough, lean), (rough2, lean2) = m.stripes(im[-1], ref), m.stripes(mov, slide); grain = m.unrest(im, ref)
+                v = dict(dots=m.dots(im[-1], ref), dots_without=own, rough=rough, rough_moving=rough2, diagonal=lean, diagonal_moving=lean2, flicker=grain, flicker_without=calm, **g)
                 f = path(name, '.jpg'); cx, cy = ref.width // 2, ref.height // 2; crop = lambda i: i.crop((cx - 640, cy - 360, cx + 640, cy + 360)); m.sheet([crop(ref), crop(im[-1]), crop(mov)], f, 3, 1280, 1.0, ['without', name, 'moving']); im[-1].save(path(name, '.png'))
-                note('Upscaler', name, 'dots < 60 per million, fine detail < 1.4x, diagonal < 0.25, flicker < 6 steps, color > 0.85, lifted < 5 L*', v['dots'] < 60 + own and max(rough, rough2) < 1.4 and max(lean, lean2) < 0.25 and grain < 6 and (v['chroma'] or 1) > 0.85 and v['lift'] < 5, v, [f])
+                note('Upscaler', name, 'on plain walls: dots < 300 per million, fine detail < 2x, diagonal < 0.25, flicker < 3 steps more; color > 0.85, lifted < 5 L*', v['dots'] < 300 + own and max(rough, rough2) < 2 and max(lean, lean2) < 0.25 and grain < 3 + calm and (v['chroma'] or 1) > 0.85 and v['lift'] < 5, v, [f])
 
 SETS = dict(rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
 start()
