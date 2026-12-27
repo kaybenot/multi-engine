@@ -195,6 +195,10 @@ private:
     ViewCuts cuts_;
     std::vector<DrawItem> items_;
     std::vector<ItemView> itemViews_;  // collectGameItems(): the cameras of this frame
+    void measureCamera();  // how far it turned and moved: metrics
+    Mat4 lastTurn_ = Mat4::identity();
+    WorldPosition lastPosition_;
+    bool measuredCamera_ = false;
     bool hasCamera_ = false;
     Camera screenSettings_;    // the screen's camera: what it leaves out (cameraQuality)
     std::string screenUpscaler_;  // SceneRenderer::lastUpscaler() of the screen's view

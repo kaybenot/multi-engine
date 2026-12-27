@@ -106,6 +106,27 @@ public enum Stat
     /// ones too, so it is higher than <see cref="Fps"/>, the frames the game draws; without, they are the same.
     /// </summary>
     ShownFps,
+    /// <summary>
+    /// GPU milliseconds of everything the frame sent: the scene, the game's UI and the window's image (<see cref="GpuFrame"/>
+    /// counts the scene's passes only). 0 when not measured (WebGPU). Like the other GPU times below it is known a few
+    /// frames late and then written to the frame it belongs to.
+    /// </summary>
+    GpuTotal,
+    /// <summary>GPU milliseconds of the pass on the window's image: the game's UI and overlays (part of <see cref="GpuTotal"/>).</summary>
+    GpuUi,
+    /// <summary>Milliseconds between the ends of two frames in which the GPU did nothing for the game: it had no work yet, waited
+    /// for the display, or worked for other programs.</summary>
+    GpuIdle,
+    /// <summary>Milliseconds from the GPU's end of the frame before to its end of this one: <see cref="GpuTotal"/> and
+    /// <see cref="GpuIdle"/> together.</summary>
+    GpuInterval,
+    /// <summary>Milliseconds the game moved on by in the frame: its delta time.</summary>
+    TimeStep,
+    /// <summary>
+    /// <see cref="GpuInterval"/> minus <see cref="TimeStep"/>: how far the movement in a picture is from the time that really
+    /// passed until the GPU finished it. Near 0 when a movement looks even; it can be negative.
+    /// </summary>
+    MotionError,
 }
 
 /// <summary>Average, extremes and percentiles of a metric over a window of frames (<see cref="Metric.Stats"/>).</summary>

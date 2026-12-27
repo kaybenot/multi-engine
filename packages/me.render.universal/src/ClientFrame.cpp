@@ -1,6 +1,7 @@
 #include "me/render/ClientFrame.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 #include <imgui.h>
@@ -62,6 +63,7 @@ float ClientFrame::begin() {
 }
 
 void ClientFrame::endUpdate(float dt) {
+    perf::set(perf::Stat::TimeStep, static_cast<double>(dt) * 1000.0);
     if (!config_.packages) return;
     ME_PROFILE_SCOPE("Frame: packages");
     config_.packages->each<FrameHooks>([dt](FrameHooks& hooks) { hooks.onFrameUpdated(dt); });
@@ -112,8 +114,33 @@ bool ClientFrame::prepareGameView(const GameViewInput& input) {
     }
     input_.aspect = shape(input.part);
     prepareView();
+    measureCamera();
     feedLoadingScreens();
     return hasCamera();
+}
+
+// With these a recording shows whether a movement is even without a video: at a steady turn every frame's angle should be
+// in proportion to its time.
+void ClientFrame::measureCamera() {
+    static const perf::MetricId turn = perf::metric("Camera turn (degrees)", perf::Unit::Count, perf::Kind::Value, "Frame");
+    static const perf::MetricId move = perf::metric("Camera move (m)", perf::Unit::Count, perf::Kind::Value, "Frame");
+    double angle = 0.0, way = 0.0;
+    if (hasCamera_ && measuredCamera_ && !view_.cut) {
+        // the angle between two rotations from the length of their difference: exact for very small ones, where a cosine is not
+        double sum = 0.0;
+        for (int column = 0; column < 3; ++column)
+            for (int row = 0; row < 3; ++row) {
+                const double d = static_cast<double>(view_.view.m[column][row]) - static_cast<double>(lastTurn_.m[column][row]);
+                sum += d * d;
+            }
+        angle = 2.0 * std::asin(std::min(std::sqrt(sum / 8.0), 1.0)) * 57.29577951308232;
+        way = std::sqrt(static_cast<double>(lengthSq(view_.cameraPosition - lastPosition_)));
+    }
+    measuredCamera_ = hasCamera_;
+    lastTurn_ = view_.view;
+    lastPosition_ = view_.cameraPosition;
+    perf::set(turn, angle);
+    perf::set(move, way);
 }
 
 bool ClientFrame::hasCamera() const {

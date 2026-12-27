@@ -91,7 +91,8 @@ private:
     int selected_ = -1;            // frame index in capture_
     bool followLatest_ = true;
     int rangeFrames_ = 1;          // hierarchy over the selected frame and the ones before it
-    int graphCounter_ = -1;        // -1 = frame time, else name index in capture_
+    static constexpr int kFrameParts = -2;
+    int graphCounter_ = -1;        // -1 = frame time, kFrameParts = split into work and waits, else name index in capture_
     float timelineZoom_ = 1.0f;    // 1 = whole frame
     float timelineOffset_ = 0.0f;  // 0..1 of the frame
     int maxFrames_ = 600;

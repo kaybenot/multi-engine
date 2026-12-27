@@ -174,6 +174,12 @@ private:
     HdrOutput hdrAsked_ = HdrOutput::Off;
     bool hdrDisplayChanged_ = true;  // an event said so: the driver is asked again
     int memorySampleIn_ = 0;
+    void takeGpuTimes();
+    struct SentFrame {
+        uint64_t number = UINT64_MAX;  // rhi::Device::frameNumber()
+        uint64_t frame = 0;            // perf::frames() while it ran
+    };
+    SentFrame sent_[rhi::Device::kFramesInFlight * 2];  // which frame of the statistics the GPU's times belong to
     std::function<bool(const SDL_Event&)> uiFilter_;
     std::function<void()> beforeNewFrame_;
     bool offscreen_ = false;
