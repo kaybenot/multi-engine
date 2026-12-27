@@ -35,6 +35,8 @@ static const float LIVE_LAMP_FRAMES = 4.0;
 static const int LIVE_AROUND = 2;             // patches to either side csPatchFilter looks at
 static const float LIVE_GUIDE = 0.98;  // how much of what a direction sent is still known after a ray that way
 static const float LIVE_WIDE = 32.0;  // the light of rare bright rays goes from patch to patch about as many times
+static const float LIVE_RARE_FRAMES = 512.0;  // what rare bright rays bring is averaged over so many updates
+static const float LIVE_RAREST = 64.0;  // and one update of a patch that knows its light brings at most so many times that
 static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
 // Frames of the average that notices changes. A patch with few rays has to look longer: it would take rare bright rays for a lamp and
@@ -416,8 +418,11 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     if (now.y.x > most)
     {
         const float part = most / now.y.x;
-        rare.y = now.y * (1.0 - part);
-        rare.cocg = now.cocg * (1.0 - part);
+        // (A sunlit leaf seen by a single ray can bring thousands of times the light there is, and colored a whole wall for half a minute.
+        // Once the guide knows the way there, rays go often and none weighs as much. While something changes nothing is held back.)
+        const float limit = known < 16.0 || liveAwake(m.anchor) ? 1.0 : min(LIVE_RAREST * 0.5 * most / (now.y.x - most), 1.0);
+        rare.y = now.y * ((1.0 - part) * limit);
+        rare.cocg = now.cocg * ((1.0 - part) * limit);
         now.y *= part;
         now.cocg *= part;
         light *= part;  // (the rest comes with liveWide)
@@ -489,8 +494,11 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
     now.open = lerp(before.open, now.open, part);
     patchWrite(patch, now, frames, up);
     const PatchLight rareBefore = patchUnpack(patch.rare, patch.rareChroma);
-    rare.y = lerp(rareBefore.y, rare.y, part);
-    rare.cocg = lerp(rareBefore.cocg, rare.cocg, part);
+    const float rares = frames < known ? frames : min(max(asfloat(patch.rareFrames), known) + min(frames - known, 0.5) + (frames > known ? 0.0 : 0.5), LIVE_RARE_FRAMES);
+    const float rarePart = max(1.0 / max(rares, 1.0), follow / shortly);
+    rare.y = lerp(rareBefore.y, rare.y, rarePart);
+    rare.cocg = lerp(rareBefore.cocg, rare.cocg, rarePart);
+    patch.rareFrames = asuint(rares);
     patchPack(rare, up, patch.rare, patch.rareChroma);
     // What lamps send straight here has little noise and is averaged over few frames: a lamp that is switched or carried around
     // reaches the walls at once, and only what bounces between them takes its time.
@@ -611,7 +619,7 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
     }
     const PatchLight rare = patchUnpack(own.rare, own.rareChroma);
     // (a new patch by what it finds itself, or a curtain that got its light from few rays stayed black for a second)
-    const float take = wides > 0.0 ? max(1.0 / (liveAwake(m.anchor) ? 4.0 : LIVE_WIDE), 1.0 / max(patchFrames(own), 1.0)) : 1.0;
+    const float take = wides > 0.0 ? max(1.0 / (liveAwake(m.anchor) ? 3.0 : LIVE_WIDE), 1.0 / max(patchFrames(own), 1.0)) : 1.0;
     wides = max(wides, 1e-9);
     wide.y = lerp(wide.y / wides, rare.y, take);
     wide.cocg = lerp(wide.cocg / wides, rare.cocg, take);

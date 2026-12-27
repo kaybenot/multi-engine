@@ -84,7 +84,7 @@ struct LivePatch
     uint wideKnown;    // 1: the next ones are known
     uint2 wide;        // the same spread over the patches far around, from patch to patch (csPatchFilter)
     uint wideChroma;
-    uint pad;
+    uint rareFrames;  // averaged in rare
 };
 static const float LIVE_SMALL = 1.0 / 16.0;  // (the sun on white is 40000 nits: near the end of a half)
 

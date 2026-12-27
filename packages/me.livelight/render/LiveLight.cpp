@@ -363,8 +363,9 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         if (data && data->ground) data->ground->forget();
     }
     // Nobody kept it up for a while (another way of lighting was chosen, and is no more): the day may be another one, and doors stand
-    // elsewhere. To begin anew takes less time than to forget.
-    if (v->updates && updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) clear_ = true;
+    // elsewhere. To begin anew takes less time than to forget. The same when the scene's walls have only just come.
+    if (v->updates && ((updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) || (scene_.complete() && !wasComplete_))) clear_ = true;
+    if (v->updates) wasComplete_ = scene_.complete();
     v->clear = clear_;
     if (v->updates) {
         updated_ = device_->frameNumber();

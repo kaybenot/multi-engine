@@ -231,6 +231,7 @@ With section 12 the spots were still there. On an RTX 3070, in Sponza by the red
 **What changed.**
 
 - **Light of rare bright rays is kept apart and spread.** What a frame brings a patch above twice the light it shows goes into a second store (`rare`). It is averaged as long as the rest, but shown only through `wide`: light that wanders from patch to patch over the wall and is renewed from `rare` by a thirty-second in every update (a quarter where something moved). Neighbours count by how alike their shown light is, so a wall in the sun does not light the hall behind it. Nothing is cut off, so rooms are as bright as before. Rays that hit a patch find the same sum (`liveWide`).
+- **No single ray colours a wall.** A sunlit leaf seen by one ray brought thousands of times the light of the wall, and spread over it, it turned the wall green for half a minute. An update brings at most 64 times the light a patch shows (not while something changes), and the rare light is averaged over up to 512 updates.
 - **Narrow and round things**, ribs of a vault and columns, have no patches beside them in their plane. They take the wide light from the larger patches at the spot.
 - **Following a change needs a reason**: something moved, a lamp was switched or the sun jumped nearby (`liveAwake`). Elsewhere the long average just goes on.
 - **The filter counts neighbours whatever their light is.** Walls between them still separate them.
@@ -238,7 +239,7 @@ With section 12 the spots were still there. On an RTX 3070, in Sponza by the red
 
 A patch's record grew from 48 to 80 bytes: 260 bytes with place, guide and key.
 
-- **A start is a start.** When the surface cache was not in use for five seconds, its ray scene had let the meshes go. Chosen again, it gathered light at once, before the walls were back, and the long averages kept that for minutes: the dark arcade began 7.6 times too bright. Now the scene counts as incomplete whenever half of it is missing, and a cache nobody looked after for 120 frames begins anew.
+- **A start is a start.** When the surface cache was not in use for five seconds, its ray scene had let the meshes go. Chosen again, it gathered light at once, before the walls were back, and the long averages kept that for minutes: the dark arcade began 7.6 times too bright. Now the scene counts as incomplete after any such pause, and the cache begins anew when its last wall has come.
 
 On an RTX 3070 at 2560 x 1440, with the door and a dark aisle of Sponza at rest and in pictures brightened eight times, the coloured spots that came and went are gone at all three levels. The settled light is within 0.12 stops of the path tracer's in the middle (0.55 too dark before). That was measured before the last item above.
 
