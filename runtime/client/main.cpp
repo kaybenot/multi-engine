@@ -434,7 +434,7 @@ ClientRun runClient(int argc, char** argv) {
     bool pipelineWarnings = project.player.debugHudInBuilds;
     std::filesystem::path recordPipelines;
     // 0: waits for the GPU after the input was read, 1: before it, 2: and sleeps until a frame would not stand in the GPU's
-    // queue, 3: and hands it over only when the GPU is done with the one before (without: pictures in pairs on Windows)
+    // queue, 3: and hands it over only when the GPU is done with the one before (without: two pictures at once on Windows, then none)
     bool lowLatencyKey = false;
 #ifdef _WIN32
     int lowLatency = 3;
