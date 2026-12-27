@@ -46,7 +46,7 @@ constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing loo
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
-constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang), an eighth a frame
+constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang)
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
 // What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..3).
@@ -691,8 +691,9 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
     return true;
 }
 
-// The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang).
-bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool all) {
+// The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang). When it begins, all probes are new, and new ones
+// have their turn in every frame: `all` asks for nothing more.
+bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool /*all*/) {
     const std::shared_ptr<View> v = prepareView(in);
     if (!v || !scene_.complete() || !distances) return false;
     RenderGraph& g = *in.frame->graph;
@@ -700,17 +701,11 @@ bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture pro
         if (in.frame->reads) in.frame->reads(b);
         b.write(probes, RGUsage::StorageReadWrite);
         b.write(distances, RGUsage::StorageReadWrite);
-        return [this, v, probes, distances, all](RGContext& c) {
+        return [this, v, probes, distances](RGContext& c) {
             if (!v->built) return;
             const rhi::ResourceWrite own[] = {rhi::textureWrite(23, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General),
                                               rhi::textureWrite(24, rhi::ResourceType::StorageTexture, c.view(distances), rhi::Layout::General)};
-            const uint32_t frame = v->params.table[2];  // (says whose turn it is)
-            for (uint32_t i = 0; i < (all ? 8u : 1u); ++i) {
-                if (i) computeBarrier(c.cmd);
-                v->params.table[2] = frame + i;
-                dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
-            }
-            v->params.table[2] = frame;
+            dispatch(c.cmd, *v, Memory, own, kMemoryProbes, 1);  // (an eighth of them has its turn, and each that is new)
         };
     });
     return true;
