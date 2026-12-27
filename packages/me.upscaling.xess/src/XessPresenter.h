@@ -6,6 +6,10 @@
 // frame without the UI. One fence, known to Vulkan as a timeline semaphore, orders the two: Vulkan signals it when a slot
 // is drawn, Direct3D 12 waits, copies the frame into Intel's swapchain, presents (Intel's library makes the new frames
 // there, on the same queue) and signals it again; only then the slot is drawn into again.
+//
+// Both devices share one graphics card. With a game that keeps it busy the next frame is already waiting to be drawn when
+// one is finished, and would take the card before the new frames are made: they would come late, together with the drawn
+// one. So Vulkan's next frame waits, on the card, until Direct3D 12 is done with this one (acquire).
 #include "me/render/VulkanAddon.h"
 
 #ifndef _WIN32
@@ -53,7 +57,7 @@ private:
     struct Slot {
         Shared picture, depth, motion, hudless;
         ComPtr<ID3D12CommandAllocator> allocator;
-        VkCommandBuffer release = VK_NULL_HANDLE;
+        VkCommandBuffer hold = VK_NULL_HANDLE, release = VK_NULL_HANDLE;
         uint64_t done = 0;  // the fence's value once Direct3D 12 is through with it
     };
     struct Functions {
@@ -105,6 +109,7 @@ private:
     bool prepared_ = false;
     bool failed_ = false;
     FgResult reported_ = FgResult::Ok;  // why the last frame got no new one: logged once
+    uint64_t generated_ = 0;  // the fence's value once the last frame's new ones are made
     uint32_t frames_ = 0;  // configured: new frames for a drawn one, 0: off
     uint32_t presentId_ = 0;
     uint64_t sleptFor_ = UINT64_MAX;  // the frame xellSleep was called for: its markers may follow
