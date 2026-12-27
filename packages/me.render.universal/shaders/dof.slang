@@ -4,7 +4,7 @@
 //                      front of and behind the focus. Never mixes what is in front of, in and behind the focus
 //   csDofSpread        the tiles again: what is blurred in front reaches over its neighbors
 //   csDofBokeh         gathers what blurs over each pixel: a layer in front of the focus and one behind it. An even disc
-//   csDofGaussian      the same with fewer samples and a soft fall-off
+//   csDofGaussian      the same over a wider disc with a soft fall-off
 #include "me_tier.slang"
 #include "me_dof.slang"
 
@@ -59,7 +59,11 @@ float4 combine(float4 t[4])
         sum += t[k];
         weights += 1.0;
     }
-    return sum / weights;
+    sum /= weights;
+    // (a blurred leaf and the wall in one: spread as far as the leaf, not as the wall, or the leaf would glow)
+    if (most == 2 && !split && meDofUneven(nearest, furthest))
+        sum.a = nearest;
+    return sum;
 }
 
 float radiusAt(int2 p, int2 last)
@@ -170,31 +174,55 @@ void csDofSpread(uint3 id : SV_DispatchThreadID)
             if (max(abs(x), abs(y)) <= 1)
                 most.y = max(most.y, tile.y);
         }
-    out0.Store(id.xy, float4(most, layers == 1 || layers == 2 || (layers == 4 && !meDofApart(nearest, furthest)) ? 0.0 : 1.0, 0));
+    out0.Store(id.xy, float4(most, layers == 1 || layers == 2 || (layers == 4 && !meDofUneven(nearest, furthest)) ? 0.0 : 1.0, 0));
 }
 
 // ------------------------------------------------------------------------------ the gather
-// Between texels of two layers the filter would make up a point of neither: a blurred one with the color of the sharp leaf
-// beside it. There the nearest texel alone counts. mixed: there are such places near this tile
-float4 fetchFrom(Texture2D<float4> image, float2 uv, float2 size, bool mixed)
+// What is at a place of an image: one color as the filter makes it, or the four texels around it, each with its share. Between
+// texels of two layers the filter would make up a point of neither: a blurred one with the color of the sharp leaf beside it.
+struct Seen
 {
+    int count;
+    float4 texel[4];
+    float share[4];
+};
+
+// mixed: there are texels of several layers near this tile
+Seen seenIn(Texture2D<float4> image, float2 uv, float2 size, bool mixed)
+{
+    Seen s;
+    s.count = 1;
+    s.share = { 1.0, 1.0, 1.0, 1.0 };
     if (mixed)
     {
         float4 a = image.GatherAlpha(linearClamp, uv);
         float smallest = min(min(a.x, a.y), min(a.z, a.w)), largest = max(max(a.x, a.y), max(a.z, a.w));
-        if (layerOf(smallest) != layerOf(largest) || (smallest > 0.0 && meDofApart(smallest, largest)))
-            return image.Load(int3(clamp(int2(uv * size), int2(0, 0), int2(size) - 1), 0));
+        if (layerOf(smallest) != layerOf(largest) || (smallest > 0.0 && meDofUneven(smallest, largest)))
+        {
+            float2 at = uv * size - 0.5;
+            int2 corner = int2(floor(at));
+            float2 f = at - float2(corner);
+            s.count = 4;
+            for (int i = 0; i < 4; ++i)
+            {
+                int2 o = int2(i & 1, i >> 1);
+                s.texel[i] = image.Load(int3(clamp(corner + o, int2(0, 0), int2(size) - 1), 0));
+                s.share[i] = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+            }
+            return s;
+        }
     }
-    return image.SampleLevel(linearClamp, uv, 0);
+    s.texel[0] = image.SampleLevel(linearClamp, uv, 0);
+    return s;
 }
 
-float4 fetch(float2 uv, int level, bool mixed)
+Seen fetch(float2 uv, int level, bool mixed)
 {
     if (level == 0)
-        return fetchFrom(half0, uv, dof.size.xy, mixed);
+        return seenIn(half0, uv, dof.size.xy, mixed);
     if (level == 1)
-        return fetchFrom(half1, uv, floor((dof.size.xy + 1.0) * 0.5), mixed);
-    return fetchFrom(half2, uv, floor((dof.size.xy + 3.0) * 0.25), mixed);
+        return seenIn(half1, uv, floor((dof.size.xy + 1.0) * 0.5), mixed);
+    return seenIn(half2, uv, floor((dof.size.xy + 3.0) * 0.25), mixed);
 }
 
 // Samples on rings around a pixel, each standing for as much of the disc as every other, from the image whose texels are
@@ -257,14 +285,18 @@ void gather(uint2 id, int most, float width, bool soft)
         for (int ring = 0; ring <= r.count; ++ring)
             for (int i = 0; i < max(ring * 8, 1); ++i)
             {
-                float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
-                if (ring == 0 && blurred && mixed && meDofApart(s.a, own))
-                    s = self;  // (the larger texel over the pixel is of a leaf beside it)
-                if (s.a > ME_DOF_SHARP)
+                Seen seen = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
+                for (int k = 0; k < seen.count; ++k)
                 {
+                    float4 s = seen.texel[k];
+                    if (ring == 0 && blurred && mixed && meDofApart(s.a, own))
+                        s = self;  // (the larger texel over the pixel is of a leaf beside it)
+                    if (s.a <= ME_DOF_SHARP)
+                        continue;
                     // (something nearer keeps to its disc, without the soft edge around it)
                     float distance = float(ring) * r.spacing + (blurred && meDofApart(s.a, own) ? 0.5 * r.margin : 0.0);
-                    float w = spreadOf(blurred ? min(s.a, own) : s.a, s.a, distance, r.margin, soft);
+                    // (through a blurred leaf the wall behind it is seen, as much as the leaf leaves free)
+                    float w = spreadOf(blurred ? min(s.a, own) : s.a, blurred && !meDofApart(own, s.a) ? min(s.a, own) : s.a, distance, r.margin, soft) * seen.share[k];
                     back += float4(s.rgb, 1.0) * w;
                     radii += s.a * w;
                 }
@@ -280,11 +312,15 @@ void gather(uint2 id, int most, float width, bool soft)
         for (int ring = 0; ring <= r.count; ++ring)
             for (int i = 0; i < max(ring * 8, 1); ++i)
             {
-                float4 s = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
-                if (s.a < -ME_DOF_SHARP)
-                    front += float4(s.rgb, 1.0) * (spreadOf(-s.a, s.a, float(ring) * r.spacing, r.margin, soft) * r.part * meDofShare(-s.a));
-                else
-                    hidden += float4(s.rgb, 1.0) / (1.0 + max(s.r, max(s.g, s.b)));
+                Seen seen = fetch(uv + onRing(r, ring, i) * dof.size.zw, r.level, mixed);
+                for (int k = 0; k < seen.count; ++k)
+                {
+                    float4 s = seen.texel[k];
+                    if (s.a < -ME_DOF_SHARP)
+                        front += float4(s.rgb, 1.0) * (spreadOf(-s.a, s.a, float(ring) * r.spacing, r.margin, soft) * r.part * meDofShare(-s.a) * seen.share[k]);
+                    else
+                        hidden += float4(s.rgb, 1.0) * (seen.share[k] / (1.0 + max(s.r, max(s.g, s.b))));
+                }
             }
         if (front.a > 1.0)
             front /= front.a;
@@ -305,4 +341,4 @@ void csDofBokeh(uint3 id : SV_DispatchThreadID) { gather(id.xy, 4, 2.0, false); 
 [numthreads(8, 8, 1)]
 [require(spirv, spvImageGatherExtended)]
 [require(wgsl)]
-void csDofGaussian(uint3 id : SV_DispatchThreadID) { gather(id.xy, 3, 3.7, true); }
+void csDofGaussian(uint3 id : SV_DispatchThreadID) { gather(id.xy, 5, 2.0, true); }

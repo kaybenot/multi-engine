@@ -42,5 +42,9 @@ float3 meDofRelease(float3 c, float limit) { return c / max(1.0 - max(c.r, max(c
 // How far a point of this radius has gone over from the sharp picture to the blurred ones.
 float meDofShare(float radius) { return smoothstep(ME_DOF_SHARP, ME_DOF_BLURRED, radius); }
 
-// Whether two radii behind the focus are of different things: a leaf a little out of focus and the wall far behind it.
-bool meDofApart(float smaller, float larger) { return larger > 1.5 * smaller + 0.25; }
+// Whether two radii behind the focus are too far apart for a filter between them.
+bool meDofUneven(float smaller, float larger) { return larger > 1.5 * smaller + 0.25; }
+
+// Whether two radii behind the focus are of things to keep apart: a leaf (almost) in focus and the wall far behind it. A leaf
+// that is itself seen only blurred is not: it blurs over the wall.
+bool meDofApart(float smaller, float larger) { return smaller < ME_DOF_BLURRED && meDofUneven(smaller, larger); }

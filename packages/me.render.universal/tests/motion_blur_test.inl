@@ -9,10 +9,11 @@ struct MotionCase {
     Vec3 box;            // of the box in the middle, m a second
     float most;          // how far from an open shutter at most
     float mostSmoothed;  // the same with MSAA, TAA or SMAA, which smooth edges the mean of sharp pictures has too
+    bool twigs = false;  // thin dark things close to the camera instead of the box
 };
 
 // A hall of colored bricks, columns to both sides, a striped box in the middle that can move.
-std::vector<DrawItem> motionBlurScene(Vec3 box) {
+std::vector<DrawItem> motionBlurScene(Vec3 box, bool twigs = false) {
     std::vector<DrawItem> items;
     uint32_t entity = 1;
     const auto put = [&](Vec3 p, Vec3 size, Rgb color) {
@@ -23,13 +24,19 @@ std::vector<DrawItem> motionBlurScene(Vec3 box) {
         it.entity = entity++;
         items.push_back(it);
     };
-    for (int i = 0; i < 5; ++i) put({box.x, box.y + 0.3f * static_cast<float>(i), box.z}, {0.9f, 0.3f, 0.9f}, i & 1 ? Rgb{0.9f, 0.25f, 0.1f} : Rgb{0.9f, 0.85f, 0.7f});
+    for (int i = 0; twigs && i < 220; ++i) {
+        const float a = static_cast<float>(i) * 2.39996323f, r = std::sqrt((static_cast<float>(i) + 0.5f) / 220.0f), thick = 0.004f + 0.002f * static_cast<float>(i % 5);
+        const float length = 0.1f + 0.03f * static_cast<float>(i % 7);
+        const Vec3 size = i % 3 == 0 ? Vec3{length, thick, thick} : i % 3 == 1 ? Vec3{thick, length, thick} : Vec3{0.02f + thick * 2, 0.02f + thick * 2, thick};
+        put({std::cos(a) * r * 1.3f, 1.5f + std::sin(a) * r * 0.8f, -1.5f - 0.05f * static_cast<float>(i % 13)}, size, i % 3 == 2 ? Rgb{0.1f, 0.3f, 0.04f} : Rgb{0.05f, 0.035f, 0.02f});
+    }
+    for (int i = 0; !twigs && i < 5; ++i) put({box.x, box.y + 0.3f * static_cast<float>(i), box.z}, {0.9f, 0.3f, 0.9f}, i & 1 ? Rgb{0.9f, 0.25f, 0.1f} : Rgb{0.9f, 0.85f, 0.7f});
     for (int x = -12; x < 12; ++x)
         for (int z = -14; z < 2; ++z) put({static_cast<float>(x) + 0.5f, -0.2f, static_cast<float>(z)}, {1, 0.2f, 1}, (x + z) & 1 ? Rgb{0.5f, 0.45f, 0.4f} : Rgb{0.15f, 0.17f, 0.2f});
     for (int x = -24; x < 24; ++x)
         for (int y = 0; y < 14; ++y) {
             const float shade = 0.25f + 0.5f * static_cast<float>((x * 7 + y * 13 + 400) % 11) / 11.0f;
-            put({static_cast<float>(x) * 0.5f + (y & 1 ? 0.25f : 0.0f), static_cast<float>(y) * 0.4f, -14}, {0.46f, 0.36f, 0.5f}, {shade, shade * 0.8f, shade * 0.6f});
+            put({static_cast<float>(x) * 0.5f + (y & 1 ? 0.25f : 0.0f), static_cast<float>(y) * 0.4f, -14}, twigs ? Vec3{0.5f, 0.4f, 0.5f} : Vec3{0.46f, 0.36f, 0.5f}, {shade, shade * 0.8f, shade * 0.6f});
         }
     for (int i = 0; i < 5; ++i)
         for (const float side : {-3.0f, 3.0f}) put({side, 0, -1.0f - 2.5f * static_cast<float>(i)}, {0.5f, 5, 0.5f}, i & 1 ? Rgb{0.2f, 0.35f, 0.6f} : Rgb{0.75f, 0.7f, 0.6f});
@@ -69,7 +76,7 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         view.time += std::max(dt, 0.001f);
         view.deltaTime = dt;
         view.cut = cut;
-        const std::vector<DrawItem> items = motionBlurScene(Vec3{0, 0, -4} + c.box * at);
+        const std::vector<DrawItem> items = motionBlurScene(Vec3{0, 0, -4} + c.box * at, c.twigs);
         app.pollEvents({});
         app.beginUi();
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
@@ -108,6 +115,15 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         return static_cast<float>(sum / static_cast<double>(std::max<size_t>(n, 1)));
     };
 
+    // how many pixels stand out as thin upright lines where an open shutter sees none: the outlines of what has moved on
+    const auto linesOf = [&](const Pixels& p, const Pixels& smooth) {
+        size_t lines = 0;
+        const auto depth = [&](const Pixels& q, size_t i) { return 255.0f * (std::min(linearToSrgb(q[i - 2][1]), linearToSrgb(q[i + 2][1])) - linearToSrgb(q[i][1])); };
+        for (uint32_t y = 60; y < 420; ++y)
+            for (uint32_t x = 60; x < W - 60; ++x) lines += depth(p, size_t{y} * W + x) > 6.0f && depth(smooth, size_t{y} * W + x) < 2.0f;
+        return lines;
+    };
+
     MotionBlurSettings& mb = view.environment.motionBlur;
     const float open = 1.0f / 60.0f;  // half a frame of 30 a second
     const MotionCase cases[] = {
@@ -116,10 +132,11 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         {"box", 0, {}, {5, 0, 0}, 0.9f, 6.8f},
         {"follow", 0, {5, 0, 0}, {5, 0, 0}, 2.7f, 5.2f},
         {"turn_box", -90, {}, {4, 1, 0}, 3.0f, 4.2f},
+        {"twigs", 0, {4, 0, 0}, {}, 4.0f, 4.0f, true},
     };
     for (const MotionCase& c : focus ? std::span<const MotionCase>() : std::span<const MotionCase>(cases)) {
         mb = {};
-        quality(AntiAliasing::None, false);
+        quality(c.twigs ? AntiAliasing::MSAA4 : AntiAliasing::None, false);
         const int kParts = 48;
         Pixels shutter(size_t{W} * H);
         for (int i = 0; i < kParts; ++i) {
@@ -152,6 +169,10 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
             save(blurred, std::string(c.name) + "_" + name);
             const float error = dofError(blurred, shutter);
             std::printf(", %s %.2f", name, error);
+            if (c.twigs) {
+                std::printf(" (%zu pixels of outlines)", linesOf(blurred, shutter));
+                CHECK(linesOf(blurred, shutter) < 800);  // (1400 with TAA when the wall beside a twig kept its share of the twig's color)
+            }
             CHECK(error < c.mostSmoothed);
         }
         // the deferred path, and a picture drawn smaller and upscaled (the way of a pixel is then in pixels of the large one)
@@ -167,6 +188,10 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         scene.setQuality(scaled);
         const Pixels upscaled = play(c, 144, 12);
         save(upscaled, std::string(c.name) + "_upscaled");
+        if (c.twigs) {
+            std::printf(", upscaled %zu pixels of outlines", linesOf(upscaled, shutter));
+            CHECK(linesOf(upscaled, shutter) < 900);
+        }
         std::printf(", deferred %.2f, upscaled %.2f\n", dofError(deferred, shutter), dofError(upscaled, shutter));
         std::fflush(stdout);
         CHECK(dofError(deferred, shutter) < c.most);
