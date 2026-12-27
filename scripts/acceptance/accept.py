@@ -176,7 +176,7 @@ def truth():
         do(settings(**HIGH, gi=3, giQuality=1, fog=0) + plain + ',exposure.minEV=17,exposure.maxEV=17,' + pose(VIEWS[view])); wait(9); L = scene_light(shot()[0], 17); t = known[view]; h, w = L.shape
         n = np.asarray(Image.fromarray(t).resize((w, h), Image.BOX)); low, high = (np.asarray(Image.fromarray(f).resize((w, h), Image.BOX)) for f in (-m.dilate_max(-t), m.dilate_max(t)))
         even = (n > 0.3 * known['sunlit']) & (low > 0.6 * n) & (high < 1.6 * n) & np.isfinite(L); fit.append(L[even] / n[even]); print('scale from', view, int(even.sum()), 'blocks', np.percentile(fit[-1], [10, 50, 90]).round() if even.sum() else '', flush=True)
-    scale = float(np.median(np.concatenate(fit))); print('scale', scale, '(sun 110000 lux over 3.5 in the path tracer: 31400 without the air)', flush=True)
+    scale = float(np.median(np.concatenate(fit))); print('scale', scale, '(sun 110000 lux; 3.5 in the path tracer is light over pi: 10000 without the air)', flush=True)
     for view in ('arcade', 'tree', 'gallery', 'aisle', 'door'):
         t = np.kron(known[view], np.ones((1, 1)))
         for gi, q in [(0, 0), (2, 2), (2, 0), (3, 1), (3, 2), (4, 2)]:
