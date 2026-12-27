@@ -431,7 +431,14 @@ ClientRun runClient(int argc, char** argv) {
     }
     bool pipelineWarnings = project.player.debugHudInBuilds;
     std::filesystem::path recordPipelines;
-    int lowLatency = 2;  // 2: sleeps until a frame would not wait in the GPU's queue, 1: only waits before the input, 0: waits after it
+    // 0: waits for the GPU after the input was read, 1: before it, 2: and sleeps until a frame would not stand in the GPU's
+    // queue, 3: and hands it over only when the GPU is done with the one before (without: pictures in pairs on Windows)
+    bool lowLatencyKey = false;
+#ifdef _WIN32
+    int lowLatency = 3;
+#else
+    int lowLatency = 2;
+#endif
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--pipeline-warnings") == 0) pipelineWarnings = true;
         else if (std::strcmp(argv[i], "--record-pipelines") == 0 && i + 1 < argc) recordPipelines = rhi::pipeline_cache::utf8Path(argv[++i]);
@@ -450,6 +457,7 @@ ClientRun runClient(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--fps-limit") == 0 && i + 1 < argc) setFrameRateLimit(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--low-latency") == 0 && i + 1 < argc) lowLatency = std::atoi(argv[++i]);  // to compare
+        else if (std::strcmp(argv[i], "--low-latency-key") == 0) lowLatencyKey = true;  // F8 goes through them while the game runs
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
         else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
@@ -702,8 +710,10 @@ ClientRun runClient(int argc, char** argv) {
         // The GPU first, then the input: the other way round every frame shows input that is a wait older.
         // (Frame generators bring a wait of their own, in pollEvents.)
         if (lowLatency > 0 && !render::FrameGeneration::instance().active()) {
-            const double blocked = app.waitForFrame();
-            if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0 && blocked > 0.05)
+            const bool holds = app.holdSubmits(lowLatency > 2);
+            double blocked = app.waitForFrame();
+            if (holds && lowLatency > 2) blocked += app.held().ms;  // the wait stands before the submit then
+            else if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0 && blocked > 0.05)
                 perf::set(inputDelay, static_cast<double>(steadyNs() - read) * 1e-6);
             if (lowLatency > 1) {
                 if (const int64_t sleep = pacer.delay(static_cast<int64_t>(blocked * 1e6)); sleep > 0) {
@@ -740,6 +750,11 @@ ClientRun runClient(int argc, char** argv) {
             input.focused = 0;
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
+        if (lowLatencyKey && e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F8 && !e.key.repeat) {
+            lowLatency = (lowLatency + 1) % 4;
+            app.holdSubmits(lowLatency > 2);
+            logInfo("low latency: {}", lowLatency);
+        }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
     }))
             break;
@@ -935,11 +950,15 @@ ClientRun runClient(int argc, char** argv) {
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that
         // frame needs compiles side by side, docs/design/pipeline-cache.md).
+        if (lowLatencyKey) ImGui::GetForegroundDrawList()->AddText({12.0f, 12.0f}, IM_COL32(255, 220, 80, 255), std::format("F8: low latency {}", lowLatency).c_str());
         app.endFrame([&](rhi::CommandList& cmd, uint32_t index) {
             if (lowLatency == 0 && readBefore != 0 && app.device().frameTimes().waitGpuMs > 0.05)  // the wait was just now
                 perf::set(inputDelay, static_cast<double>(steadyNs() - readBefore) * 1e-6);
             frame.renderGameView(cmd, index);
         });
+        if (const auto held = app.held(); held.ms > 0.05)  // (the frame before this one is done just then; it had the next slot)
+            if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0)
+                perf::set(inputDelay, static_cast<double>(held.untilNs - read) * 1e-6);
         if (automation.running()) automation.afterFrame(app);  // screenshots read this frame
         if (!recorded.empty() && perf::frames() % 600 == 0) {  // about every 10 s
             if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);

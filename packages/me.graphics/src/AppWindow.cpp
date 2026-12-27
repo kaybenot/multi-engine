@@ -655,6 +655,10 @@ double AppWindow::waitForFrame() {
     return ms;
 }
 
+bool AppWindow::holdSubmits(bool on) { return backend_ && backend_->holdSubmits(on); }
+
+WindowBackend::Held AppWindow::held() const { return backend_ ? backend_->held() : WindowBackend::Held{}; }
+
 void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>& renderScene) {
     ImGui::Render();
     FrameGeneration::instance().marker(FrameMarker::SimulationEnd, device().frameNumber());

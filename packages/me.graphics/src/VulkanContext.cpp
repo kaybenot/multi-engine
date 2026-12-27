@@ -1081,6 +1081,22 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
+    held_ = {};
+    if (holdSubmits_ && !generator_ && !offscreen_) {
+        // The frame before, and its present, get the GPU to themselves (AppWindow::holdSubmits). With the driver presenting
+        // through DXGI (NVIDIA, Windows), a present stood behind the frame that was queued after it.
+        ME_PROFILE_WAIT("Wait for GPU (before the submit)");
+        const auto t0 = std::chrono::steady_clock::now();
+        const VkFence before = frames_[(frame.frameIndex + kFramesInFlight - 1) % kFramesInFlight].inFlight;
+        if (const VkResult w = vkWaitForFences(device_, 1, &before, VK_TRUE, UINT64_MAX); w != VK_SUCCESS) {
+            logError("Vulkan: waiting for a frame failed: {}", resultName(w));
+            checkLost(w, "waiting for a frame");
+        }
+        const auto done = std::chrono::steady_clock::now();
+        held_.ms = std::chrono::duration<double, std::milli>(done - t0).count();
+        held_.untilNs = std::chrono::duration_cast<std::chrono::nanoseconds>(done.time_since_epoch()).count();
+        frameTimes_.waitGpuMs += held_.ms;
+    }
     const auto submitStart = std::chrono::steady_clock::now();
     submitTimes_[frame.frameIndex % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     ME_PROFILE_SCOPE("Submit");
