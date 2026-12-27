@@ -410,3 +410,89 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
         if (shader) scene.destroyShader(shader);
     }
 }
+
+// A bump that faces sideways on a wall seen from the front reflects toward the viewer only what is behind the wall: nothing. (Woven
+// cloth under an open sky had single pixels as bright as the sky, which flickered when the camera turned.) Flat surfaces seen at a
+// grazing angle keep their reflection.
+void testReflectionsOfBumps(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("reflections of the surroundings on bumps\n");
+    using namespace me::shadergraph;
+    std::vector<std::pair<ShaderHandle, MaterialHandle>> made;
+    auto material = [&](const char* name, bool sideways) -> MaterialHandle {
+        Graph graph = makeDefaultGraph(MaterialModel::Lit);
+        graph.find(graph.master(false))->values[3] = {0.35f, 0, 0, 0};
+        if (sideways) {
+            const NodeId normal = graph.add("input.vector3", 0, 0);
+            graph.find(normal)->values[0] = {0.98f, 0, 0, 0};
+            graph.find(normal)->values[1] = {0.0f, 0, 0, 0};
+            graph.find(normal)->values[2] = {0.2f, 0, 0, 0};
+            CHECK(graph.connect(normal, 0, graph.master(false), 1));
+        }
+        const ShaderHandle shader = scene.createShader(compileGraph(app.device().caps(), graph, std::string("bumps_") + name));
+        const MaterialHandle m = shader ? scene.createMaterial(shader, MaterialFile{}) : 0;
+        CHECK(m != 0);
+        made.push_back({shader, m});
+        return m;
+    };
+    const MaterialHandle flat = material("flat", false), sideways = material("sideways", true);
+
+    const uint32_t W = 320, H = 180;
+    SceneView view;
+    view.fovY = 0.5f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 0.0f;
+    view.lighting.ambientIntensity = 1000.0f;
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 7.0f;
+    view.environment.bloom.intensity = 0.0f;
+    const RenderPath pathBefore = scene.renderPath();
+    const QualityLevel qualityBefore = scene.quality();
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    scene.setQuality(quality);
+    // the light of a black wall (its reflection alone) in the middle of the picture
+    auto reflected = [&](RenderPath path, MaterialHandle m, Vec3 camera, const char* name) {
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        scene.setRenderPath(path);
+        view.cameraPosition = camera;
+        view.view = lookAt(camera, {0, 0, 0}, {0, 1, 0});
+        DrawItem wall = box({0, -20, -0.3f}, {40, 40, 0.3f}, 0, 0, 0);
+        wall.material = m;
+        const std::vector<DrawItem> items = {wall};
+        for (int f = 0; f < 3; ++f) {
+            view.cut = f == 0;
+            view.deltaTime = 1.0f / 60.0f;
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        }
+        const Image img = readback(app.device(), scene.colorImage(), W, H);
+        img.writePpm(outPrefix + "_bumps_" + name + (path == RenderPath::Deferred ? "_deferred" : "_forward") + ".ppm");
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+        double sum = 0;
+        for (uint32_t y = H / 2 - 10; y < H / 2 + 10; ++y)
+            for (uint32_t x = W / 2 - 10; x < W / 2 + 10; ++x) sum += std::pow(img.rgba[(size_t{y} * W + x) * 4 + 1] / 255.0, 2.2) / 400.0;
+        return sum;
+    };
+    for (const RenderPath path : {RenderPath::ClusteredForward, RenderPath::Deferred}) {
+        const double front = reflected(path, flat, {0, 0, 8}, "front"), bump = reflected(path, sideways, {0, 0, 8}, "sideways"),
+                     grazing = reflected(path, flat, {8, 0, 0.8f}, "grazing");
+        std::printf("  %s: a wall from the front %.4f, bumps that face sideways %.4f, the wall at a grazing angle %.4f\n",
+                    path == RenderPath::Deferred ? "deferred" : "forward", front, bump, grazing);
+        CHECK(front > 0.002);
+        CHECK(bump < 0.5 * front);
+        CHECK(grazing > 2.0 * front);
+    }
+
+    scene.setRenderPath(pathBefore);
+    scene.setQuality(qualityBefore);
+    for (const auto& [shader, m] : made) {
+        if (m) scene.destroyMaterial(m);
+        if (shader) scene.destroyShader(shader);
+    }
+}

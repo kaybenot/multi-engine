@@ -940,6 +940,24 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     return float4(min(color, 60000.0), confidence);
 }
 
+// The plane of the triangle a pixel shows, toward the viewer (v: the way to it). Fragment stage only.
+float3 meFacetNormal(float3 positionWS, float3 v)
+{
+    float3 plane = cross(ddx(positionWS), ddy(positionWS));
+    plane *= rsqrt(max(dot(plane, plane), 1e-30));
+    return dot(plane, v) < 0.0 ? -plane : plane;
+}
+
+// How much of the surroundings a bump of the normal map reflects toward the viewer: nothing where the reflection direction
+// goes into the surface. Seen from the front, a thread that faces sideways would else show what is behind the cloth, at a
+// grazing angle, where every surface is a mirror: single pixels as bright as the sky. The small margin keeps the triangles
+// of smooth, curved shapes out of it.
+float meReflectionHorizon(float3 facet, float3 r)
+{
+    float open = saturate(1.0 + 1.5 * min(dot(facet, r) + 0.15, 0.0));
+    return open * open;
+}
+
 // How much of the surroundings' reflection reaches the eye from a partly occluded point (Lagarde 2014).
 float meSpecularOcclusion(float NdotV, float visibility, float perceptualRoughness)
 {
@@ -982,6 +1000,7 @@ float3 meOverSsr(float3 environment, float2 uv, float smoothness, float roughnes
 float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 {
     MEBrdf b = meBrdf(s, viewDirWS);
+    const float3 facet = meFacetNormal(positionWS, b.v);  // (derivatives: before any branch)
 
     float4 mask = meBaseShadowMask(s.light);
 #if ME_SURFACE_TYPE
@@ -1053,6 +1072,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         coatEnvironment = meBaseReflection(place, positionWS, s.type.geometricNormal, coatR, b.type.coatPerceptual);
 #endif
     }
+    environment *= meReflectionHorizon(facet, r);  // (a lacquer has no bumps)
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
     // screen-space effects of opaque surfaces (from the depth + normals prepass; off on the Compat tier: SceneRenderer::tierLimits)
     if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)
