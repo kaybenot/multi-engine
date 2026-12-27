@@ -95,13 +95,18 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
 [numthreads(64, 1, 1)]
 void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
 {
-    const uint index = group.x * 8u + (lp.table.z & 7u);
+    const uint index = group.x;
     const int side = ME_MEMORY_PROBES;
     const int3 place = int3(int(index) % side, (int(index) / side) % side, (int(index) / (side * side)) % side);
     const int level = int(index) / (side * side * side);
     const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz));
     const int3 cell = corner + ((place - corner) & (side - 1));
     const int3 at = meMemoryProbeTexel(cell, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
+    // An eighth of the probes has its turn in a frame. One that is new has it in every frame until its cycle is whole: in half a second
+    // instead of four it knows all the light it will ever find, before anyone has stopped to look at it.
+    const float met = probeGrid[at + 2 * part].z;
+    if (met >= float(MEMORY_CYCLE) && (index & 7u) != (lp.table.z & 7u))
+        return;
     memoryTurn = min(uint(max(probeGrid[at + 2 * part].w, 0.0) + 0.5), MEMORY_CYCLE - 1u);
     const float size = meFrame.lightMemory.w * float(1 << level);
     const uint seed = liveHash(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ uint(cell.z) * 83492791u ^ uint(level) * 977u);
@@ -221,12 +226,18 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     if (counted > cycle)
     {
+        const float4 shown = probeGrid[at], shownAbout = probeGrid[at + part];
         light = about = 0.0;
         for (uint k = 0; k < MEMORY_CYCLE; ++k)
         {
             light += probeDistances[memoryKept(cell, level, k, 0)] / cycle;
             about += probeDistances[memoryKept(cell, level, k, 1)] / cycle;
         }
+        // Towards it bit by bit. The first whole cycle, or a change three turns have seen, can lie far from what was shown: in one step a
+        // wall lights up at once, long after what caused it.
+        const float rate = changed != 0.0 ? 0.35 : 0.2;
+        light = lerp(shown, light, rate);
+        about = lerp(shownAbout, about, rate);
     }
     else if (turns > 0.0)
     {
@@ -237,5 +248,5 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     probeGrid[at] = light;
     probeGrid[at + part] = about;
-    probeGrid[at + 2 * part] = float4(min(counted, MEMORY_TURNS), changed, 0.0, float((turn + 1u) % MEMORY_CYCLE));
+    probeGrid[at + 2 * part] = float4(min(counted, MEMORY_TURNS), changed, min(met + 1.0, cycle), float((turn + 1u) % MEMORY_CYCLE));
 }
