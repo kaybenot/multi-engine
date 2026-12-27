@@ -49,7 +49,7 @@ constexpr uint32_t kLampsLookedAt = 16;
 constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang)
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
-// What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..3).
+// What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..4).
 struct PatchQuality {
     float lines;     // a patch covers about as many along a side, of a picture 1080 lines high: the same work at any resolution
     float rays;      // per patch and frame
@@ -57,9 +57,19 @@ struct PatchQuality {
     float steps;     // along the way over the screen for what is smaller than a patch
     uint32_t divisor;
     float looks;     // most of them a frame, of four rays each: what asks for more waits its turn
+    uint32_t askEvery;  // pixels along each axis: one of them asks for its patch, another one in every frame
     float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 6, 4, 16000, 2}, {24, 16, 64, 8, 2, 24000, 1.5f}, {16, 24, 64, 12, 2, 40000, 1}};
+constexpr PatchQuality kPatchQuality[4] = {
+    {48, 8, 48, 4, 4, 8000, 2, 3}, {32, 12, 48, 6, 4, 16000, 1, 2}, {24, 16, 64, 8, 2, 24000, 1, 1.5f}, {16, 24, 64, 12, 2, 40000, 1, 1}};
+PatchQuality patchQuality(const QualityLevel& q) {
+    PatchQuality p = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 4u) - 1];
+    if (q.surfaceCachePatchPixels) p.lines = static_cast<float>(q.surfaceCachePatchPixels);
+    if (q.surfaceCacheRays) p.rays = static_cast<float>(q.surfaceCacheRays);
+    if (q.surfaceCacheFrameRays) p.looks = std::min(std::max(static_cast<float>(q.surfaceCacheFrameRays) / 4.0f, 1.0f), 0.9f * kMostLooks);
+    if (q.surfaceCacheResolution) p.divisor = std::bit_floor(std::min(q.surfaceCacheResolution, 8u));
+    return p;
+}
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -310,7 +320,7 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         else known->second = now;
     }
     if (patches_) {
-        const PatchQuality& quality = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
+        const PatchQuality quality = patchQuality(q);
         t.divisor = quality.divisor;
         // ambient occlusion reaches as far as the patches are smoothed: what is larger, they know themselves. (Only as far as one patch it
         // could hardly be seen: against path traced pictures of a building 44 % of the fine shading was there, now 77 %.)
@@ -421,13 +431,13 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     set4(p.trace, q.liveLightQuality >= 3 ? 4 : 1, scene.range, std::max(env.ssgi.radius, 0.25f), 1);
     set4(p.history, in.colorHistory ? in.historyExposure : 0.0f, in.colorHistoryMips - 1, kBrightestRay, std::clamp(patches_ ? cache.bounce : s.bounce, 0.0f, 1.0f));
     // a place covers no less than some of the picture: the distance up to which the smallest ones are used
-    const PatchQuality& pq = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
+    const PatchQuality pq = patchQuality(q);
     const float covers = patches_ ? pixel * pq.lines * static_cast<float>(f.height) / 1080.0f : pixel * 24.0f;  // at 1 m
     const float size = std::max(patches_ ? cache.patchSize : s.placeSize, 0.01f);
     set4(p.cache, size, std::max(size / covers, 1.0f), std::max(patches_ ? cache.settleFrames * pq.patience : s.settleFrames, 1.0f), kLampsLookedAt);
     set4(p.shift, shift.x, shift.y, shift.z, pixel);
     set4(p.reflect, std::clamp(s.minSmoothness, 0.0f, 1.0f), 0, 0, 0);
-    set4(p.sun, renderer_->shadowSettings().sunAngle * 0.5f * 3.14159265f / 180.0f, 0, 0, 0);
+    set4(p.sun, renderer_->shadowSettings().sunAngle * 0.5f * 3.14159265f / 180.0f, 0, 0, pq.askEvery);
     const uint32_t table[4] = {placeCount_ - 1, listSize_ / 2, tick_, kFramesKept}, counts[4] = {lit, tick_ & 1u, sweepAt_, listSize_};
     std::copy_n(table, 4, p.table);
     std::copy_n(counts, 4, p.counts);
@@ -571,7 +581,8 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
                 dispatch(c.cmd, *v, PatchSweep, {}, placeCount_ / 64, 1);  // (all but a part of it only looks whether the day changed)
                 computeBarrier(c.cmd);
             }
-            dispatch(c.cmd, *v, PatchAsk, own, groupsX, groupsY);
+            const uint32_t every = static_cast<uint32_t>(v->params.sun[3]);
+            dispatch(c.cmd, *v, PatchAsk, own, (groupsX + every - 1) / every, (groupsY + every - 1) / every);
             computeBarrier(c.cmd);
             if (!v->updates) return;
             dispatch(c.cmd, *v, PatchArguments, {}, 1, 1);
@@ -642,7 +653,7 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
     const RGTextureDesc low = g.desc(lightA);
     set4(v->params.low, low.width, low.height, 1.0f / static_cast<float>(low.width), 1.0f / static_cast<float>(low.height));
     if (patches_) {
-        v->params.trace[3] = static_cast<float>(kPatchQuality[std::clamp(in.frame->quality->surfaceCacheQuality, 1u, 3u) - 1].divisor);
+        v->params.trace[3] = static_cast<float>(patchQuality(*in.frame->quality).divisor);
         return scene_.complete() && recordPatches(in, v, lightA, lightB);  // (until the scene is there: screen-space GI)
     }
     v->params.trace[3] = in.frame->quality->liveLightQuality == 1 ? 4.0f : 2.0f;

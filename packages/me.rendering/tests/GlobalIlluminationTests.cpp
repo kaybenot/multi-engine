@@ -75,7 +75,7 @@ void testPlayer() {
     shadowOverrides().surfaceCacheQuality = 0;
     CHECK(is(globalIlluminationOf(env, withQualityOverrides(level())), false, false, false));
     shadowOverrides().surfaceCacheQuality = 9;
-    CHECK(withQualityOverrides(level()).surfaceCacheQuality == 3);
+    CHECK(withQualityOverrides(level()).surfaceCacheQuality == 4);
     // anti-aliasing and the render path; values that are none leave the project's
     QualityLevel smooth = level();
     smooth.antiAliasing = AntiAliasing::TAA;
@@ -107,12 +107,19 @@ void testSettings() {
     s.qualityLevels = RenderingSettings::defaultQualityLevels();
     s.qualityLevels[0].giMethod = static_cast<uint32_t>(GlobalIllumination::Baked);
     s.qualityLevels[1].surfaceCacheQuality = 3;
+    s.qualityLevels[1].surfaceCacheRays = 5;
+    s.qualityLevels[1].surfaceCacheFrameRays = 7000;
     s.qualityLevels[2].giMethod = static_cast<uint32_t>(GlobalIllumination::RayTraced);
     RenderingSettings read;
     read.read(s.write());
     CHECK(read.qualityLevels.size() == 4);
     CHECK(read.qualityLevels[0].giMethod == static_cast<uint32_t>(GlobalIllumination::Baked) && read.qualityLevels[2].giMethod == static_cast<uint32_t>(GlobalIllumination::RayTraced));
     CHECK(read.qualityLevels[1].surfaceCacheQuality == 3 && read.qualityLevels[1].giMethod == 0);
+    CHECK(read.qualityLevels[1].surfaceCacheRays == 5 && read.qualityLevels[1].surfaceCacheFrameRays == 7000 && read.qualityLevels[1].surfaceCachePatchPixels == 0);
+    shadowOverrides().surfaceCacheRays = 0;  // (the player goes back to the quality's own)
+    shadowOverrides().surfaceCacheResolution = 8;
+    CHECK(withQualityOverrides(read.qualityLevels[1]).surfaceCacheRays == 0 && withQualityOverrides(read.qualityLevels[1]).surfaceCacheResolution == 8);
+    shadowOverrides() = {};
 }
 
 }  // namespace

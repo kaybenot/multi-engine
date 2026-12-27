@@ -25,7 +25,7 @@ struct LiveParams
     float4 cache;      // x = size of the smallest places (m), y = distance up to which they are used (m), z = frames a place averages, w = lamps looked at
     float4 shift;      // xyz = render space -> the cache's space; w = pixel size at 1 m
     float4 reflect_;   // x = min smoothness, y = 1 screen-space reflections are there, zw = 1 / size of the reflections
-    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row
+    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row, w = the surface cache: one of so many pixels along each axis asks for its patch in a frame
     uint4 table;       // x = places - 1 (a power of two), y = places a frame may update, z = frame, w = frames a place is kept
     uint4 counts;      // x = lamps, y = which request list this frame writes (0, 1), z = first place csLiveSweep looks at, w = room in a list
     // the surface cache (LIVE_PATCHES)
@@ -410,6 +410,19 @@ struct LiveSurface
     bool moves;
 };
 
+// The triangle's normal at a hit, on the ray's side.
+float3 liveHitFace(LiveHit h, float3 direction)
+{
+    const LiveInstance i = liveInstances[h.instance];
+    let index = (uint*)(uint64_t(i.indices.x) | (uint64_t(i.indices.y) << 32));
+    let v = (float*)(uint64_t(i.vertices.x) | (uint64_t(i.vertices.y) << 32));
+    const uint a = index[h.triangle * 3] * LIVE_VERTEX, b = index[h.triangle * 3 + 1] * LIVE_VERTEX, c = index[h.triangle * 3 + 2] * LIVE_VERTEX;
+    const float3 pa = float3(v[a], v[a + 1], v[a + 2]), pb = float3(v[b], v[b + 1], v[b + 2]), pc = float3(v[c], v[c + 1], v[c + 2]);
+    const float3 area = cross(mul((float3x3)h.toWorld, pb - pa), mul((float3x3)h.toWorld, pc - pa));
+    const float3 face = dot(area, area) > 1e-20 ? normalize(area) : -direction;
+    return dot(face, direction) > 0.0 ? -face : face;
+}
+
 // cone: how wide the ray is at its hit, m (which mip of the textures).
 LiveSurface liveSurface(LiveHit h, float3 origin, float3 direction, float cone)
 {
@@ -741,7 +754,8 @@ float3 liveWallDirection(float3x3 basis, uint i)  // (a little up: the surface m
     return normalize(basis[0] * cos(a) + basis[1] * sin(a) + basis[2] * 0.08);
 }
 // How far the way along the surface is free towards `along` (in the plane of the basis), in the patch's sizes.
-float liveFree(uint2 walls, float2 along)
+// surely: as far as it is by any reading of the directions. Beside a corner, or where a wall ends, they allow more than one.
+float liveFree(uint2 walls, float2 along, out float surely)
 {
     const float a = frac(atan2(along.y, along.x) / (2.0 * LIVE_PI)) * 8.0;
     const uint i = min(uint(a), 7u);
@@ -751,10 +765,13 @@ float liveFree(uint2 walls, float2 along)
     // one wall through both directions; or a corner between them, where the walls of either side meet
     const float straight = near.y * t + near.z * s;
     const float corner = max(near.y * c - near.x * s, near.z * d - near.w * t);
-    const float inverse = min(straight, corner) / sin(LIVE_PI / 4.0);
+    const float inverse = min(straight, corner) / sin(LIVE_PI / 4.0), most = max(straight, corner) / sin(LIVE_PI / 4.0);
+    surely = most > 0.0 ? 1.0 / most : 1e6;
     return inverse > 0.0 ? 1.0 / inverse : 1e6;
 }
-bool liveSees(LivePlace known, uint place, float3 p, float3 n)
+// exactly: with a ray where the directions leave a doubt. For light that is carried on (pixels ask far more often, and show it only
+// where they are).
+bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = false)
 {
     const float3 up = liveUnpackNormal(known.normal);
     if (dot(up, n) <= 0.3)
@@ -765,14 +782,28 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n)
     const float3x3 basis = liveBasis(up);
     const float2 along = float2(dot(basis[0], d), dot(basis[1], d));
     const float way = length(along) / known.size;
-    return way < 0.005 || way < 0.95 * min(liveFree(livePatches[place].walls, along), LIVE_FAR_WALL);
+    if (way < 0.005)
+        return true;
+    // One that was just made has not looked for its walls yet, and that must not count as none: a patch on the ground outside gave the
+    // sun to the floor of a closed room, and what lives on many bounces kept it for minutes.
+    bool doubt = livePatches[place].more == 0 || livePatches[place].spare.y == LIVE_NONE;
+    if (doubt && way >= LIVE_FAR_WALL)
+        return false;
+    if (!doubt)
+    {
+        float surely;
+        if (way >= 0.95 * min(liveFree(livePatches[place].walls, along, surely), LIVE_FAR_WALL))
+            return false;
+        doubt = exactly && way >= 0.95 * surely;
+    }
+    return !doubt || liveClear(known.anchor - lp.shift.xyz + up * (0.02 * known.size), p + n * (0.02 * known.size));
 }
 #else
 static const float LIVE_ABOVE = 0.1;  // of the size
 // A free way between the two: a short ray above the surface, so that its own bumps, a molding or a leaf lying on it do not count as
 // walls. (Close to the surface, two of five rays through a detailed building found nothing they could use.)
 float3 liveAbove(float3 p, float3 n, float size) { return p + n * min(LIVE_ABOVE * size, 0.2); }
-bool liveSees(LivePlace known, uint place, float3 p, float3 n)
+bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = false)
 {
     const float3 up = liveUnpackNormal(known.normal);
     if (dot(up, n) <= 0.3)
@@ -883,7 +914,7 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
             if (!(known.count > 0.0))
                 break;  // (made in this very frame: written by somebody else right now)
             // a wall may run through the cell: the place counts for what its anchor sees
-            if (liveSees(known, place, p, n))
+            if (liveSees(known, place, p, n, true))
             {
                 liveAsk(place, false);
                 return known.light + liveWide(place, known.normal);
@@ -920,6 +951,11 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
         const LivePlace known = livePlaces[near];
         if (known.count < 2.0 || dot(liveUnpackNormal(known.normal), n) < 0.7 || !liveSees(known, near, p, n))
             continue;
+#if LIVE_PATCHES
+        // (what a new one begins with stays for long, so this one looks: directions between the eight a patch knows can miss a thin wall)
+        if (!liveClear(known.anchor - lp.shift.xyz + liveUnpackNormal(known.normal) * (0.02 * known.size), p + n * (0.02 * known.size)))
+            continue;
+#endif
         l = known.light + liveWide(near, known.normal);
         count = min(known.count, 4.0);
     }
