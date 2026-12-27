@@ -24,7 +24,7 @@ struct ProbeTile {
     static constexpr uint32_t kBrickProbes = 64, kBrickCells = 27;
     static constexpr uint32_t kLightValues = kBrickProbes * 12;       // half floats of a brick
     static constexpr uint32_t kMapSide = 13, kMapTexels = kMapSide * kMapSide;  // of a probe's map of what is around it
-    static constexpr uint32_t kResponseBytes = kBrickProbes * 6;      // of a brick, for one source of distant light
+    static constexpr uint32_t kResponseBytes = kBrickProbes * 7;      // of a brick, for one source of distant light
     static constexpr uint32_t kNone = UINT32_MAX;
     static constexpr float kHides = 40.0f;     // how fast a probe loses its say (e^-) as a place lies behind what hides it
 
@@ -63,8 +63,9 @@ struct ProbeTile {
     /// The light without the sky and the sun, laid out and scaled as `light`.
     std::vector<uint16_t> lamps;
     /// What each probe gets of distant light 1, per brick and source: the sky's three colors (up, horizon, down), then the suns of
-    /// ProbeGrid::suns (what surfaces reflect of them). 64 x 6 bytes: L0 rgb, the square root of its share of the source's largest;
-    /// then the luminance of L1 along x, y and z as a share of L0's, -2..2 in 1..255.
+    /// ProbeGrid::suns (what surfaces reflect of them). 64 x 7 bytes: L0 as a share of the source's largest, three mantissas of 9
+    /// bits and an exponent they share (packShare: a dark corner beside a sunlit place keeps its color); then the luminance of L1
+    /// along x, y and z as a share of L0's, -2..2 in 1..255.
     std::vector<uint8_t> response;
     std::vector<float> responseScale;  // per brick and source: that largest L0
 
@@ -99,6 +100,7 @@ struct ProbeGrid {
     static constexpr uint32_t kBrickProbes = ProbeTile::kBrickProbes, kBrickCells = ProbeTile::kBrickCells, kLightValues = ProbeTile::kLightValues;
     static constexpr uint32_t kMapSide = ProbeTile::kMapSide, kMapTexels = ProbeTile::kMapTexels, kNone = ProbeTile::kNone;
     static constexpr float kOffSurface = 0.2f;                        // probes are asked this far off a surface, in spacings
+    static constexpr float kToViewer = 0.3f;                          // and this far towards who sees it
     static constexpr uint32_t kMostTileBricks = 64;
     using Brick = ProbeTile::Brick;
     using Corner = ProbeTile::Corner;
@@ -139,8 +141,9 @@ RelitTile relight(const ProbeGrid& grid, const ProbeTile& tile, const DistantLig
 RelitTile relight(const ProbeGrid& grid, const ProbeTile& tile, const std::function<DistantLight(Vec3 at)>& at);
 /// How much each of a grid's suns counts for a sun standing there (they add up to 1, or less where it sets).
 void sunWeights(const std::vector<Vec3>& suns, Vec3 toSun, std::vector<float>& weights);
-/// `count` directions spread over the upper half of the sky, for ProbeGrid::suns.
-std::vector<Vec3> spreadSuns(uint32_t count);
+/// `count` directions spread over the upper half of the sky, for ProbeGrid::suns. `present`: where the sun stands now (0: anywhere);
+/// it takes the place of the one nearest to it, so that the light of now is exact and not a mixture of its neighbours'.
+std::vector<Vec3> spreadSuns(uint32_t count, Vec3 present = {});
 
 /// A grid somewhere in the world. Moving it takes no new data: its light turns and moves with it.
 struct ProbeVolume {
@@ -169,8 +172,13 @@ struct ProbeSample {
     float weight = 0.0f; // how much of the place the probes know; the rest is the sky's (the light above is already times this)
     Vec3 on(Vec3 normal) const;  // what a surface facing `normal` receives
 };
-/// `normal`: of the surface the light is for; 0 for a place in the air. The grids must be valid().
-ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPosition& position, Vec3 normal);
+/// `normal`: of the surface the light is for; 0 for a place in the air. `toViewer`: half the way to the camera that sees it (m; 0:
+/// none does). The grids must be valid().
+ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPosition& position, Vec3 normal, Vec3 toViewer = {});
+
+/// A color of 0..1 in 4 bytes (ProbeTile::response): every channel to 1/512 of the largest one, down to a sixteen millionth.
+void packShare(const float (&rgb)[3], uint8_t* bytes);
+void unpackShare(const uint8_t* bytes, float (&rgb)[3]);
 
 /// Half floats, as the textures take them.
 uint16_t toHalf(float value);

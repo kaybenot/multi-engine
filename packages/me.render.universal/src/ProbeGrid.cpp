@@ -69,19 +69,39 @@ bool ProbeGrid::valid() const {
 
 // ================================================================================== the light of the day
 
-std::vector<Vec3> spreadSuns(uint32_t count) {
+std::vector<Vec3> spreadSuns(uint32_t count, Vec3 present) {
     std::vector<Vec3> out(count);
     for (uint32_t i = 0; i < count; ++i) {  // (a spiral with as much sky around every one of them)
         const float y = 1.0f - (static_cast<float>(i) + 0.5f) / static_cast<float>(count), r = std::sqrt(1.0f - y * y), turn = static_cast<float>(i) * 2.39996323f;
         out[i] = {std::cos(turn) * r, y, std::sin(turn) * r};
     }
+    if (count > 0 && present.y > 0.0f) {
+        present = normalize(present);
+        *std::max_element(out.begin(), out.end(), [&](Vec3 a, Vec3 b) { return dot(a, present) < dot(b, present); }) = present;
+    }
     return out;
+}
+
+void packShare(const float (&rgb)[3], uint8_t* bytes) {
+    const float most = std::max({rgb[0], rgb[1], rgb[2], 0.0f});
+    int exponent = 0;
+    if (most > 0.0f) std::frexp(most, &exponent);           // most < 2^exponent
+    exponent = std::clamp(exponent, -15, 1);                // (1: what rounds up to 1)
+    const float scale = std::ldexp(511.0f, -exponent);
+    uint32_t bits = static_cast<uint32_t>(exponent + 15) << 27;
+    for (int c = 0; c < 3; ++c) bits |= std::min(static_cast<uint32_t>(std::max(rgb[c], 0.0f) * scale + 0.5f), 511u) << (9 * c);
+    for (int b = 0; b < 4; ++b) bytes[b] = static_cast<uint8_t>(bits >> (8 * b));
+}
+void unpackShare(const uint8_t* bytes, float (&rgb)[3]) {
+    const uint32_t bits = bytes[0] | uint32_t{bytes[1]} << 8 | uint32_t{bytes[2]} << 16 | uint32_t{bytes[3]} << 24;
+    const float scale = std::ldexp(1.0f / 511.0f, static_cast<int>(bits >> 27) - 15);
+    for (int c = 0; c < 3; ++c) rgb[c] = static_cast<float>((bits >> (9 * c)) & 511u) * scale;
 }
 
 void sunWeights(const std::vector<Vec3>& suns, Vec3 toSun, std::vector<float>& weights) {
     weights.assign(suns.size(), 0.0f);
     if (suns.empty()) return;
-    // How far they are apart: halfway to its neighbour a sun has half the say.
+    // How far they are apart: halfway to its neighbour a sun has half the say, and where one of them stands it has all of it.
     float apart = 0.0f;
     for (size_t i = 0; i < suns.size(); ++i) {
         float nearest = -1.0f;
@@ -92,7 +112,7 @@ void sunWeights(const std::vector<Vec3>& suns, Vec3 toSun, std::vector<float>& w
     const float sharp = 2.5f / std::max(apart / static_cast<float>(suns.size()), 1e-4f);
     float most = -1.0f, sum = 0.0f;
     for (const Vec3 s : suns) most = std::max(most, dot(s, toSun));
-    for (size_t i = 0; i < suns.size(); ++i) sum += weights[i] = std::exp((dot(suns[i], toSun) - most) * sharp);
+    for (size_t i = 0; i < suns.size(); ++i) sum += weights[i] = std::exp((dot(suns[i], toSun) - most) * sharp) / (std::max(1.0f - dot(suns[i], toSun), 0.0f) * sharp + 1e-4f);
     const float up = std::clamp((toSun.y + 0.1f) * 10.0f, 0.0f, 1.0f);  // (below the horizon there is none: gone within 6 degrees)
     for (float& w : weights) w *= up / sum;
 }
@@ -120,12 +140,13 @@ RelitTile relightWith(const ProbeGrid& grid, const ProbeTile& tile, LightAt&& li
             for (size_t s = 0; s < sources; ++s) {
                 const Vec3 c = colors[s] * tile.responseScale[b * sources + s];
                 if (c.x + c.y + c.z <= 0.0f) continue;
-                const uint8_t* r = tile.response.data() + (b * sources + s) * ProbeTile::kResponseBytes + size_t{i} * 6;
-                const float q[3] = {static_cast<float>(r[0]) / 255.0f, static_cast<float>(r[1]) / 255.0f, static_cast<float>(r[2]) / 255.0f};
-                const float l0[3] = {q[0] * q[0] * c.x, q[1] * q[1] * c.y, q[2] * q[2] * c.z};
+                const uint8_t* r = tile.response.data() + (b * sources + s) * ProbeTile::kResponseBytes + size_t{i} * 7;
+                float q[3];
+                unpackShare(r, q);
+                const float l0[3] = {q[0] * c.x, q[1] * c.y, q[2] * c.z};
                 for (int k = 0; k < 3; ++k) v[k] += l0[k];
                 for (int a = 0; a < 3; ++a) {
-                    const float share = (static_cast<float>(r[3 + a]) - 128.0f) * (2.0f / 127.0f);
+                    const float share = (static_cast<float>(r[4 + a]) - 128.0f) * (2.0f / 127.0f);
                     for (int k = 0; k < 3; ++k) v[3 + a * 3 + k] += l0[k] * share;
                 }
             }
@@ -194,16 +215,19 @@ float channel(float l0, Vec3 l1, Vec3 n) {
 }
 
 // Adds what one volume knows about a place in it (m from its first probe, in its axes); what it adds is in its axes too.
-void addVolume(const ProbeGrid& grid, Vec3 local, Vec3 normal, float blendDistance, float strength, ProbeSample& sum) {
+void addVolume(const ProbeGrid& grid, Vec3 local, Vec3 normal, Vec3 toViewer, float blendDistance, float strength, ProbeSample& sum) {
     const float cells[3] = {static_cast<float>(grid.bricksX * 3), static_cast<float>(grid.bricksY * 3), static_cast<float>(grid.bricksZ * 3)};
     float g[3] = {local.x / grid.spacing, local.y / grid.spacing, local.z / grid.spacing};
-    const float n[3] = {normal.x, normal.y, normal.z}, offset = lengthSq(normal) * ProbeGrid::kOffSurface;
+    // (as far as the viewer sees it, the air before it is free: that tells the sides of thin and folded things apart)
+    const float free = std::sqrt(lengthSq(toViewer));
+    const Vec3 view = free > 1e-6f ? toViewer * (std::min(free / grid.spacing, ProbeGrid::kToViewer) / free) : Vec3{};
+    const float n[3] = {normal.x, normal.y, normal.z}, offset = lengthSq(normal) * ProbeGrid::kOffSurface + dot(view, normal);
     float edge = 1e30f;
     for (int a = 0; a < 3; ++a) edge = std::min({edge, g[a], cells[a] - g[a]});
     if (!(edge >= 0.0f)) return;
     uint32_t at[3], in[3];  // its smallest brick: in the grid, in its tile
     for (int a = 0; a < 3; ++a) {
-        g[a] = std::clamp(g[a] + n[a] * ProbeGrid::kOffSurface, 0.0f, cells[a] - 1e-3f);
+        g[a] = std::clamp(g[a] + n[a] * ProbeGrid::kOffSurface + (a == 0 ? view.x : a == 1 ? view.y : view.z), 0.0f, cells[a] - 1e-3f);
         at[a] = static_cast<uint32_t>(g[a]) / 3;
         in[a] = at[a] % grid.tileBricks;
     }
@@ -278,7 +302,7 @@ Vec3 ProbeSample::on(Vec3 n) const {
             channel(light.z, {along[0].z, along[1].z, along[2].z}, n)};
 }
 
-ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPosition& position, Vec3 normal) {
+ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPosition& position, Vec3 normal, Vec3 toViewer) {
     std::vector<const ProbeVolume*> order;
     for (const ProbeVolume& v : volumes)
         if (v.grid && v.strength >= 0.0f) order.push_back(&v);
@@ -288,7 +312,7 @@ ProbeSample sampleProbes(const std::vector<ProbeVolume>& volumes, const WorldPos
         const Quat back = conjugate(v->rotation);
         ProbeSample one;
         one.weight = sum.weight;
-        addVolume(*v->grid, rotate(back, position - v->corner), rotate(back, normal), v->blendDistance, v->strength, one);
+        addVolume(*v->grid, rotate(back, position - v->corner), rotate(back, normal), rotate(back, toViewer), v->blendDistance, v->strength, one);
         // the light's directions: from the volume's axes into the world's
         const Vec3 axes[3] = {rotate(v->rotation, {1, 0, 0}), rotate(v->rotation, {0, 1, 0}), rotate(v->rotation, {0, 0, 1})};
         sum.light = sum.light + one.light;

@@ -203,7 +203,7 @@ float3 rtLightsAt(float3 p, float3 n, bool direct, inout RtSampler numbers, out 
     }
     if (!(takenWeight > 0.0))
         return 0.0;
-    if (rtBlocked(rtShadowRay(rtLights[takenLight], p, u), dice))
+    if (rtShadowed(rtShadowRay(rtLights[takenLight], p, u), dice))
         return 0.0;
     return taken * (sum / takenWeight * (float(count) / float(tries)));
 }
@@ -293,7 +293,7 @@ float3 rtGlowAt(float3 p, float3 n, float3 face, inout RtSampler numbers, out fl
     ray.direction = way;
     ray.tMin = 0.0;
     ray.tMax = 0.9999;
-    if (rtBlocked(ray, dice))
+    if (rtShadowed(ray, dice))
         return 0.0;
     return taken * (sum / takenWeight);
 }
@@ -516,7 +516,7 @@ void csLightVisibility(uint3 id : SV_DispatchThreadID)
             numbers.index = rtPortion.firstSample + s;
             numbers.seed = seed;
             numbers.pair = 0;
-            const bool blocked = rtBlocked(rtShadowRay(light, p, numbers.next2()), rtHash(seed ^ (numbers.index * 0x9E3779B1u)));
+            const bool blocked = rtShadowed(rtShadowRay(light, p, numbers.next2()), rtHash(seed ^ (numbers.index * 0x9E3779B1u)));
             seen[channel - 1] += blocked ? 0.0 : 1.0;
             rays[channel - 1] += 1.0;
         }

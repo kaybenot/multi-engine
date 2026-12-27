@@ -54,8 +54,10 @@ constexpr const char* kExtension = ".lightprobes";
 /// How a volume is baked: kept in the .meta of its file, so that the next bake is like the last one.
 struct BakeQuality {
     int samples = 4096, bounces = 8;
+    float noise = 5.0f;  // percent
+    int mostTimes = 16;
     float tolerance = 5.0f;                // percent the light between probes may be off by
-    int sunDirections = 16, daySamples = 128;  // for volumes that follow the day
+    int sunDirections = 16, daySamples = 512;  // for volumes that follow the day
     float portionMs = 8.0f;
 };
 
@@ -200,6 +202,10 @@ public:
         ImGui::BeginDisabled(busy());
         ImGui::DragInt(tr("Samples"), &q.samples, 8.0f, 1, INT32_MAX);
         hint(tr("Paths of light per probe. More: less noise, more time."));
+        ImGui::DragFloat(tr("Noise (%)"), &q.noise, 0.05f, 0.1f, 100.0f, "%.1f");
+        hint(tr("Probes whose light is less certain than this get more paths: mostly those in dark places, which would become blotchy."));
+        ImGui::DragInt(tr("Most Samples (x)"), &q.mostTimes, 0.1f, 1, 4096);
+        hint(tr("How many times the usual number of paths such a probe may get. 1: every probe gets the same."));
         ImGui::DragInt(tr("Bounces"), &q.bounces, 0.1f, 1, INT32_MAX);
         hint(tr("Surfaces light visits at most. Bright closed rooms need more, open places hardly notice."));
         if (lightprobes::widestLevel(v->spacing, v->widest) > 0) {
@@ -208,7 +214,7 @@ public:
         }
         if (followsDay(*v)) {
             ImGui::DragInt(tr("Sun Directions"), &q.sunDirections, 0.1f, 0, 1024);
-            hint(tr("Places of the sun that are baked, spread over the sky: between them the light goes over from one to the next. 0: only the sky changes."));
+            hint(tr("Places of the sun that are baked, spread over the sky, one of them where it stands now: between them the light goes over from one to the next. 0: only the sky changes."));
             ImGui::DragInt(tr("Day Samples"), &q.daySamples, 4.0f, 1, INT32_MAX);
             hint(tr("Paths of light per probe for the sky's colors and each place of the sun."));
         }
@@ -216,6 +222,8 @@ public:
         hint(tr("More: the bake is done sooner, the editor moves less smoothly meanwhile."));
         ImGui::EndDisabled();
         q.samples = std::max(q.samples, 1);
+        q.noise = std::max(q.noise, 0.1f);
+        q.mostTimes = std::max(q.mostTimes, 1);
         q.bounces = std::max(q.bounces, 1);
         q.tolerance = std::max(q.tolerance, 0.1f);
         q.sunDirections = std::max(q.sunDirections, 0);
@@ -389,6 +397,8 @@ private:
             };
             number("samples", 1.0, 2e9, it->second.samples);
             number("bounces", 1.0, 2e9, it->second.bounces);
+            number("noise", 0.1, 100.0, it->second.noise);
+            number("mostTimes", 1.0, 65536.0, it->second.mostTimes);
             number("tolerance", 0.1, 100.0, it->second.tolerance);
             number("sunDirections", 0.0, 1024.0, it->second.sunDirections);
             number("daySamples", 1.0, 2e9, it->second.daySamples);
@@ -453,7 +463,6 @@ private:
         lightprobes::ProbeBakeSettings& s = running_.settings;
         if (followsDay(*v)) {
             s.followDay = true;
-            s.suns = render::spreadSuns(static_cast<uint32_t>(running_.quality.sunDirections));
             s.daySamples = static_cast<uint32_t>(running_.quality.daySamples);
             s.day.up = seen.desc.sky.up;
             s.day.horizon = seen.desc.sky.horizon;
@@ -468,6 +477,8 @@ private:
                 seen.desc.lights.erase(seen.desc.lights.begin());
                 seen.lightEntities.erase(seen.lightEntities.begin());
             }
+            // (one of them where it stands now: the light of this hour is exact)
+            s.suns = render::spreadSuns(static_cast<uint32_t>(running_.quality.sunDirections), lengthSq(s.day.sun) > 0.0f ? s.day.toSun : Vec3{});
         }
         if (seen.desc.instances.empty() && scene.only) running_.notes.push_back(tr("Nothing lies entirely in the box: make it larger, and mark the prefab's walls as Static."));
         else if (seen.desc.instances.empty()) running_.notes.push_back(tr("Nothing stands in the way of light: mark what never moves as Static."));
@@ -483,6 +494,8 @@ private:
         s.everywhere = v->placement != static_cast<uint32_t>(ProbePlacement::Points);
         s.samples = static_cast<uint32_t>(running_.quality.samples);
         s.bounces = static_cast<uint32_t>(running_.quality.bounces);
+        s.noise = running_.quality.noise * 0.01f;
+        s.mostTimes = static_cast<uint32_t>(running_.quality.mostTimes);
         s.portionMs = running_.quality.portionMs;
         if (!s.everywhere) {
             for (const auto& [at, range] : pointsIn(world, e)) s.points.push_back({at - scene.origin, range});
@@ -534,6 +547,7 @@ private:
         nlohmann::json meta;
         if (scene::readJson(metaOf(running_.file), meta) && meta.is_object()) {
             meta["bake"] = {{"samples", running_.quality.samples}, {"bounces", running_.quality.bounces}, {"tolerance", running_.quality.tolerance},
+                            {"noise", running_.quality.noise}, {"mostTimes", running_.quality.mostTimes},
                             {"sunDirections", running_.quality.sunDirections}, {"daySamples", running_.quality.daySamples}};
             scene::writeJson(metaOf(running_.file), meta);
         }
@@ -727,6 +741,9 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                      .integer("entity", "The entity with the LightProbeVolume (default: all of the scene's volumes)")
                      .integer("samples", "Paths of light per probe (default: as in its last bake, at first 4096)")
                      .integer("bounces", "Surfaces light visits at most (default: as in its last bake, at first 8)")
+                     .number("noise", "Percent: probes whose light is less certain than this get more paths (default: as in its last bake, at first 5)")
+                     .integer("mostTimes", "How many times the usual number of paths such a probe may get (default: as in its last bake, at first 16; 1: every probe gets the same)")
+                     .integer("daySamples", "With followDay: paths per probe for each of the sky's three colors and each place of the sun; what decides how calm the light of such a volume is (default: as in its last bake, at first 512)")
                      .number("tolerance", "Percent the light between probes may be off by before they stand closer (default: as in its last bake, at first 5)"),
         .timeoutSeconds = 3600,
         .handler =
@@ -745,6 +762,9 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                     BakeQuality& q = qualityOf(world.get<LightProbeVolume>(e)->data);
                     q.samples = static_cast<int>(std::clamp<int64_t>(args.integer("samples", q.samples), 1, INT32_MAX));
                     q.bounces = static_cast<int>(std::clamp<int64_t>(args.integer("bounces", q.bounces), 1, INT32_MAX));
+                    q.noise = static_cast<float>(std::clamp(args.number("noise", static_cast<double>(q.noise)), 0.1, 100.0));
+                    q.mostTimes = static_cast<int>(std::clamp<int64_t>(args.integer("mostTimes", q.mostTimes), 1, 65536));
+                    q.daySamples = static_cast<int>(std::clamp<int64_t>(args.integer("daySamples", q.daySamples), 1, INT32_MAX));
                     q.tolerance = static_cast<float>(std::clamp(args.number("tolerance", static_cast<double>(q.tolerance)), 0.1, 100.0));
                 }
                 enqueue(which);

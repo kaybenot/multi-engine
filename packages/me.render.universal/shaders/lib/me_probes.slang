@@ -17,6 +17,7 @@
 [[vk::binding(27, 0)]] Texture3D<float4> meProbeLight;            // bricks, 4 x 4 x 12 texels: three parts of 4 x 4 x 4
 [[vk::binding(28, 0)]] Texture2DArray<float4> meProbeVisibility;  // maps of 13 x 13 texels: how near things are (ProbeGrid.h)
 static const uint ME_PROBE_ROW = 1024;
+static const float ME_PROBE_TO_VIEWER = 0.3;  // ProbeGrid::kToViewer
 
 // The light at a place: a surface facing n gets l0 + dot(l1, n) in the simplest reading; l0 is the average over all directions
 // (irradiance / pi, nits). `weight`: how much of the place's light the probes know; the rest is somebody else's.
@@ -40,8 +41,9 @@ float2 meProbeOcta(float3 d)
     return p * 0.5 + 0.5;
 }
 
-// One volume's light at a place, added to `sum` with what its weight leaves free. n = 0: a place in the air.
-void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
+// One volume's light at a place, added to `sum` with what its weight leaves free. n = 0: a place in the air. toViewer: half the way
+// to the camera, 0 when it does not see the place.
+void meProbeVolume(uint row, float3 p, float3 n, float3 toViewer, inout MEProbeSample sum)
 {
     const float4 r0 = meProbeRow(row), r1 = meProbeRow(row + 1), r2 = meProbeRow(row + 2);
     const float4 size = meProbeRow(row + 3);   // cells, first row of the tiles
@@ -55,8 +57,13 @@ void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
         return;
     // a little off the surface: the probes behind it are then behind it for certain
     const float3 normal = float3(dot(r0.xyz, n), dot(r1.xyz, n), dot(r2.xyz, n)) * more.z;  // along the grid's axes
-    const float offset = more.x * dot(normal, normal);
-    g += normal * more.x;
+    // And a little towards the camera: what is seen has free air before it, which tells the sides of thin and folded things (a
+    // curtain, leaves) apart where the normal does not.
+    const float free = length(toViewer);
+    const float3 way = toViewer * (min(free, ME_PROBE_TO_VIEWER * more.z) / max(free, 1e-6));
+    const float3 view = float3(dot(r0.xyz, way), dot(r1.xyz, way), dot(r2.xyz, way));
+    const float offset = more.x * dot(normal, normal) + dot(view, normal);
+    g += normal * more.x + view;
     g = clamp(g, 0.0, size.xyz - 1e-3);
     const uint3 place = uint3(g) / 3;  // its smallest brick
     const uint tileBricks = uint(about.y) & 255, tilesY = uint(about.y) >> 8;
@@ -167,7 +174,8 @@ void meProbeVolume(uint row, float3 p, float3 n, inout MEProbeSample sum)
 }
 
 // What the probes know about a place: of all volumes there, the first in their order, the next where it fades out.
-MEProbeSample meProbesAt(float3 positionWS, float3 normalWS)
+// toViewer: half the way from a surface to the camera that sees it, or 0.
+MEProbeSample meProbesAt(float3 positionWS, float3 normalWS, float3 toViewer = 0.0)
 {
     MEProbeSample s;
     s.l0 = s.l1x = s.l1y = s.l1z = 0.0;
@@ -193,7 +201,7 @@ MEProbeSample meProbesAt(float3 positionWS, float3 normalWS)
             const uint k = i % 4;
             row = k == 0 ? four.x : k == 1 ? four.y : k == 2 ? four.z : four.w;
         }
-        meProbeVolume(uint(row), p, normalWS, s);
+        meProbeVolume(uint(row), p, normalWS, toViewer, s);
     }
     return s;
 }

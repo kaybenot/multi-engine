@@ -64,6 +64,9 @@ struct RayInstance {
     uint32_t mesh = 0;
     Mat4 objectToWorld = Mat4::identity();
     std::vector<uint32_t> materials;  // per slot of the mesh; a slot without one takes the last (none at all: white)
+    /// False: it lets the light of lamps, the sun and glowing surfaces through (a lantern's glass around its lamp). It still
+    /// reflects light and is seen.
+    bool castsShadows = true;
 };
 
 /// A lamp or the sun, with the falloff the renderer gives it (shaders/lib/me_lighting.slang).
@@ -128,7 +131,7 @@ struct GpuInstance {
     uint32_t firstTriangle;   // of its mesh
     uint32_t rootNode;        // of its mesh's tree
     uint32_t firstMaterial;   // slot 0
-    uint32_t flags;           // 1: some of its triangles let rays through
+    uint32_t flags;           // 1: some of its triangles let rays through, 2: it casts no shadow
 };
 static_assert(sizeof(GpuInstance) == 112);
 struct GpuMaterial {
