@@ -95,7 +95,7 @@ Both only change how a map is lit. A map without any global illumination stays w
 
 Without SSGI the diffuse light of the surroundings comes from the sky (or the `AmbientLight`) the same everywhere, darkened only by ambient occlusion (GTAO): a room's inside glows blue like the yard, and a red wall does not tint the floor. **SSGI** (screen-space global illumination) works out every frame the light bounced off what **is on screen**: a sunlit patch on the floor lights the walls, a red wall tints the floor, an interior is darker than the yard, a glowing material lights its surroundings. No baking — it follows a moving sun, lamps and changes to the scene.
 
-**How to turn it on:** the map's environment (a Volume, an environment profile) → **Screen Space GI → Enabled**. Quality per quality level: *Project Settings → Quality → Screen space GI* (Off / Low / Medium / High). A player can change it while playing: `GraphicsSettings.ScreenSpaceGI = ScreenSpaceGIQuality.Medium` (null = the quality level's). While SSGI runs it **replaces Ambient Occlusion** (GTAO does not run — the occlusion comes from SSGI).
+**How to turn it on:** the map's environment (a Volume, an environment profile) → **Screen Space GI → Enabled**. Quality per quality level: *Project Settings → Quality → Screen space GI* (Off / Low / Medium / High / Ultra). A player can change it while playing: `GraphicsSettings.ScreenSpaceGI = ScreenSpaceGIQuality.Medium` (null = the quality level's). While SSGI runs it **replaces Ambient Occlusion** (GTAO does not run — the occlusion comes from SSGI).
 
 | Setting (Screen Space GI effect) | What it does |
 |---|---|
@@ -105,11 +105,11 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Bounce | 0..1: the light from the screen (and every further bounce, as the frame's history holds SSGI already). 1 = physical; lower when closed bright rooms get too bright |
 | Sky Intensity | the sky / `AmbientLight` in the directions where nothing is on screen |
 
-**How it works (in short):** at ½ or ¼ resolution, 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky only where the sky really is on screen in that direction (or at the edge of the screen on that side); what is hidden behind something gets the light of what the screen does show. Directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the view is open: none in a closed room. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
+**How it works (in short):** at ¼ resolution (½ on Ultra), 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky only where the sky really is on screen in that direction (or at the edge of the screen on that side); what is hidden behind something gets the light of what the screen does show. Directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the view is open: none in a closed room. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
 
 **What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. Transparent materials (glass, smoke) and lit particles get it more coarsely, from the lit surfaces around them, so a window pane in the shade does not reflect the open sky; this works with every live method, and costs nothing in views without them. **Not** (they keep the sky / `AmbientLight`): the water surface, fog, clouds, and transparent materials on the Compat tier and in browsers. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting.
 
-**Cost** (RTX 3070, 1920×1080; measurements in `docs/design/ssgi-benchmark.md`): Low +0.4 ms, Medium +1.4-1.5 ms, High +2.1-2.3 ms of GPU time per frame (at 2560×1440 +0.7, +2.6-2.8 and +4.0-4.1 ms; net — GTAO does not run then); CPU +0.02-0.05 ms. About 80 MB of memory per view on High (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
+**Cost** (RTX 3070, 2560×1440; measurements in `docs/design/ssgi-benchmark.md`): Low +0.8 ms, Medium +1.0 ms, High +1.3 ms, Ultra +4.8 ms of GPU time per frame (net — GTAO does not run then); CPU +0.02-0.05 ms. About 80 MB of memory per view on Ultra, less on the other levels (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
 
 **Limitations (screen space by definition) and how to live with them:**
 
@@ -124,7 +124,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 | Symptom | What to do |
 |---|---|
 | A closed bright room too bright | *Bounce* below 1 (e.g. 0.7) |
-| Blotches / noise on walls | higher quality (High: two directions per pixel; Low works at a quarter of the resolution) |
+| Blotches / noise on walls | higher quality (High: two directions per pixel; Ultra: at twice the resolution in each axis) |
 | Too dark behind thin posts / characters | a smaller *Thickness* |
 | Light "leaks" behind thick walls | a larger *Thickness* |
 | Too dark indoors | *Intensity* > 1, lamps (local lights work independently of SSGI) |

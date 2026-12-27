@@ -1,6 +1,6 @@
 # Depth of field
 
-The volume effect *Depth Of Field* with its two modes: *Gaussian* (two distance ranges, a soft blur) and *Bokeh* (a thin lens). Code: `me.render.universal` (`src/DepthOfField.cpp`, `shaders/dof.slang`, `dofapply.slang`, `lib/me_dof.slang`). The settings (`DepthOfFieldSettings`) and their meaning did not change.
+The volume effect *Depth Of Field* with its two modes: *Gaussian* (two distance ranges, a soft blur) and *Bokeh* (a thin lens). Code: `me.render.universal` (`src/DepthOfField.cpp`, `shaders/dof.slang`, `dofapply.slang`, `doffocus.slang`, `lib/me_dof.slang`). The settings are `DepthOfFieldSettings`.
 
 ## What was wrong
 
@@ -28,6 +28,18 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 **Glints.** The blurred images hold colors compressed by c / (1 + max(c) / limit), released at the end. An even surface comes out as it was, however bright; a spot counts at most as `limit` times white in an average. The limit is 4 for Gaussian (a glint becomes a faint haze) and 64 for Bokeh (it becomes a disc, as in a photograph, but one pixel of a reflected sun does not cover the picture).
 
 **Edges.** The picture has smooth edges, the depth buffer has steps, and with TAA it moves by part of a pixel every frame while the picture stands still. A choice between leaf and wall by the depth alone makes the smooth edge jagged and lets thin twigs flicker. So where a pixel and its four neighbors show things of clearly different blur, the last pass takes from the *picture* how much of the pixel is the leaf: where its color lies between those of the pixels to both sides. Leaf and wall are blurred apart and put together again by that share. A color that is not between them (a stripe of the leaf's own texture) says nothing, there the depth decides; a pixel that shows more of a twig than the one beside it is the twig, whatever its depth. A pixel beside something blurred in front of the focus is blurred with it.
+
+## The automatic focus
+
+A fixed focus distance fits a cutscene. In a game people look at things at 1 m and at 30 m, and with the focus always at 6 m one sees either no blur or a blurred thing in the middle of the picture. With *Focus: Middle Of The Picture* the focus follows what is there.
+
+**DoF Focus** (compute, one group) reads the distance at 32 points of a disc in the middle, its radius 4 % of the picture's height, and copies them to the CPU, which has them two frames later. The *median* counts: always a thing, never a place between two of them, and not the twig that crosses the picture. The focus goes there smoothly (*Focus Speed*), in 1 / distance, as the ring of a lens turns: from 1 m to 2 m is as far as from 2 m to the horizon. After a cut it is there at once.
+
+Both modes then blur as a thin lens does, by *Aperture* and *Focal Length*: the four ranges of Gaussian are distances from the camera and mean nothing to a focus that moves. For a blur one clearly sees in a room take about f/1.8 and 75 mm with *Max Blur* 16; f/2.8 and 50 mm gives a radius of only 3 pixels at 1080p.
+
+On the quality level Low the effect is off; `GraphicsSettings.DepthOfField` (C#) turns it on or off for a player whatever the level says.
+
+`render_tests --gpu <out> --motion-blur-only` checks the focus in its hall too: on the box at 4.55 m in the middle, within a second and a half on the wall at 15 m once the camera has turned to it, without a step, and at once after a cut.
 
 ## Measured against a lens
 

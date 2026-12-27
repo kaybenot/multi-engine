@@ -193,10 +193,12 @@ public enum ScreenSpaceGIQuality
     Off = 0,
     /// <summary>A quarter of the resolution in each axis, one direction per pixel.</summary>
     Low = 1,
-    /// <summary>Half the resolution in each axis, one direction per pixel.</summary>
+    /// <summary>As Low with more samples and one more filter step.</summary>
     Medium = 2,
-    /// <summary>Half the resolution, two directions per pixel, two filter steps.</summary>
+    /// <summary>A quarter of the resolution in each axis, two directions per pixel.</summary>
     High = 3,
+    /// <summary>As High at half the resolution in each axis: finer detail for about three times the time.</summary>
+    Ultra = 4,
 }
 
 /// <summary>Quality of the surface cache (<see cref="GraphicsSettings.SurfaceCache"/>).</summary>
@@ -390,6 +392,26 @@ public static class GraphicsSettings
     }
 
     /// <summary>
+    /// Depth of field (blur in front of and behind the focus) on or off for this player; null = the quality level's
+    /// setting, which on Low is off. It shows where the map turns it on (the Depth Of Field effect of volumes).
+    /// </summary>
+    public static bool? DepthOfField
+    {
+        get => GetFlag(11);
+        set => SetFlag(11, value);
+    }
+
+    /// <summary>
+    /// Motion blur on or off for this player; null = the quality level's setting, which on Low is off. It shows where the
+    /// map turns it on (the Motion Blur effect of volumes). Some players get sick of it: offer this in the game's menu.
+    /// </summary>
+    public static bool? MotionBlur
+    {
+        get => GetFlag(12);
+        set => SetFlag(12, value);
+    }
+
+    /// <summary>
     /// How often the sun's shadow cascades are redrawn for this player; null = the project's setting.
     /// <see cref="ShadowCascadeUpdate.Staggered"/> draws the nearest cascade every frame and the farther ones in turn
     /// (cheaper; far shadows of moving objects lag a frame or two).
@@ -419,7 +441,7 @@ public static class GraphicsSettings
 
     /// <summary>
     /// Screen-space global illumination (light bounced off what is on screen; replaces ambient occlusion) for this
-    /// player: <see cref="ScreenSpaceGIQuality.Off"/> turns it off, Low / Medium / High choose its quality; null = the
+    /// player: <see cref="ScreenSpaceGIQuality.Off"/> turns it off, Low to Ultra choose its quality; null = the
     /// quality level's setting. It only runs where the map's environment turns it on (the Screen Space GI effect of
     /// volumes). Costs about 0.3-1 ms of GPU time at 1080p (Low-High).
     /// </summary>

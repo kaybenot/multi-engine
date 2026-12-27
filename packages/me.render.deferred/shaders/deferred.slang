@@ -12,6 +12,9 @@
 // in the middle of those samples: the pixel's center when all of them see it. So the inside of a surface costs one
 // lighting per pixel, as without MSAA, and only the edges between surfaces cost more.
 //
+// Leaves add light that comes through them: deferredleaves.slang is this file compiled for their material type. Both draw in the
+// same pass, each only where the G-buffer has a surface of its own (meGBufferCovered).
+//
 //   set 0      the camera's frame set (me_core.slang)
 //   set 1, 0   G-buffer target 0 (base color, occlusion)
 //   set 1, 1   G-buffer target 1 (normal, smoothness)
@@ -69,8 +72,8 @@ float4 psDeferredLighting(DeferredVaryings v) : SV_Target
 {
     int3 texel = int3(int2(v.position.xy), 0);
     float4 target2 = ME_LOAD(meGBuffer2, texel);
-    if (target2.a < 0.5)
-        discard;  // no lit opaque surface of this path here
+    if (!meGBufferCovered(target2.a))
+        discard;  // no lit opaque surface of this path here, or one of the other pass
     float4 target0 = ME_LOAD(meGBuffer0, texel);
     float4 target1 = ME_LOAD(meGBuffer1, texel);
     float depth = ME_LOAD(meGBufferDepth, texel).r;
@@ -168,7 +171,7 @@ DeferredMsaaOutput psDeferredLightingMsaa(DeferredMsaaVaryings v)
 {
     const int2 pixel = int2(v.position.xy);
     const uint own = v.sampleIndex;
-    if (meGBufferMs2.Load(pixel, int(own)).a < 0.5)
+    if (!meGBufferCovered(meGBufferMs2.Load(pixel, int(own)).a))
         discard;
     uint w, h, samples;
     meGBufferMsDepth.GetDimensions(w, h, samples);
@@ -179,7 +182,7 @@ DeferredMsaaOutput psDeferredLightingMsaa(DeferredMsaaVaryings v)
     float3 middle = float3(0, 0, 0);
     for (uint i = 0u; i <= own; ++i)
     {
-        if ((taken & (1u << i)) != 0u || meGBufferMs2.Load(pixel, int(i)).a < 0.5)
+        if ((taken & (1u << i)) != 0u || !meGBufferCovered(meGBufferMs2.Load(pixel, int(i)).a))
             continue;
         first = deferredSample(pixel, i, samples);
         mask = 1u << i;

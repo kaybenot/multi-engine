@@ -57,7 +57,7 @@ QualityLevel SceneRenderer::tierLimits(const QualityLevel& quality, rhi::Tier ti
     q.fogSlices = std::min(q.fogSlices, 32u);
     q.ambientOcclusion = false;
     q.screenSpaceReflections = false;
-    q.ssgiQuality = std::min(q.ssgiQuality, 2u);  // Medium at most (docs/design/ssgi.md §10)
+    q.ssgiQuality = std::min(q.ssgiQuality, 3u);  // High at most (docs/design/ssgi.md §10)
     q.waterQuality = std::min(q.waterQuality, 1u);
     return q;
 }

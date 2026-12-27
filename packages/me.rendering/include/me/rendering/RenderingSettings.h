@@ -160,7 +160,8 @@ struct QualityLevel {
     /// Contact shadows (when ShadowSettings::contact is on): ray-march steps, 0 = off on this level.
     uint32_t contactShadowSteps = 12;
     /// Screen-space global illumination (when the map turns it on): 0 off (GTAO and the sky's ambient light),
-    /// 1 low (quarter resolution), 2 medium (half resolution, one direction), 3 high (half resolution, two directions).
+    /// 1 low, 2 medium (more samples and filtering), 3 high (two directions per pixel), all at a quarter of the resolution in
+    /// each axis; 4 ultra (as high at half the resolution: finer detail for about three times the time).
     uint32_t ssgiQuality = 3;
     /// Live light from ray tracing (when the map turns it on and the graphics card can: docs/design/live-light.md): 0 off,
     /// 1 low (a ray per pixel of a quarter resolution), 2 medium (half resolution), 3 high (four rays where the last picture
@@ -306,13 +307,15 @@ struct ShadowOverrides {
     int cascadeUpdate = -1;    ///< CascadeUpdate
     int fitToDepth = -1;       ///< 0 / 1
     float sunDirectionStep = -1.0f;
-    int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..3 low..high (C#: GraphicsSettings.ScreenSpaceGI)
+    int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..4 low..ultra (C#: GraphicsSettings.ScreenSpaceGI)
     int liveLightQuality = -1; ///< live light from ray tracing: 0 off, 1..3 low..high (C#: GraphicsSettings.LiveLight)
     int surfaceCacheQuality = -1; ///< the surface cache: 0 off, 1..3 low..high (C#: GraphicsSettings.SurfaceCache)
     int giMethod = -1;         ///< GlobalIllumination, 0: the map's (C#: GraphicsSettings.GlobalIllumination)
     int antiAliasing = -1;     ///< AntiAliasing (C#: GraphicsSettings.AntiAliasing)
     int renderPath = -1;       ///< RenderPath (C#: GraphicsSettings.RenderPath)
     int ambientOcclusion = -1; ///< 0 / 1 (C#: GraphicsSettings.AmbientOcclusion)
+    int depthOfField = -1;     ///< 0 / 1 (C#: GraphicsSettings.DepthOfField)
+    int motionBlur = -1;       ///< 0 / 1 (C#: GraphicsSettings.MotionBlur)
 };
 ShadowOverrides& shadowOverrides();
 
