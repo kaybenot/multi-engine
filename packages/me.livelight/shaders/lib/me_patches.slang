@@ -31,12 +31,30 @@ PatchLight patchRead(LivePatch p)
     l.open = patchFloats(p.more).x;
     return l;
 }
+static const float LIVE_LOST = 1.0, LIVE_MOVED = 2.0, LIVE_NOWHERE = 3.0;  // LivePlace::spare: whether its spot is on a surface that rays meet
+static const uint LIVE_LOOK = 4;  // rays from one point of a patch
+static const uint LIVE_WORK = 4;  // livePatchWork: [0] looks this frame, [1] wanted, [2] wanted last frame; then for each request its first
+                                  // look and how many << 26, then for each look its patch and its number << 26
+struct PatchFound  // by a look
+{
+    float4 y;
+    float2 cocg;
+    float open;
+    float top;     // the brightest ray's share
+    float3 light;  // irradiance / pi
+    uint bins;     // of each ray + 1, a byte each
+    float3 lamps;
+    float spare;   // 1: there is a surface at the patch's spot
+    float4 sent;
+};
+[[vk::binding(21, 1)]] RWStructuredBuffer<uint> livePatchWork;
+[[vk::binding(22, 1)]] RWStructuredBuffer<PatchFound> livePatchFound;
 static const float LIVE_LAMP_FRAMES = 4.0;
 static const int LIVE_AROUND = 2;             // patches to either side csPatchFilter looks at
 static const float LIVE_GUIDE = 0.98;  // how much of what a direction sent is still known after a ray that way
 static const float LIVE_WIDE = 32.0;  // the light of rare bright rays goes from patch to patch about as many times
 static const float LIVE_RARE_FRAMES = 512.0;  // what rare bright rays bring is averaged over so many updates
-static const float LIVE_RAREST = 64.0;  // and one update of a patch that knows its light brings at most so many times that
+static const float LIVE_RAREST = 1000.0;  // and one update of a patch that knows its light brings at most so many times that
 static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
 // Frames of the average that notices changes. A patch with few rays has to look longer: it would take rare bright rays for a lamp and
@@ -190,6 +208,12 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
     liveArguments[3] = wanted;
     liveRequests[list] = 0;
     liveRequests[2 + list] = 0;
+    liveArguments[12] = 0;  // (csPatchPlan)
+    liveArguments[13] = 1;
+    liveArguments[14] = 1;
+    livePatchWork[2] = livePatchWork[1];
+    livePatchWork[0] = 0;
+    livePatchWork[1] = 0;
 }
 
 [shader("compute")]
@@ -226,6 +250,13 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
                 return;  // (another pixel is making it right now)
             if (liveSees(known, place, px.origin, px.normal))
             {
+                // (its spot has no surface any more, or never had one: this one here will do. Once: small things are in no ray scene)
+                if (known.spare == LIVE_LOST && random.next() < 1.0 / 32.0)
+                {
+                    livePlaces[place].anchor = at;
+                    livePlaces[place].normal = livePackNormal(px.normal);
+                    livePlaces[place].spare = LIVE_MOVED;
+                }
                 liveAsk(place, !(patchFrames(livePatches[place]) > 0.0), now);
                 return;
             }
@@ -277,43 +308,69 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
     }
 }
 
+// How many looks a patch gets. More rays for a patch that is new, or its first frames stay as a stain for a while, and for a large one,
+// which many rays ask. When all together want more than there is time for, each gets less: a new hall, where every patch is new, fills
+// evenly.
+uint patchLooks(float known, float size)
+{
+    const float more = known < 16.0 ? 6.0 : size > 3.9 * lp.cache.x ? 2.0 : 1.0;
+    const float looks = (known < 1.0 ? lp.patches.y : lp.patches.x * more) / float(LIVE_LOOK);
+    return uint(clamp(looks * min(lp.patches.z / max(float(livePatchWork[2]), 1.0), 1.0), 1.0, 63.0));
+}
+
+// What patches need of rays this frame, four at a time ("looks"): each look is a thread of csPatchShoot. A patch that shot all of its
+// rays in one thread kept the graphics card waiting for the longest one.
 [shader("compute")]
 [numthreads(32, 1, 1)]
-void csPatchUpdate(uint3 id : SV_DispatchThreadID)
+void csPatchPlan(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= liveArguments[3])
         return;
+    livePatchWork[LIVE_WORK + id.x] = 0;
     const uint place = liveRequests[LIVE_LIST + (lp.counts.y ^ 1) * lp.counts.w + id.x];
     if (liveKeys[place] == 0)
         return;
+    const float known = patchFrames(livePatches[place]);
+    const float size = livePlaces[place].size;
+    const uint looks = patchLooks(known, size);
+    uint at;
+    InterlockedAdd(livePatchWork[1], uint(float(looks) * max(float(livePatchWork[2]) / lp.patches.z, 1.0) + 0.5));
+    InterlockedAdd(livePatchWork[0], looks, at);
+    const uint most = uint(lp.patches.w);
+    const bool fits = at + looks <= most;
+    for (uint i = 0; i < looks && at + i < most; ++i)
+        livePatchWork[LIVE_WORK + lp.counts.w + at + i] = fits ? place | (i << 26) : LIVE_NONE;
+    if (at < most)
+        InterlockedMax(liveArguments[12], (min(at + looks, most) + 63) / 64);
+    if (fits)
+        livePatchWork[LIVE_WORK + id.x] = at | (looks << 26);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void csPatchShoot(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= min(livePatchWork[0], uint(lp.patches.w)))
+        return;
+    const uint job = livePatchWork[LIVE_WORK + lp.counts.w + id.x];
+    if (job == LIVE_NONE)
+        return;
+    const uint place = job & 0x3FFFFFFu, look = job >> 26;
     const LivePlace m = livePlaces[place];
-    LivePatch patch = livePatches[place];
+    const LivePatch patch = livePatches[place];
     const float known = patchFrames(patch);
-    LiveRandom random = liveRandom(place, lp.table.z * 2 + 1);
+    const uint looks = patchLooks(known, m.size), rays = looks * LIVE_LOOK;
+    LiveRandom random = liveRandom(place ^ (look * 0x9E3779B9u), lp.table.z * 2 + 0x40000001u);
     const float3 n = liveUnpackNormal(m.normal);
     const float3 anchor = m.anchor - lp.shift.xyz;
     const float3x3 basis = liveBasis(n);
     const float away = length(anchor - meFrame.cameraPos.xyz);
-
-    // what stands around it: all of it at once for a new patch, then a direction a frame (doors move)
-    const bool fresh = !(known > 0.0) || patch.spare.y == LIVE_NONE;
-    for (uint w = 0; w < (fresh ? 8u : 1u); ++w)
-    {
-        const uint i = fresh ? w : (lp.table.z + place) & 7u;
-        const LiveHit h = liveTrace(anchor + n * (0.02 * m.size), liveWallDirection(basis, i), 0.0, LIVE_FAR_WALL * m.size);
-        const uint b = livePackWall(h.t < 0.0 ? -1.0 : h.t / m.size) << (8 * (i & 3u)), keep = ~(255u << (8 * (i & 3u)));
-        if (i < 4)
-            patch.walls.x = (patch.walls.x & keep) | b;
-        else
-            patch.walls.y = (patch.walls.y & keep) | b;
-    }
-    if (fresh)
-        patch.spare.y = 0;
+    PatchFound f;
+    f.sent = 0.0;
+    f.bins = 0;
 
     // where its light came from so far
     float guide[LIVE_BINS];
-    float found[LIVE_BINS];
-    float tried[LIVE_BINS];
     float total = 0.0;
     const uint pairs = LIVE_BINS / 2, first = place * pairs;
     for (uint b = 0; b < pairs; ++b)
@@ -321,44 +378,45 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         const float2 two = known > 0.0 ? patchFloats(livePatchGuide[first + b]) : 0.0;
         guide[b * 2] = two.x;
         guide[b * 2 + 1] = two.y;
-        found[b * 2] = found[b * 2 + 1] = 0.0;
-        tried[b * 2] = tried[b * 2 + 1] = 0.0;
         total += guide[b * 2] + guide[b * 2 + 1];
     }
     const float share = total > 0.0 ? lp.patches2.z : 0.0;
     const float least = total * (0.1 / float(LIVE_BINS));  // (every direction keeps a chance: something may have appeared there)
 
-    // More rays for a patch that is new, or its first frames stay as a stain for a while, and for a large one, which many rays ask
-    const float more = known < 16.0 ? 6.0 : m.size > 3.9 * lp.cache.x ? 2.0 : 1.0;
-    const uint rays = uint(known < 1.0 ? lp.patches.y : lp.patches.x * more);
     // Numbers that fill the square evenly (Roberts' R2 sequence) from another start in every frame. One sequence over all frames
     // would be more even still, but the guide learned from its last numbers: light came out 12 % too bright.
-    const float2 from = random.next2();
+    LiveRandom start = liveRandom(place, lp.table.z * 2 + 1);
+    const float2 from = start.next2();
     PatchLight now;
     now.y = 0.0;
     now.cocg = 0.0;
     now.open = 0.0;
     float3 light = 0.0, lamps = 0.0;
     float top = 0.0;  // the brightest ray's share
-    const uint looks = max(rays / 4, 1u);
-    float3 p = anchor;
-    for (uint r = 0; r < rays; ++r)
+    // The spot the patch was made for, as the rays' scene has it: a pixel's place comes from the depth of a cloth that sways or is drawn
+    // from another copy, and from a hair's breadth behind it every ray ends at once. Such a patch stayed black for good.
+    float3 sure = anchor;
+    const float reach = 0.15 * m.size;
+    const LiveHit back = liveTrace(anchor + n * reach, -n, 0.0, 2.0 * reach);
+    if (back.t >= 0.0)
+        sure += n * (reach - back.t + 0.004);
+    f.spare = back.t >= 0.0 ? 1.0 : 0.0;
+    float3 p = sure;
+    // somewhere on the patch, unless a wall is on the way: shadows inside of a patch come out soft
+    // (of its whole cell, wherever the anchor is: see csLiveUpdate)
+    // On the surface, though: next to a pillar or a fold of cloth the cell goes on in the air, and from there a ray sees the
+    // sky that the pillar never does.
+    p = liveInCell(m, n, random.next2());
+    const float lift = 0.08 * m.size;
+    const LiveHit under = liveTrace(p + n * lift, -n, 0.0, 2.0 * lift);
+    if (under.t >= 0.0)
+        p += n * (lift - under.t + 0.004);
+    if (under.t < 0.0 || !liveClear(sure, p))
+        p = sure;
+    lamps = liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
+    for (uint ray = 0; ray < LIVE_LOOK; ++ray)
     {
-        if (r % 4 == 0)
-        {
-            // somewhere on the patch, unless a wall is on the way: shadows inside of a patch come out soft
-            // (of its whole cell, wherever the anchor is: see csLiveUpdate)
-            // On the surface, though: next to a pillar or a fold of cloth the cell goes on in the air, and from there a ray sees the
-            // sky that the pillar never does.
-            p = liveInCell(m, n, random.next2());
-            const float lift = 0.08 * m.size;
-            const LiveHit under = liveTrace(p + n * lift, -n, 0.0, 2.0 * lift);
-            if (under.t >= 0.0)
-                p += n * (lift - under.t + 0.004);
-            if (under.t < 0.0 || !liveClear(anchor, p))
-                p = anchor;
-            lamps += liveLampLight(p, n, uint(lp.cache.w), random) / float(looks);
-        }
+        const uint r = look * LIVE_LOOK + ray;
         // directions as csLiveTrace chooses them
         float2 u = frac(from + float2(uint2(3242174889u, 2447445414u) * r) * (1.0 / 4294967296.0));
         float3 direction;
@@ -398,13 +456,105 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         if (bright > most)
             is *= most / bright;
         const float sent = min(bright, most) * meFrame.exposure.x * (1.0 + 2.0 * cosine);
-        found[liveBin(direction)] += sent * sent;
-        tried[liveBin(direction)] += 1.0;
+        f.sent[ray] = sent * sent;
+        f.bins |= (liveBin(direction) + 1) << (8 * ray);
         const float3 ycc = meRgbToYCoCg(is) / (chance * float(rays));
         now.y += ycc.x * float4(0.282095, 0.488603 * direction);
         now.cocg += ycc.yz * 0.282095;
         light += is * (cosine / (LIVE_PI * chance * float(rays)));
         top = max(top, ycc.x * 0.282095);
+    }
+    f.y = now.y;
+    f.cocg = now.cocg;
+    f.open = now.open;
+    f.top = top;
+    f.light = light;
+    f.lamps = lamps;
+    livePatchFound[id.x] = f;
+}
+
+[shader("compute")]
+[numthreads(32, 1, 1)]
+void csPatchUpdate(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= liveArguments[3])
+        return;
+    const uint place = liveRequests[LIVE_LIST + (lp.counts.y ^ 1) * lp.counts.w + id.x];
+    const uint work = livePatchWork[LIVE_WORK + id.x];
+    if (liveKeys[place] == 0 || work == 0)
+        return;
+    const LivePlace m = livePlaces[place];
+    LivePatch patch = livePatches[place];
+    float known = patchFrames(patch);
+    LiveRandom random = liveRandom(place, lp.table.z * 2 + 1);
+    const bool there = livePatchFound[work & 0x3FFFFFFu].spare > 0.0;
+    float state = m.spare;
+    if (there)
+    {
+        if (state == LIVE_MOVED)  // what it gathered at its old spot is worth little
+            known = min(known, 4.0);
+        state = 0.0;
+    }
+    else
+        state = state == 0.0 ? LIVE_LOST : state == LIVE_MOVED ? LIVE_NOWHERE : state;
+    const float3 n = liveUnpackNormal(m.normal);
+    const float3 anchor = m.anchor - lp.shift.xyz;
+    const float3x3 basis = liveBasis(n);
+
+    // what stands around it: all of it at once for a new patch, then a direction a frame (doors move)
+    const bool fresh = !(known > 0.0) || patch.spare.y == LIVE_NONE;
+    for (uint w = 0; w < (fresh ? 8u : 1u); ++w)
+    {
+        const uint i = fresh ? w : (lp.table.z + place) & 7u;
+        const LiveHit h = liveTrace(anchor + n * (0.02 * m.size), liveWallDirection(basis, i), 0.0, LIVE_FAR_WALL * m.size);
+        const uint b = livePackWall(h.t < 0.0 ? -1.0 : h.t / m.size) << (8 * (i & 3u)), keep = ~(255u << (8 * (i & 3u)));
+        if (i < 4)
+            patch.walls.x = (patch.walls.x & keep) | b;
+        else
+            patch.walls.y = (patch.walls.y & keep) | b;
+    }
+    if (fresh)
+        patch.spare.y = 0;
+
+    // where its light came from so far
+    float guide[LIVE_BINS];
+    float found[LIVE_BINS];
+    float tried[LIVE_BINS];
+    float total = 0.0;
+    const uint pairs = LIVE_BINS / 2, first = place * pairs;
+    for (uint b = 0; b < pairs; ++b)
+    {
+        const float2 two = known > 0.0 ? patchFloats(livePatchGuide[first + b]) : 0.0;
+        guide[b * 2] = two.x;
+        guide[b * 2 + 1] = two.y;
+        found[b * 2] = found[b * 2 + 1] = 0.0;
+        tried[b * 2] = tried[b * 2 + 1] = 0.0;
+        total += guide[b * 2] + guide[b * 2 + 1];
+    }
+
+    PatchLight now;
+    now.y = 0.0;
+    now.cocg = 0.0;
+    now.open = 0.0;
+    float3 light = 0.0, lamps = 0.0;
+    float top = 0.0;  // the brightest ray's share
+    for (uint k = 0; k < (work >> 26); ++k)
+    {
+        const PatchFound f = livePatchFound[(work & 0x3FFFFFFu) + k];
+        now.y += f.y;
+        now.cocg += f.cocg;
+        now.open += f.open;
+        light += f.light;
+        lamps += f.lamps;
+        top = max(top, f.top);
+        for (uint ray = 0; ray < LIVE_LOOK; ++ray)
+        {
+            const uint bin = (f.bins >> (8 * ray)) & 255u;
+            if (bin == 0)
+                continue;  // (behind the surface)
+            found[bin - 1] += f.sent[ray];
+            tried[bin - 1] += 1.0;
+        }
     }
 
     // In a hall that gets a ten-thousandth of the day's light, one ray in thousands brings nearly all of it: a patch that has just
@@ -542,6 +692,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
 
     livePlaces[place].light = lampsNow + lerp(max(m.light - lampsBefore, 0.0), light, max(1.0 / count, follow / shortly));
     livePlaces[place].count = count;
+    livePlaces[place].spare = state;
 }
 
 // The patches beside a patch know nearly the same light, each from other rays. Together they are as calm as many more rays, and
@@ -628,7 +779,7 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
     if (own.shownMore != 0)
     {
         const PatchLight before = patchShown(own);
-        const float part = max(1.0 / LIVE_SHOWN_FRAMES, 1.0 / max(patchFrames(own), 1.0));
+        const float part = max((liveAwake(m.anchor) ? 2.0 : 1.0) / LIVE_SHOWN_FRAMES, 1.0 / max(patchFrames(own), 1.0));
         sum.y = lerp(before.y, sum.y, part);
         sum.cocg = lerp(before.cocg, sum.cocg, part);
         sum.open = lerp(before.open, sum.open, part);
