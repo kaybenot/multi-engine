@@ -59,8 +59,9 @@ float4 along(float2 position, float2 way, float own, float depth, bool wantNear,
             weight[side] = (wantNear ? saturate(near) * reaches.x : 0.0) + (wantRest ? rest : 0.0);
         }
         // At the edge of something that moves one side shows what is behind it, the other does not: what is hidden there is taken
-        // to be like what is seen on the other side (Jimenez 2014).
-        if (wantRest)
+        // to be like what is seen on the other side (Jimenez 2014). (Without what is nearer both sides would count for nothing
+        // where one shows only that. What is seen on the other side then stands for both, see psMotionBlur().)
+        if (wantRest && wantNear)
         {
             bool2 mirrored = bool2(sampleDepth.x > sampleDepth.y, speed.y > speed.x);
             float2 w = weight;
@@ -95,7 +96,9 @@ float4 psMotionBlur(Varyings v) : SV_Target
     if (own >= 1.0)
     {
         float4 c = along(position, self.xy, own * 0.5, self.z, together, true, noise);
-        color = c.rgb + (1.0 - min(c.a, 1.0)) * color;
+        // (its way is partly hidden by what is nearer: what is seen of it stands for the rest, not the sharp pixel)
+        float itself = 0.5 / float(ME_BLUR_PAIRS);
+        color = (c.rgb + itself * color) / (c.a + itself);
     }
     if (!together)  // something else passes over it
     {
