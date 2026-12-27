@@ -931,7 +931,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     set4(p.jitter, in.jitterX, in.jitterY, valid ? 1.0f : 0.0f, historyScale);
     // feedback: lower = smoother (more history); upscaling needs a bit more of the new frame
     const float upscale = static_cast<float>(in.outputWidth) / static_cast<float>(std::max(cd.width, 1u));
-    set4(p.settings, upscale > 1.01f ? 0.12f : 0.08f, in.sharpness, 1.0f, 1.0f / 32.0f);
+    set4(p.settings, upscale > 1.01f ? 0.12f : 0.08f, in.sharpness, 1.0f, 0.05f);
     const uint32_t slot = in.phase % kTemporalPhases;
     set4(p.cycle, static_cast<float>(slot), t.cycleExposure[slot] > 0.0f ? in.preExposure / t.cycleExposure[slot] : 1.0f);
     t.cycleExposure[slot] = in.preExposure;
