@@ -174,12 +174,12 @@ def truth():
         for gi, q in [(0, 0), (2, 2), (2, 0), (3, 1), (3, 2), (4, 2)]:
             if gi and not wanted(f'{called(gi, q)}, {view}'): continue
             got = []
-            for i, ev in enumerate((14, 11, 8, 5)):
+            for i, ev in enumerate((14, 11, 8, 5, 2)):
                 do(settings(**HIGH, gi=gi, giQuality=q, fog=0) + plain + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(VIEWS[view])); wait(9 if i == 0 else 3.5); got.append(scene_light(shot()[0], ev))
             with np.errstate(all='ignore'): demo = np.nanmean(np.stack(got), 0)
             h, w = demo.shape; ref = np.asarray(Image.fromarray(t.astype(np.float32)).resize((w, h), Image.BOX))
             np.save(path(f'light {called(gi, q)} {view}', '.npy'), demo.astype(np.float32))
-            shade = ref < 0.1 * known['sunlit']; a, b = m.smooth(np.nan_to_num(demo, nan=0)), m.smooth(ref * scale); d = np.log2(np.maximum(a, 0.02) / np.maximum(b, 0.02)); use = shade & (b > 0.3)
+            shade = ref < 0.1 * known['sunlit']; a, b = m.smooth(np.nan_to_num(demo, nan=0)), m.smooth(ref * scale); d = np.log2(np.maximum(a, 0.05) / np.maximum(b, 0.05)); use = shade & (b > 0.3)
             if use.sum() < 30: note('Against the path tracer', f'{called(gi, q)}, {view}', '', True, dict(blocks=int(use.sum()), median_light=float(np.median(b))), control=True); continue
             v = dict(middle=round(float(np.median(d[use])), 2), darkest_tenth=round(float(np.percentile(d[use], 10)), 2), brightest_tenth=round(float(np.percentile(d[use], 90)), 2), blocks=int(use.sum()))
             f, g = path(f'truth {called(gi, q)} {view}', '.jpg'), path(f'truth {called(gi, q)} {view}', '-map.png'); show = lambda x: Image.fromarray((np.clip(np.nan_to_num(x) / (np.percentile(b, 70) * 2.5 + 1e-6), 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)).convert('RGB').resize((w * 12, h * 12), Image.NEAREST)
