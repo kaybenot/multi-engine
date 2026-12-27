@@ -217,23 +217,58 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
     livePatchWork[1] = 0;
 }
 
+// What the pixels of a group ask for: hundreds in a row want the same patch, and looking for it is most of the work.
+struct AskedHere
+{
+    int3 cell;
+    uint what;  // level and face, all ones: nothing
+    float3 at;
+};
+groupshared AskedHere askedHere[64];
+
+// Whether the pixel at a step from this one asks for the same patch from the same surface.
+bool patchAsksToo(uint2 local, int2 step, AskedHere mine, float near)
+{
+    const int2 other = int2(local) + step;
+    if (any(other < 0))
+        return false;
+    const AskedHere its = askedHere[other.y * 8 + other.x];
+    return its.what == mine.what && all(its.cell == mine.cell) && distance(its.at, mine.at) < near;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csPatchAsk(uint3 id : SV_DispatchThreadID)
+void csPatchAsk(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID)
 {
     // (Every pixel: with one out of 16, what a moving camera uncovers had no patches in time and showed up to twice too bright.)
-    if (any(id.xy >= uint2(lp.low.xy)))
-        return;
+    AskedHere mine;
+    mine.cell = 0;
+    mine.what = LIVE_NONE;
+    mine.at = 0.0;
     LivePixel px;
-    if (!livePixel(min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
-        return;
     LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
+    uint level = 0, face = 0;
+    float size = 0.0;
+    if (all(id.xy < uint2(lp.low.xy)) && livePixel(min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
+    {
+        level = patchLevel(px.depth, random.next());
+        size = liveSize(level);
+        face = liveFace(px.normal);
+        mine.at = px.origin + lp.shift.xyz;
+        mine.cell = int3(floor(mine.at / size));
+        mine.what = level * 8 + face;
+    }
+    askedHere[local.y * 8 + local.x] = mine;
+    GroupMemoryBarrierWithGroupSync();
+    if (mine.what == LIVE_NONE)
+        return;
+    const float near = 0.25 * size;
+    if (patchAsksToo(local.xy, int2(-1, 0), mine, near) || patchAsksToo(local.xy, int2(0, -1), mine, near) || patchAsksToo(local.xy, int2(-1, -1), mine, near) ||
+        patchAsksToo(local.xy, int2(-2, 0), mine, near) || patchAsksToo(local.xy, int2(0, -2), mine, near))
+        return;
     const bool now = lp.patches2.w > 0.5;
-    const uint level = patchLevel(px.depth, random.next());
-    const float size = liveSize(level);
-    const float3 at = px.origin + lp.shift.xyz;
-    const int3 cell = int3(floor(at / size));
-    const uint face = liveFace(px.normal);
+    const float3 at = mine.at;
+    const int3 cell = mine.cell;
     for (uint side = 0; side < LIVE_SIDES; ++side)
     {
         uint bucket;
@@ -252,7 +287,7 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
             if (liveSees(known, place, px.origin, px.normal))
             {
                 // (its spot has no surface any more, or never had one: this one here will do. Once: small things are in no ray scene)
-                if (known.spare == LIVE_LOST && random.next() < 1.0 / 32.0)
+                if (known.spare == LIVE_LOST && random.next() < 1.0 / 4.0)
                 {
                     livePlaces[place].anchor = at;
                     livePlaces[place].normal = livePackNormal(px.normal);
