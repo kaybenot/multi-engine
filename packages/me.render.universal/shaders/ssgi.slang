@@ -240,6 +240,8 @@ void csSsgiSurfaces(uint3 id : SV_DispatchThreadID)
 //                         Otherwise the screen cannot say: the base light times the openness of the pixel, from the known
 //                         directions, and as far as they are few, how open the view was last frame (closed: a room)
 static const int SSGI_FAR = 2;
+// From here to there, in steps of the grid around the camera, light goes over from the picture to the grid (ssgi.md, section 30).
+static const float2 SSGI_TO_GRID = float2(1.0, 2.5);
 
 struct SsgiSeen  // a surface a sample found
 {
@@ -318,6 +320,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
         memory = meMemoryAt(corners, sp.memory.size.x, memoryProbes, memoryDistances, positionWS + sp.memory.shift.xyz, nWS);
     }
 #endif
+    const float gridKnown = memory.known * (1.0 - baked);
+    const float memoryCell = sp.memory.size.x * clamp(depth / (sp.memory.size.x * 7.0), 1.0, 4.0);  // from probe to probe about here
     const float memorySky = saturate(memory.sky / max(memory.known, 1e-4));  // how much of the sky the place sees
 
     SsgiSH sh;
@@ -480,10 +484,23 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                         radiance = (radiance * valid + before.radiance * before.valid) / (valid + before.valid);
                         valid = max(valid, before.valid);
                     }
-                    ssgiAdd(sh, radiance, dirWS, weight * valid);
-                    knownLight += radiance * (weight * valid);
-                    knownWeight += weight * valid;
-                    holeBasis += (weight * (1.0 - valid)) * float4(SSGI_Y0, SSGI_Y1 * dirWS);
+                    // Light from farther away than the grid around the camera is fine is taken from the grid, and so is what came into view
+                    // with this frame (its light is not known yet). The picture shows another part of the surroundings after every turn:
+                    // as long as all of it was asked, the light of a wall was another one each time, and followed late, in steps.
+                    const float4 basis = float4(SSGI_Y0, SSGI_Y1 * dirWS);
+                    const float far = smoothstep(SSGI_TO_GRID.x, SSGI_TO_GRID.y, len / memoryCell);
+                    const float fromGrid = weight * gridKnown * lerp(1.0, far, valid);
+                    if (fromGrid > 0.0)
+                    {
+                        const float3 m = meMemoryFrom(memory, dirWS) * (meFrame.exposure.x / memory.known);
+                        sh.y += m.x * basis * fromGrid;
+                        sh.cocg += m.yz * basis.x * fromGrid;
+                    }
+                    const float own = weight * valid * (1.0 - gridKnown * far);
+                    ssgiAdd(sh, radiance, dirWS, own);
+                    knownLight += radiance * own;
+                    knownWeight += own;
+                    holeBasis += (weight * (1.0 - valid) * (1.0 - gridKnown)) * basis;
                 }
                 havePrev = true;
                 prev = seen;

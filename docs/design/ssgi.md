@@ -648,3 +648,19 @@ Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %
 - From the mean of the first turns to that of a whole cycle, and after a change, a probe goes a fifth (a third) of the way each turn, not at once.
 
 **Measured** in the cloud, the turn to the demo's red door with woven materials, frames after the stop, the share of blocks that step by more than 1.5 L* between pictures three frames apart: a wall that jumped from 39 to 54 L* in one step now stands still, and from the 12th frame on no step is above 0.4 % of the picture (6.4 % at the jump before). The same turn begun 29 frames after the scene came up, when the grid is still young: 0.2 % at most (3.4 % before new probes were quicker).
+
+## 30. Far light is the grid's, near light the picture's
+
+**The fault.** While the camera turned, walls grew brighter and darker, and after the stop they went to another light once more. Not a lag alone: with the camera at rest, two directions 4.5 degrees apart gave the same wall 1 to 1.5 L* of difference, because the picture showed another part of its surroundings. As long as the picture is asked first for everything it holds, every turn is a change of the light.
+
+**What it does now.** Where the light grid (§26) knows a place, a surface found nearer than one step of the grid gives the light the picture has of it, one farther than two and a half steps only covers its directions, and their light is the grid's; between the two it goes over smoothly. The step grows with the distance from the camera (1, 2, 4 m), as the grid does. A surface whose light is not known yet, because it came into view with this frame, takes the grid's as well. Without a grid (no me.livelight, Compat, WebGPU), and over baked light, all is as before.
+
+**Measured** in the cloud with woven materials, each picture of a turn (1.5 degrees a frame) against the same view at rest:
+
+| | before | now |
+|---|---|---|
+| light of walls, two views at rest 4.5 degrees apart, aisle / tree, L* | -1.5 / +1.1 | -0.4 / +0.05 |
+| moving against at rest, the middle of the picture, aisle / tree, L* | +3.0 / -2.0 | +1.4 / +0.4 |
+| at rest against the path tracer, mean error, aisle / tree, stops | 0.59 / 0.85 | 0.59 / 0.66 |
+
+Handing over nearer (0.3 to 1 step) made neither better. What is left comes from the near light and the 30 frames of history. The aisle is 0.2 stops brighter than before in the middle.
