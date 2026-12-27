@@ -4,6 +4,7 @@
 //                                       probes without visibility light it: <picture>_*.ppm
 //   lightprobes_tests --measure [WxH[xframes]]   no test: what probes cost on this card (64 houses: bake, frames with and without probes,
 //                                       tiles loaded on the way, the sun moving), docs/design/adaptive-probes.md
+//   --only=house|levels|day|curtain|points|drawn|woven   one GPU test alone
 //   --tier=compat, --rhi=webgpu ...     as every program of the engine; --validation: with the API's validation
 // The GPU part bakes a house with thin walls and compares what the probes say on its walls, floors and ceilings with what the
 // path tracer finds there: rooms without a light must stay dark, however bright it is behind the wall.
@@ -22,7 +23,6 @@
 #include <string_view>
 
 #include "DeferredLighting.h"
-#include "SurfaceGraphs.h"
 #include "me/core/Log.h"
 #include "me/lightprobes/LightProbeComponents.h"
 #include "me/lightprobes/ProbeBake.h"
@@ -33,8 +33,11 @@
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #endif
+#ifdef ME_TEST_GRAPHS
 #include "CodeGen.h"
 #include "Graph.h"
+#include "SurfaceGraphs.h"
+#endif
 #include "me/testing/Check.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -1450,6 +1453,7 @@ void measure(render::AppWindow& app, const Tracing& t, std::array<uint32_t, 3> s
     std::filesystem::remove(day, ec);
 }
 
+#ifdef ME_TEST_GRAPHS  // not in Web builds
 #include "compile_graph.inl"
 
 // The curtain with the threads of a normal map (here in its vertices): they must not decide whose light it takes, the yard's or the
@@ -1579,6 +1583,7 @@ void testWoven(render::AppWindow& app, const Tracing& t, const std::string& pict
     }
     renderer.shutdown();
 }
+#endif
 
 int testGpu(render::ContextSettings context, const std::string& picture, const std::string& only, bool must, std::array<uint32_t, 3> measured) {
     std::printf("gpu\n");
@@ -1613,7 +1618,9 @@ int testGpu(render::ContextSettings context, const std::string& picture, const s
             if (wanted("curtain")) testCurtain({app.device(), *tracer, *distances});
             if (wanted("points")) testPoints({app.device(), *tracer, *distances});
             if (wanted("drawn")) testDrawn(app, {app.device(), *tracer, *distances}, picture);
+#ifdef ME_TEST_GRAPHS
             if (wanted("woven")) testWoven(app, {app.device(), *tracer, *distances}, picture);
+#endif
         }
         app.device().waitIdle();
     }
