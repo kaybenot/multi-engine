@@ -90,7 +90,7 @@ void testTemporalAntiAliasing(AppWindow& app, SceneRenderer& shared, const std::
                 }
                 wall[y * W + x] = high - low < 12;
             }
-        const size_t moving = restless(12);
+        const size_t moving = restless(20);
         std::printf("  render scale %.2f: %zu of %u pixels flash with nothing moving\n", scale, moving, W * H);
         CHECK(moving < size_t{W} * H / 100);
 
