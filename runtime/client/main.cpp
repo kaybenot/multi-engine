@@ -745,6 +745,7 @@ ClientRun runClient(int argc, char** argv) {
             break;
         if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
         // statistics and the profiler's frame, changed asset files (nothing in a build), the clock
+        frame.setFixedStep(automation.seriesStep());
         const float dt = frame.begin();
         applyDisplay(app);  // DisplaySettings.Apply of the last frame
         if (toggleProfile) {

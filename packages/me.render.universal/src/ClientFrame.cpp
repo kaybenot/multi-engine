@@ -53,7 +53,8 @@ float ClientFrame::begin() {
     ME_PROFILE_FRAME(config_.profilerFrame);
     AssetManager::instance().pollChanges();  // files of loaded assets that changed are read again (nothing in a build)
     const auto now = std::chrono::steady_clock::now();
-    const float dt = last_.time_since_epoch().count() ? std::min(std::chrono::duration<float>(now - last_).count(), 0.25f) : 0.0f;
+    float dt = last_.time_since_epoch().count() ? std::min(std::chrono::duration<float>(now - last_).count(), 0.25f) : 0.0f;
+    if (fixedStep_ > 0.0f) dt = fixedStep_;
     last_ = now;
     time_ += dt;
     collected_ = false;
