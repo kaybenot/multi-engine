@@ -300,7 +300,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     set4(p.temporal, static_cast<float>(q.maxHistory), reset ? 1.0f : 0.0f, in.traced ? kAntiLagTraced : kAntiLag, static_cast<float>(in.debug));
     // the history's pre-exposure against this frame's (the accumulated light is in the
     // units of the frame it was made in)
-    set4(p.filter, growth, 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
+    set4(p.filter, growth, in.traced ? std::max(in.traced->brightSample, 0.0f) : 4.0f, 0.0f, !reset && t.exposure > 0.0f ? in.preExposure / t.exposure : 1.0f);
     t.exposure = in.preExposure;
     rhi::Buffer ub[1 + kMaxFilterPasses];
     uint64_t uo[1 + kMaxFilterPasses];
