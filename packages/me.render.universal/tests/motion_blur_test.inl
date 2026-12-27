@@ -36,8 +36,9 @@ std::vector<DrawItem> motionBlurScene(Vec3 box) {
     return items;
 }
 
-void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
-    std::printf("motion blur\n");
+// The motion blur, or (focus) the automatic focus of the depth of field.
+void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix, bool focus = false) {
+    std::printf(focus ? "automatic focus\n" : "motion blur\n");
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
     SceneView view;
@@ -58,12 +59,13 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
     noShadows.enabled = false;
     scene.setShadowSettings(noShadows);
 
+    Mat4 lensPoint = Mat4::identity();  // where on the lens the picture is taken from
     // the picture at a moment
     const auto draw = [&](const MotionCase& c, float at, float dt, bool cut) {
         const Vec3 eye = Vec3{0, 1.6f, 1.0f} + c.walk * at;
         const float yaw = c.turn * at * 3.14159265f / 180.0f;
         view.cameraPosition = eye;
-        view.view = lookAt(eye, eye + Vec3{std::sin(yaw), -0.05f, -std::cos(yaw)}, {0, 1, 0});
+        view.view = lensPoint * lookAt(eye, eye + Vec3{std::sin(yaw), -0.05f, -std::cos(yaw)}, {0, 1, 0});
         view.time += std::max(dt, 0.001f);
         view.deltaTime = dt;
         view.cut = cut;
@@ -115,7 +117,7 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         {"follow", 0, {5, 0, 0}, {5, 0, 0}, 2.7f, 5.2f},
         {"turn_box", -90, {}, {4, 1, 0}, 3.0f, 4.2f},
     };
-    for (const MotionCase& c : cases) {
+    for (const MotionCase& c : focus ? std::span<const MotionCase>() : std::span<const MotionCase>(cases)) {
         mb = {};
         quality(AntiAliasing::None, false);
         const int kParts = 48;
@@ -171,23 +173,28 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         CHECK(dofError(upscaled, shutter) < c.mostSmoothed + 2.5f);
     }
 
-    // a camera and things that stand still: the same picture as without
     const MotionCase still{"still", 0, {}, {}, 0, 0};
-    quality(AntiAliasing::None, false);
-    const Pixels without = play(still, 60, 4);
-    const float dither = dofError(play(still, 60, 5), without);  // (another one every frame)
-    quality(AntiAliasing::None, true);
-    const float stands = dofError(play(still, 60, 4), without);
-    // a cut to another place is no movement
-    draw({"jump", 0, {}, {}, 0, 0}, 0, 1.0f / 60.0f, false);
-    draw({"jump", 0, {0, 0, 60}, {}, 0, 0}, -1.0f / 60.0f, 1.0f / 60.0f, true);
-    const Pixels cut = read();
-    quality(AntiAliasing::None, false);
-    draw({"jump", 0, {0, 0, 60}, {}, 0, 0}, -1.0f / 60.0f, 1.0f / 60.0f, true);
-    const float jumped = dofError(cut, read());
-    std::printf("  still %.3f, after a cut %.3f from the picture without; two pictures without %.3f\n", stands, jumped, dither);
-    CHECK(stands < dither + 0.05f);
-    CHECK(jumped < dither + 0.05f);
+    if (!focus) {
+        // a camera and things that stand still: the same picture as without
+        quality(AntiAliasing::None, false);
+        const Pixels without = play(still, 60, 4);
+        const float dither = dofError(play(still, 60, 5), without);  // (another one every frame)
+        quality(AntiAliasing::None, true);
+        const float stands = dofError(play(still, 60, 4), without);
+        // a cut to another place is no movement
+        draw({"jump", 0, {}, {}, 0, 0}, 0, 1.0f / 60.0f, false);
+        draw({"jump", 0, {0, 0, 60}, {}, 0, 0}, -1.0f / 60.0f, 1.0f / 60.0f, true);
+        const Pixels cut = read();
+        quality(AntiAliasing::None, false);
+        draw({"jump", 0, {0, 0, 60}, {}, 0, 0}, -1.0f / 60.0f, 1.0f / 60.0f, true);
+        const float jumped = dofError(cut, read());
+        std::printf("  still %.3f, after a cut %.3f from the picture without; two pictures without %.3f\n", stands, jumped, dither);
+        CHECK(stands < dither + 0.05f);
+        CHECK(jumped < dither + 0.05f);
+        scene.setQuality(QualityLevel{});
+        scene.setShadowSettings(ShadowSettings{});
+        return;
+    }
 
     // the automatic focus of the depth of field: on the box in the middle, on the wall once the camera has turned away
     DepthOfFieldSettings& dof = view.environment.depthOfField;
@@ -212,9 +219,52 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
                 for (uint32_t x = x0; x < x1; ++x) sum += std::abs(linearToSrgb(box[size_t{y} * W + x][1]) - linearToSrgb(plain[size_t{y} * W + x][1])) * 255.0f;
             return static_cast<float>(sum / ((x1 - x0) * (y1 - y0)));
         };
+        // what a lens focused on the box sees: the mean of what every point of it sees, each with the box in its place
+        if (mode == DepthOfFieldMode::Bokeh) {
+            dof.mode = static_cast<int32_t>(DepthOfFieldMode::Off);
+            const int kPoints = 96;
+            const float focal = dof.focalLength * 0.001f, focused = onBox * 0.999f;
+            // (the engine blurs as this lens does over a film 24 mm high, whatever the camera's angle of view is)
+            const float radius = focal * focal / (dof.aperture * (focused - focal)) / 0.024f * std::tan(view.fovY * 0.5f) * focused;
+            Pixels lens(size_t{W} * H);
+            for (int i = 0; i < kPoints; ++i) {
+                const float r = radius * std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(kPoints)), a = static_cast<float>(i) * 2.39996323f;
+                Mat4& beside = lensPoint = Mat4::identity();  // the point of the lens, sheared so that everything in the plane in focus stays where it is
+                beside.m[3][0] = -r * std::cos(a), beside.m[3][1] = -r * std::sin(a);
+                beside.m[2][0] = beside.m[3][0] / focused, beside.m[2][1] = beside.m[3][1] / focused;
+                draw(still, 0, 0.01f, true);
+                const Pixels p = read();
+                for (size_t k = 0; k < p.size(); ++k)
+                    for (size_t j = 0; j < 3; ++j) lens[k][j] += p[k][j] / static_cast<float>(kPoints);
+            }
+            lensPoint = Mat4::identity();
+            save(lens, "focus_lens");
+            dof.mode = static_cast<int32_t>(mode);
+            // the edges of the columns before the wall
+            const auto worst = [&](const Pixels& p) {
+                size_t rough = 0;
+                for (uint32_t y = 110; y < 300; ++y)
+                    for (uint32_t x = 200; x < 760; ++x) {
+                        float most = 0;
+                        for (size_t k = 0; k < 3; ++k) most = std::max(most, std::abs(linearToSrgb(p[size_t{y} * W + x][k]) - linearToSrgb(lens[size_t{y} * W + x][k])));
+                        rough += most > 0.15f;
+                    }
+                return rough;
+            };
+            for (const auto& [aa, smooth] : {std::pair{AntiAliasing::MSAA2, "msaa2"}, {AntiAliasing::MSAA4, "msaa4"}, {AntiAliasing::TAA, "taa"}, {AntiAliasing::SMAA, "smaa"}}) {
+                quality(aa, false);
+                const Pixels blurred = play(still, 60, 24);
+                save(blurred, std::string("focus_lens_") + smooth);
+                std::printf("  focus %-6s %.2f from a lens (without %.2f), %zu pixels at the edges of columns far from it\n", smooth, dofError(blurred, lens), dofError(plain, lens), worst(blurred));
+                CHECK(dofError(blurred, lens) < 3.6f);
+                CHECK(worst(blurred) < 200);  // (sharp columns before the blurred wall: every joint between its bricks left a dark dot there)
+            }
+            quality(AntiAliasing::MSAA4, false);
+            play(still, 60, 8);
+        }
         const float sharp = differs(445, 275, 515, 330), wall = differs(330, 120, 420, 220);
         // the camera looks aside at the wall 15 m away: the focus goes there within a second and does not jump
-                float before = onBox, largestStep = 0;
+        float before = onBox, largestStep = 0;
         for (int i = 0; i < 90; ++i) {
             draw({"aside", 8, {}, {}, 0, 0}, 1.0f, 1.0f / 60.0f, false);
             const float now = scene.focusDistance();

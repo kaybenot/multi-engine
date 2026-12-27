@@ -95,6 +95,9 @@ private:
         rhi::TextureView cubeSourceView;                          // cube, mip 0 only: what the prefilter reads while it writes the other mips
         bool cubeValid = false;
         uint32_t nextFace = 0;
+        SkyType skyType = SkyType::None;  // what the cubemap shows: a jump of any of these renews it whole
+        Vec3 sun{0, 1, 0};
+        float sunLux = 0.0f;
         PostProcess::Image aerial;                          // 2D array, kAerialSize layers
         rhi::TextureView aerialStorage = {};
         PostProcess::Buffer harmonics;

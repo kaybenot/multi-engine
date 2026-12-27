@@ -48,6 +48,15 @@ float3 blurredBy(float3 c, float4 far, float share)
     return far.a > 0.0 ? meDofRelease(lerp(meDofHold(c, limit), far.rgb, share * saturate(far.a * 4.0)), limit) : c;
 }
 
+// How far a color is from the nearest one between two others, squared, over how far those are apart.
+float offBetween(float3 c, float3 a, float3 b)
+{
+    float3 between = b - a;
+    float apart = max(dot(between, between), 1.0e-6);
+    float3 off = c - a - between * saturate(dot(c - a, between) / apart);
+    return dot(off, off) / apart;
+}
+
 static const int2 ME_DOF_AROUND[5] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 
 [shader("fragment")]
@@ -89,8 +98,11 @@ float4 psDepthOfField(Varyings v) : SV_Target
         float3 wall, leaf;
         if (onLeaf)
         {
-            wall = pictureAt(pixel + 2 * towards);
             leaf = within ? pictureAt(pixel - towards) : c;
+            // (two pixels away the wall may be another color, a joint between bricks; one away it may still be part leaf)
+            float3 close = pictureAt(pixel + towards);
+            wall = pictureAt(pixel + 2 * towards);
+            wall = offBetween(c, close, leaf) < offBetween(c, wall, leaf) ? close : wall;
         }
         else
         {
@@ -100,7 +112,9 @@ float4 psDepthOfField(Varyings v) : SV_Target
             leaf = dot(nearer - wall, nearer - wall) > dot(leaf - wall, leaf - wall) ? nearer : leaf;
         }
         // (a twig is thinner than the depth buffer moves: a pixel with the wall's depth may show more of it than the one beside)
-        if (dot(c - wall, leaf - wall) > dot(leaf - wall, leaf - wall))
+        // (only on the line from the wall to the leaf: a dark joint of the wall itself is not a twig)
+        float3 aside = c - wall - (leaf - wall) * (dot(c - wall, leaf - wall) / max(dot(leaf - wall, leaf - wall), 1.0e-6));
+        if (dot(c - wall, leaf - wall) > dot(leaf - wall, leaf - wall) && dot(aside, aside) * 16.0 < dot(leaf - wall, leaf - wall))
             leaf = c;
         float3 between = leaf - wall;
         float apart = max(dot(between, between), 1.0e-6), part = saturate(dot(c - wall, between) / apart);
