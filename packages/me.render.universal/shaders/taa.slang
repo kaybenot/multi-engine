@@ -2,7 +2,8 @@
 // depth buffer, then the resolve that blends this frame (jittered by a sub-pixel offset every
 // frame) with the reprojected history: 3x3 neighborhood variance clipping in YCoCg, Catmull-Rom
 // history fetch, depth-dilated motion, luminance weighting against flicker, optional sharpening.
-// The output may be larger than the input (render scale < 1): temporal upscaling.
+// The output may be larger than the input (render scale < 1): temporal upscaling. What stands still keeps its history whole
+// (docs/design/taa.md): the offsets repeat every 8 frames, so there the picture before the resolve does too.
 #include "me_tier.slang"
 #include "me_depth.slang"
 struct TaaParams
@@ -13,7 +14,8 @@ struct TaaParams
     float4 input;           // render width, height, 1 / width, 1 / height
     float4 output;          // output (history) width, height, 1 / width, 1 / height
     float4 jitter;          // xy = this frame's jitter in uv units, z = 1: history valid, w = history scale (pre-exposure change)
-    float4 settings;        // x = feedback (weight of the new frame), y = sharpness, z = variance gamma
+    float4 settings;        // x = feedback (weight of the new frame), y = sharpness, z = variance gamma, w = the least feedback where nothing changes
+    float4 cycle;           // x = which of the 8 offsets this is, y = pre-exposure now over the one 8 frames ago
 };
 [[vk::binding(0, 0)]] ConstantBuffer<TaaParams> taa;
 [[vk::binding(1, 0)]] Sampler2D tex0;  // current color (HDR, pre-exposed)
@@ -21,6 +23,7 @@ struct TaaParams
 [[vk::binding(3, 0)]] Sampler2D tex2;  // motion vectors (RG16F)
 [[vk::binding(4, 0)]] Sampler2D tex3;  // depth
 [[vk::binding(5, 0)]] [[vk::image_format("rgba16f")]] ME_WRITE_TEXTURE(Texture2D)<float4> outImage;
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint2> cycleBuffer;  // per output pixel: its last 8 frames (framesUnchanged)
 
 float4x4 columns(float4 c0, float4 c1, float4 c2, float4 c3)
 {
@@ -88,6 +91,27 @@ float3 clipToBox(float3 boxMin, float3 boxMax, float3 history)
     return m > 1.0 ? center + offset / m : history;
 }
 
+// For how many frames has the picture around this pixel been the one of 8 frames before? From 8 on nothing changes here, and
+// what differs between the frames is only which details the offsets hit. `brightness`: the mean of the 3x3 pixels (compressed),
+// `spread`: how much they differ. The buffer has 7 bits of brightness for each of the 8 frames (its root: finer in the dark),
+// and in the top 4 bits of both words this count.
+uint framesUnchanged(uint pixel, float brightness, float spread, bool known)
+{
+    uint2 cycle = known ? cycleBuffer[pixel] : uint2(0, 0);
+    uint slot = uint(taa.cycle.x), shift = (slot & 3) * 7;
+    float last = float(((slot < 4 ? cycle.x : cycle.y) >> shift) & 0x7F) / 127.0;
+    last = min(last * last, 0.99);
+    last = last / (1.0 - last) * taa.cycle.y;  // in this frame's exposure
+    last = last / (1.0 + last);
+    float root = sqrt(saturate(brightness));
+    bool same = known && abs(brightness - last) < max(0.02 * root, 0.25 * spread);
+    uint count = same ? min((cycle.x >> 28 | (cycle.y >> 28) << 4) + 1, 255) : 0;
+    uint now = uint(root * 127.0 + 0.5) << shift, keep = 0x0FFFFFFF & ~(0x7Fu << shift);
+    cycleBuffer[pixel] = uint2((cycle.x & (slot < 4 ? keep : 0x0FFFFFFF)) | (slot < 4 ? now : 0) | (count & 15) << 28,
+                               (cycle.y & (slot < 4 ? 0x0FFFFFFF : keep)) | (slot < 4 ? 0 : now) | (count >> 4) << 28);
+    return count;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csTaa(uint3 id : SV_DispatchThreadID)
@@ -134,22 +158,30 @@ void csTaa(uint3 id : SV_DispatchThreadID)
     float sharp = taa.settings.y;
     float3 current = max(center + (center - blur) * sharp * 1.5, 0);
 
+    float3 mean = m1 / 9.0;
+    float3 sigma = sqrt(abs(m2 / 9.0 - mean * mean));
+    float speed = length(motion * taa.output.xy);
+    bool valid = taa.jitter.z > 0.5;
+    uint unchanged = framesUnchanged(id.y * uint(taa.output.x) + id.x, mean.x, sigma.x, valid && speed < 0.05);
+    bool still = unchanged >= 8;
+
     float3 result;
     bool offscreen = any(prevUv < 0) || any(prevUv > 1);
-    if (taa.jitter.z < 0.5 || offscreen)
+    if (!valid || offscreen)
     {
         result = current;
     }
     else
     {
-        float3 mean = m1 / 9.0;
-        float3 sigma = sqrt(abs(m2 / 9.0 - mean * mean));
         float gamma = taa.settings.z;
         float3 history = compress(historyCatmullRom(prevUv) * taa.jitter.w);
-        history = fromYCoCg(clipToBox(mean - gamma * sigma, mean + gamma * sigma, toYCoCg(history)));
-        // feedback: less history when moving fast (fewer valid samples), luminance-weighted against flicker
-        float speed = length(motion * taa.output.xy);
-        float alpha = lerp(taa.settings.x, 0.4, saturate(speed / 32.0));
+        // history unlike this frame's surroundings is out of date, except where nothing changes: there it knows details that this
+        // frame's offset misses, and cutting them off every time makes them flash once a cycle
+        if (!still)
+            history = fromYCoCg(clipToBox(mean - gamma * sigma, mean + gamma * sigma, toYCoCg(history)));
+        // feedback: less history when moving fast (fewer valid samples), ever less of the new frame where nothing changes (up
+        // to a limit: what changes too slowly to be noticed must not lag), luminance-weighted against flicker
+        float alpha = still ? clamp(2.0 / float(unchanged), taa.settings.w, 0.125) : lerp(taa.settings.x, 0.4, saturate(speed / 32.0));
         float wc = alpha / (1.0 + luma(current));
         float wh = (1.0 - alpha) / (1.0 + luma(history));
         result = (current * wc + history * wh) / (wc + wh);

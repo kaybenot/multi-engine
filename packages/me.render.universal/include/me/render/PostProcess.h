@@ -64,6 +64,7 @@ public:
                       float hdrHeadroom = 0.0f, float hdrScale = 1.0f);
 
     // ---- temporal anti-aliasing
+    static constexpr uint32_t kTemporalPhases = 8;  // sub-pixel offsets until they repeat (csTaa keeps what each showed)
     struct TemporalInputs {
         RenderGraph* graph = nullptr;
         uint32_t target = 0;
@@ -74,6 +75,7 @@ public:
         Mat4 viewProj;           // this frame, without jitter
         Mat4 prevViewProj;       // last frame, without jitter
         float jitterX = 0, jitterY = 0;  // this frame's jitter in uv units
+        uint32_t phase = 0;              // which of the kTemporalPhases offsets it is
         float preExposure = 1.0f;
         float sharpness = 0.5f;
         bool reset = false;      // camera cut: no history
@@ -136,6 +138,8 @@ private:
         uint32_t historyIndex = 0;                         // the one written last frame
         bool historyValid = false;
         float historyExposure = 0.0f;                      // pre-exposure of what it holds
+        Buffer cycle;                                      // what every pixel showed in the last kTemporalPhases frames (taa.slang)
+        float cycleExposure[kTemporalPhases] = {};         // their pre-exposures
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;

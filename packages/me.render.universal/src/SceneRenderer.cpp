@@ -803,9 +803,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool objectMotion = temporal || generate || wantMotionBlur;
     if (!wantMotionBlur) target.pastViews.clear();
     float jitterX = 0.0f, jitterY = 0.0f;
+    uint32_t phase = 0;
     if (temporal) {
-        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : 8u;
-        const uint32_t i = target.frame++ % phases + 1;
+        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : PostProcess::kTemporalPhases;
+        phase = target.frame++ % phases;
+        const uint32_t i = phase + 1;
         temporalFrame.jitterX = halton(i, 2) - 0.5f;
         temporalFrame.jitterY = halton(i, 3) - 0.5f;
         jitterX = (halton(i, 2) - 0.5f) * 2.0f / static_cast<float>(width_);
@@ -1912,6 +1914,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             t.prevViewProj = prevViewProj;
             t.jitterX = jitterX * 0.5f;
             t.jitterY = jitterY * 0.5f;
+            t.phase = phase;
             t.preExposure = preExposure_;
             t.sharpness = quality_.taaSharpness;
             t.reset = cameraCut;
