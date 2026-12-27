@@ -940,6 +940,31 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     return float4(min(color, 60000.0), confidence);
 }
 
+// The plane of the triangle a pixel shows, toward the viewer (v: the way to it). 0 where no triangle is known: a graph may light
+// a surface in the vertex stage too, which has no derivatives.
+float3 meFacetNormal(float3 positionWS, float3 v)
+{
+    __stage_switch
+    {
+    case fragment:
+        float3 plane = cross(ddx(positionWS), ddy(positionWS));
+        plane *= rsqrt(max(dot(plane, plane), 1e-30));
+        return dot(plane, v) < 0.0 ? -plane : plane;
+    default:
+        return 0.0;
+    }
+}
+
+// How much of the surroundings a bump of the normal map reflects toward the viewer: nothing where the reflection direction
+// goes into the surface. Seen from the front, a thread that faces sideways would else show what is behind the cloth, at a
+// grazing angle, where every surface is a mirror: single pixels as bright as the sky. The small margin keeps the triangles
+// of smooth, curved shapes out of it. (No facet: everything.)
+float meReflectionHorizon(float3 facet, float3 r)
+{
+    float open = saturate(1.0 + 1.5 * min(dot(facet, r) + 0.15, 0.0));
+    return open * open;
+}
+
 // How much of the surroundings' reflection reaches the eye from a partly occluded point (Lagarde 2014).
 float meSpecularOcclusion(float NdotV, float visibility, float perceptualRoughness)
 {
@@ -960,10 +985,17 @@ float3 meSsgiEnvironment(MEBasePlace place, bool complete, float3 positionWS, fl
         return surroundings * (1.0 - visibility) + meBaseReflection(place, positionWS, n, r, perceptual) * open;
     // reflection probes in front of both, not brighter than the light the GI found around here. Only darker: in directions
     // that are not on screen the GI guesses the sky, which would make a room's reflections glow
-    float4 probes = meReflectionProbes(positionWS, n, r, perceptual, meLuminance(meSsgiIrradiance(sh, cocg, r)) * meFrame.ssgi.y, 1.0);
+    const float found = meLuminance(meSsgiIrradiance(sh, cocg, r)) * meFrame.ssgi.y;
+    float4 probes = meReflectionProbes(positionWS, n, r, perceptual, found, 1.0);
     float3 environment = probes.rgb;
     if (probes.a < 0.996)
+    {
+        // the sky too, on rough surfaces: under a roof that is not on screen nothing else says that it is covered, and the threads
+        // of a cloth in the shade shone one by one. (0.7: what the GI takes of the sky where it can only guess, ssgi.slang)
+        const float seen = saturate(found / max(0.7 * meLuminance(meAmbient(r)), 1e-6));
+        open = min(open, lerp(1.0, seen, saturate(2.0 * perceptual)));
         environment += (surroundings * (1.0 - visibility) + meBaseSkyReflection(place, r, perceptual) * open) * (1.0 - probes.a);
+    }
     return environment;
 }
 
@@ -982,6 +1014,7 @@ float3 meOverSsr(float3 environment, float2 uv, float smoothness, float roughnes
 float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 {
     MEBrdf b = meBrdf(s, viewDirWS);
+    const float3 facet = meFacetNormal(positionWS, b.v);  // (derivatives: before any branch)
 
     float4 mask = meBaseShadowMask(s.light);
 #if ME_SURFACE_TYPE
@@ -1053,6 +1086,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         coatEnvironment = meBaseReflection(place, positionWS, s.type.geometricNormal, coatR, b.type.coatPerceptual);
 #endif
     }
+    environment *= meReflectionHorizon(facet, r);  // (a lacquer has no bumps)
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_BACKEND_WEBGPU
     // screen-space effects of opaque surfaces (from the depth + normals prepass; off on the Compat tier: SceneRenderer::tierLimits)
     if (meFrame.ao.x > 0.5 || meFrame.ssr.x > 0.5)

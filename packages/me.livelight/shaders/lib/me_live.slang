@@ -62,9 +62,9 @@ struct LivePlace
 {
     float3 anchor;     // a point of the surface it was made for, in the cache's space
     uint normal;       // octahedral
-    float3 light;      // lamps and bounces: irradiance / pi, nits
+    float3 light;      // lamps, the sky and bounces: irradiance / pi, nits. Not the sun: that is asked for where a ray arrives
     float count;       // frames averaged (0: nothing known yet)
-    float sun;         // how much of the sun reaches it, 0..1
+    float spare;
     uint used;         // frame it was asked for last
     float size;        // m
     uint asked;        // patches: the update it is in the list for already (lp.table.z)
@@ -820,26 +820,20 @@ float3 liveInCell(LivePlace m, float3 n, float2 u)
     return p - lp.shift.xyz;
 }
 
-struct LiveLight
+// The sun's light right here, nits (irradiance / pi), with a ray to it. A place does not keep how much of the sun it gets: it is
+// larger than a sunlit spot, and its average would bring the sun to all that is in the shade beside the spot.
+float3 liveSunLight(float3 p, float3 n, float2 u)
 {
-    float3 light;  // irradiance / pi, nits, without the sun
-    float sun;     // 0..1
-};
-float3 liveTotal(LiveLight l, float3 p, float3 n)
-{
-    const float facing = saturate(dot(n, meMainLightDirection()));
-    return l.light + (facing > 0.0 && l.sun > 0.0 ? liveSunNits() * (l.sun * facing * meCloudShadow(p)) * meMainLightPattern(p) : 0.0);
+    return liveSunReaches(p, n, u) > 0.0 ? liveSunNits() * (saturate(dot(n, meMainLightDirection())) * meCloudShadow(p)) * meMainLightPattern(p) : 0.0;
 }
 
-// The light at a point the cache does not know: rays from here, and for what comes from further away the base light.
-LiveLight liveHere(float3 p, float3 n, inout LiveRandom random)
+// The light at a point the cache does not know, without the sun: rays from here, and for what comes from further away the base light.
+float3 liveHere(float3 p, float3 n, inout LiveRandom random)
 {
-    LiveLight l;
-    l.sun = liveSunReaches(p, n, random.next2());
-    l.light = liveLampLight(p, n, 16, random);
+    float3 l = liveLampLight(p, n, 16, random);
     const MEBasePlace place = meBasePlace(meNoBaseLight(), p, n);
     if (place.probes.weight > 0.0)
-        l.light += meProbeIrradiance(place.probes, n);
+        l += meProbeIrradiance(place.probes, n);
     if (place.probes.weight > 0.99)
         return l;
     // no probes: a ray for what comes from further away, one more bounce of it
@@ -854,13 +848,11 @@ LiveLight liveHere(float3 p, float3 n, inout LiveRandom random)
         if (!s.back)
         {
             const float3 q = s.position + s.face * (0.002 + 0.0005 * h.t);
-            LiveLight there;
-            there.sun = liveSunReaches(q, s.normal, random.next2());
-            there.light = liveLampLight(q, s.normal, 4, random);
-            light = s.color * liveTotal(there, q, s.normal) * lp.history.w + s.emission * meFrame.exposure.y;
+            const float3 sun = liveSunLight(q, s.normal, random.next2());
+            light = s.color * (sun + liveLampLight(q, s.normal, 4, random)) * lp.history.w + s.emission * meFrame.exposure.y;
         }
     }
-    l.light += light * (1.0 - place.probes.weight);
+    l += light * (1.0 - place.probes.weight);
     return l;
 }
 
@@ -878,7 +870,7 @@ static const float LIVE_COARSE = 4.0;
 float liveCoarse(float way) { return max(way * 0.25, LIVE_COARSE * lp.cache.x); }
 
 // The light at a surface that is `distance` from the eye. p is a little off it. least: the smallest place it may be (m).
-LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout LiveRandom random)
+float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRandom random)
 {
     // the sizes change with the distance, blended by chance so that there is no line where they do
     const float steps = log2(max(max(distance / lp.cache.y, least / lp.cache.x), 1.0));
@@ -908,10 +900,7 @@ LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout Live
             if (liveSees(known, place, p, n))
             {
                 liveAsk(place, false);
-                LiveLight l;
-                l.light = known.light;
-                l.sun = known.sun;
-                return l;
+                return known.light;
             }
             // all are others': the last one is taken over when nobody asked for it lately
             if (side == LIVE_SIDES - 1)
@@ -930,7 +919,7 @@ LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout Live
     }
     const float size = liveSize(level);
     // a new place, or none for this spot: what the same spot has in another size, else rays from here
-    LiveLight l;
+    float3 l = 0.0;
     float count = 0.0;
     for (uint k = 0; k < 2 && count == 0.0; ++k)
     {
@@ -945,8 +934,7 @@ LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout Live
         const LivePlace known = livePlaces[near];
         if (known.count < 2.0 || dot(liveUnpackNormal(known.normal), n) < 0.7 || !liveSees(known, near, p, n))
             continue;
-        l.light = known.light;
-        l.sun = known.sun;
+        l = known.light;
         count = min(known.count, 4.0);
     }
     if (count == 0.0)
@@ -959,9 +947,9 @@ LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout Live
         LivePlace m;
         m.anchor = at;
         m.normal = livePackNormal(n);
-        m.light = l.light;
+        m.light = l;
         m.count = count;
-        m.sun = l.sun;
+        m.spare = 0.0;
         m.used = lp.table.z;
         m.size = size;
         m.asked = 0;
@@ -975,15 +963,13 @@ LiveLight liveLookup(float3 p, float3 n, float distance, float least, inout Live
 }
 
 // What a surface sends back to a ray, nits.
-float3 liveRadiance(LiveSurface s, float distance, float least, bool exactSun, inout LiveRandom random)
+float3 liveRadiance(LiveSurface s, float distance, float least, inout LiveRandom random)
 {
     if (s.back)
         return 0.0;
     const float3 p = s.position + s.face * (0.002 + 0.0005 * distance);
-    LiveLight l = liveLookup(p, s.normal, distance, least, random);
-    if (exactSun)
-        l.sun = liveSunReaches(p, s.normal, random.next2());
-    return s.color * liveTotal(l, p, s.normal) * lp.history.w + s.emission * meFrame.exposure.y;
+    const float3 light = liveLookup(p, s.normal, distance, least, random) + liveSunLight(p, s.normal, random.next2());
+    return s.color * light * lp.history.w + s.emission * meFrame.exposure.y;
 }
 
 // ------------------------------------------------------------------------------ rays from pixels

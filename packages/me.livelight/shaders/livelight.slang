@@ -85,7 +85,6 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     const float away = length(anchor - meFrame.cameraPos.xyz);
     // a young place gets more rays: what it says first is what others begin with.
     const uint rays = m.count < 8.0 ? 8u : 4u;
-    float sun = 0.0;
     float3 light = 0.0;
     for (uint r = 0; r < rays; ++r)
     {
@@ -95,16 +94,14 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
         float3 p = liveInCell(m, n, random.next2());
         if (!liveClear(liveAbove(anchor, n, m.size), liveAbove(p, n, m.size)))
             p = anchor;
-        sun += liveSunReaches(p, n, random.next2());
         light += liveLampLight(p, n, uint(lp.cache.w), random);
         const float3 direction = liveCosineDirection(n, random.next2());
         const LiveHit h = liveTrace(p, direction, 0.0, lp.trace.y);
         if (h.t < 0.0)
             light += liveSky(direction) * meFrame.exposure.y;
         else  // (as far from the eye as the place itself, and further with the way: what lights it from afar may be coarse)
-            light += liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), false, random);
+            light += liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), random);
     }
-    sun /= float(rays);
     light /= float(rays);
     // a rare bright ray must not show as a flash
     const float bright = meLuminance(light), most = 16.0 * meLuminance(m.light) + meFrame.exposure.y;
@@ -115,7 +112,6 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     // which did not know the bounces yet
     const float count = min(m.count + (m.count < 4.0 ? 1.0 : 0.25), lp.cache.z);
     livePlaces[place].light = lerp(m.light, light, 1.0 / count);
-    livePlaces[place].sun = lerp(m.sun, sun, 1.0 / count);
     livePlaces[place].count = count;
     if (random.next() < 1.0 / 256.0)
         livePlaces[place].asked = 0;  // (liveSees: a door that moved by does not leave the ray at every look behind)
@@ -132,6 +128,9 @@ groupshared uint liveFound[LIVE_BINS];
 void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 {
     const bool newDay = liveNewDay();
+    // A rare bright ray must not show as a speck. Light as bright as the day itself is none, though, however far the eye is open:
+    // without that, a dark aisle lost most of the sun that bounces into it.
+    const float most = max(lp.history.z, min(asfloat(liveArguments[4]) * meFrame.exposure.x, 4000.0));
     const uint groups = uint(lp.sun.z);
     const int2 middle = min(int2(group.xy * 8 + 4) * int(lp.trace.w), int2(lp.full.xy) - 1);
     float share = lp.sun.y;
@@ -208,13 +207,13 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
                     if (s.back)
                         light = 0.0;
                     else if (newDay || !liveOnScreen(s, cone, light))
-                        light = liveRadiance(s, px.depth + h.t, liveCoarse(h.t), false, random) * meFrame.exposure.x;
+                        light = liveRadiance(s, px.depth + h.t, liveCoarse(h.t), random) * meFrame.exposure.x;
                     moving = moving || (s.moves && h.t < lp.trace.z);
                 }
                 const float bright = meLuminance(light);
-                if (bright > lp.history.z)
-                    light *= lp.history.z / bright;
-                InterlockedAdd(liveFound[liveBin(direction)], uint(min(bright, lp.history.z) * (matters / chance) * 4096.0));
+                if (bright > most)
+                    light *= most / bright;
+                InterlockedAdd(liveFound[liveBin(direction)], uint(min(bright, most) * (matters / chance) * 4096.0));
                 const float3 ycc = meRgbToYCoCg(light) / (chance * float(rays));
                 sh += ycc.x * float4(0.282095, 0.488603 * direction);
                 cocg += ycc.yz * 0.282095;

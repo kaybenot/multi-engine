@@ -562,6 +562,45 @@ void testNight(Stage& s) {
     CHECK(level[2] < level[3] * 1.3f && level[2] > level[3] * 0.6f);  // (the accumulation after the patches needs its time too)
 }
 
+// An arcade of dark stone beside a sunlit yard, seen from the shade. How far the eye is open must not change the light: what bounces in
+// from the yard is then far brighter than white, and no accident.
+void testShade(Stage& s) {
+    std::printf("in the shade beside the sun\n");
+    Scene scene;
+    scene.lamp = false;
+    scene.boxes = {{{-12, -1, -6}, {12, 0, 12}}, {{-12, 0, -6.3f}, {12, 4, -6}}, {{-12, 4, -6.3f}, {12, 4.3f, -2}}, {{-12.3f, 0, -6}, {-12, 4, 12}}, {{12, 0, -6}, {12.3f, 4, 12}}};
+    for (int i = 0; i < 9; ++i) {
+        const float x = -11.5f + 2.8f * static_cast<float>(i);
+        scene.boxes.push_back({{x, 0, -2.5f}, {x + 0.6f, 4, -2}});
+    }
+    for (size_t i = 1; i < scene.boxes.size(); ++i) scene.boxes[i].color = {0.08f, 0.08f, 0.08f};  // (dark stone: the eye opens for it)
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({-6.0f, 1.6f, -3.6f}, {3.0f, 1.5f, -6.0f});
+    scene.light(view.lighting);
+    const auto truth = truthOf(s, scene, view, 10, 512);
+    const float usual = view.environment.exposure.fixedEV;
+    float medians[2] = {};
+    const float stops[2] = {2.0f, 6.0f};
+    for (int k = 0; k < 2; ++k) {
+        view.environment.exposure.fixedEV = usual - stops[k];
+        s.gain = std::exp2(stops[k]);
+        for (int f = 0; f < 120; ++f) s.render(view, items, f == 0);
+        const Picture seen = s.read();
+        s.save("shade_" + std::to_string(k), seen);
+        // (only what neither picture cuts off at white)
+        std::vector<std::pair<uint32_t, Vec3>> dim;
+        for (const auto& t : truth)
+            if (luminance(t.second) * s.one * 64.0f < 0.6f) dim.push_back(t);
+        CHECK(dim.size() > truth.size() / 8);
+        medians[k] = compare(dim, seen).median;
+        std::printf("  the eye open by %.0f stops: %.2f of the truth (%zu points)\n", static_cast<double>(stops[k]), static_cast<double>(medians[k]), dim.size());
+    }
+    s.gain = 1.0f;
+    // (the path tracer knows no highlights, and stone this dark gives back a quarter as much again that way)
+    CHECK(medians[0] > 0.95f && medians[0] < 1.4f);
+    CHECK(std::abs(medians[1] / medians[0] - 1.0f) < 0.06f);
+}
+
 // A mirror shows what is behind the camera, lit as it is.
 void testMirror(Stage& s) {
     std::printf("a mirror\n");
@@ -918,6 +957,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("cut")) testCut(s);
             if (wanted("crowded")) testCrowded(s);
             if (wanted("night")) testNight(s);
+            if (wanted("shade")) testShade(s);
             if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);

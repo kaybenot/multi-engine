@@ -46,7 +46,7 @@ A guided ray can count for up to 2, its share of the sky too. The mark of pixels
 **At a hit:**
 
 1. **The screen**: last frame's color where the hit is on it (depth and normal agree). This brings every further bounce, particle lights and what graphs compute. The sun's highlight is taken out of that color: it goes toward the eye, not to the surface that asks. With it, a room with a sunlit floor came out 9 % brighter.
-2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps and bounces and how much of the sun reaches it, in nits, so exposure and a turning sun do not spoil it. What a ray hits off the screen asks for places of 1 m and larger, a quarter of the ray's way ([why](surface-cache-gi.md#10-flicker-in-detailed-scenes-found-with-intels-sponza)). Places that rays asked for in a frame are updated in the next: a few points of its whole cell, and for each the sun, one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
+2. **The cache**: a hash table of *places* in the world, 0.25 m and larger with the distance (about 24 pixels), one per side of a surface. A place keeps the light of lamps, the sky and bounces in nits, so exposure does not spoil it. The sun is not in it: every ray asks for it where it arrives ([why](#noon-in-the-shade)). What a ray hits off the screen asks for places of 1 m and larger, a quarter of the ray's way ([why](surface-cache-gi.md#10-flicker-in-detailed-scenes-found-with-intels-sponza)). Places that rays asked for in a frame are updated in the next: a few points of its whole cell, and for each one lamp out of 16 picked by what it would give, and four rays further that read the cache again (eight while the place is young).
 3. **A place nobody asked for yet** begins with what the same spot has in another size. Without one: rays to the sun and a lamp right there, and either the probes of the place or one more bounce.
 
 The points must not be spread around the place's anchor, which is where the first ray happened to hit. At the edge of a sunlit spot the place's light then depended on which of the GPU's threads was first, and a room's light differed by 5 % and more from run to run.
@@ -166,6 +166,22 @@ Sponza without textures, one color per part, against the path tracer (24 bounces
 
 - **At noon, in a side aisle.** The shade comes out 1.3 to 1.5 times too bright: rays that end near a sunlit spot take the average of a large place, and part of the sun gets into the shade that way. With an exposure for a dark aisle the limit for rare bright rays takes much of it away again, so the picture depends on the exposure. Both are known faults.
 - **At night, 22 lanterns, no sky.** Half of the blocks are within 0.9 and 1.3 of the truth, the typical one at 1.06, at different exposures. What is dark there is dark: a fixed ambient light would show more, but it would be made up. Exposure or more lamps are the way to a brighter night.
+
+### Noon in the shade
+
+Sponza without textures (one color per part), a side aisle, against the path tracer with 24 bounces. Light in the shade, times the truth, on a software driver:
+
+| | EV 4, before | EV 7 to 8, before | EV 4 | EV 7 |
+|---|---|---|---|---|
+| Wall in the shade | 0.96 | 1.33 to 1.55 | 1.12 | 1.14 |
+| Dark side of a pillar | 1.58 | 1.70 to 1.85 | 1.28 | 1.31 |
+| Vault | 0.56 | 1.32 to 1.39 | 0.98 | 1.03 |
+
+- **The light depended on the exposure.** A ray's light was cut at 12 times white, after exposure, so that a rare bright ray shows no speck. With an eye open for a dark aisle, a sunlit floor is far above that. Now light as bright as the day itself always passes.
+- **The sun leaked into the shade.** A place kept how much of the sun it gets, as an average over a cell of 1 m and more. Rays from an aisle end mostly on the shaded part of a cell that the edge of the shade runs through, and were given the average. Now a ray to the sun is sent from where the ray ends. The places need none any more, so there are about as many rays as before.
+- What is left is partly not a fault: the path tracer knows no highlights, and dark stone gives back up to a quarter more that way.
+- A still picture became a little less calm (blocks of 16 pixels at 256 x 144: 0.8 to 1.0 % typically). In motion nothing changed (`gi_motion`, paths `columns` and `turn`).
+- At night, with 22 lanterns and no sky, the light was right before too: the typical block at 1.06 of the truth, at different exposures. What is dark there is dark.
 
 ## 10. Not covered
 
