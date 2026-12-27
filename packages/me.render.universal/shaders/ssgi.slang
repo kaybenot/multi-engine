@@ -634,6 +634,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     // directions that end on a surface without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
     float3 around = meBaseRadiance(place, nWS) * (complete ? 1.0 : fallbackScale * openness);
+    if (!complete)
+        around = lerp(around, max(meYCoCgToRgb(memoryLight), 0.0) * meFrame.exposure.x, memoryTrust * (1.0 - baked));
     float3 holeLight = knownWeight > 1e-6 ? lerp(around, knownLight / knownWeight, saturate(knownWeight / (0.1 * SSGI_PI))) : around;
     float3 ycc = meRgbToYCoCg(holeLight);
     sh.y += ycc.x * holeBasis;

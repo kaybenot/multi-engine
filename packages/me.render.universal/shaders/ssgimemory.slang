@@ -377,6 +377,13 @@ void csSsgiMemoryForget(uint3 id : SV_DispatchThreadID)
     if (mp.memory.size.z > 0.5 || any(cell < before) || any(cell >= before + side))
         for (int part = 0; part < 3; ++part)
             grid[meMemoryProbeTexel(cell, level, part)] = 0;
+    else if (mp.memory.shift.w > 1.5 && mp.memory.size.w > 0.0)
+    {
+        // rays: as much as the sun or the sky changed, as few turns are left of what was averaged (me_livememory.slang)
+        const int3 at = meMemoryProbeTexel(cell, level, 2);
+        const float turns = grid[at].x;
+        grid[at] = float4(lerp(turns, min(turns, 1.0 / 0.282095), mp.memory.size.w), 0.0, 0.0, 0.0);
+    }
 }
 
 [shader("compute")]

@@ -70,7 +70,8 @@ public:
         // screen-space GI. The function records the trace into the two images; false: the screen is traced.
         const ExtensionTracing* traced = nullptr;
         std::function<bool(RGTexture lightA, RGTexture lightB)> trace;
-        std::function<bool(RGTexture probes)> traceMemory;  // rays for the memory of light (RendererExtension::recordTracedMemory)
+        bool memoryReady = false;  // these rays know all that stands there
+        std::function<bool(RGTexture probes, RGTexture distances)> traceMemory;  // rays for the memory of light (RendererExtension::recordTracedMemory)
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
@@ -123,6 +124,7 @@ private:
         int32_t corner[3][4] = {};    // each level's first voxel
         float light[7] = {};          // sun and sky of the last frame: what was seen in other light is forgotten
         uint32_t frame = 0;
+        bool traced = false;          // filled by rays, from the first frame on in which they knew the scene
     };
     struct TargetState {
         Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
@@ -134,7 +136,7 @@ private:
         bool active = false;
         bool traced = false, changed = false;          // rays found last frame's light (not the screen); that was new in it
         Image volume;                                  // the light in the air (recordVolume)
-        Image voxels, probes;                          // the memory of light (recordMemory)
+        Image voxels, probes, distances;               // the memory of light (recordMemory): voxels, or distances where rays fill it
         MemoryState memory;
     };
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1,
@@ -154,7 +156,7 @@ private:
     LeanForms leanTrace_;
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameVoxels_;
+    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameVoxels_;  // (frameVoxels_: or the distances)
     float frameData_[4] = {}, memoryData_[16] = {};
     bool ready_ = false;
 };

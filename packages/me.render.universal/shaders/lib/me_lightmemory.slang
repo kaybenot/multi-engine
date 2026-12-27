@@ -11,15 +11,18 @@
 // Grid space is render space + shift: it stays where it is when the render origin moves. Cells are addressed around (a cell
 // keeps its texel while the grid follows the camera). Light is kept in nits, so that a change of the exposure does not matter.
 #pragma once
+#include "me_screen.slang"
 
 static const int ME_MEMORY_LEVELS = 3;   // = kMemoryLevels in ScreenSpaceGI.cpp, as the others here
 static const int ME_MEMORY_VOXELS = 64;  // cells of a level on a side
 static const int ME_MEMORY_PROBES = 16;
 static const int ME_MEMORY_RATIO = 4;    // voxels per probe on a side
+static const int ME_MEMORY_OCTA = 8;     // texels of a probe's map of distances on a side
+static const float ME_MEMORY_FAR = 2.0;  // the farthest distance in it, in probe spacings
 
 struct MELightMemory
 {
-    float4 shift;      // xyz = grid space - render space, w = 1: there is a memory
+    float4 shift;      // xyz = grid space - render space, w = 1: there is a memory, 2: its probes are filled by rays (meMemorySeen)
     float4 size;       // x = side of a voxel of the first level (m), y = frame, z = 1: everything is forgotten, w = share forgotten this frame
     int4 corner[3];    // each level's first voxel
     int4 before[3];    // and last frame's
@@ -36,6 +39,13 @@ int3 meMemoryVoxelTexel(int3 cell, int level, int part)
 int3 meMemoryProbeTexel(int3 cell, int level, int part)
 {
     return int3(cell.xy & (ME_MEMORY_PROBES - 1), (cell.z & (ME_MEMORY_PROBES - 1)) + ME_MEMORY_PROBES * (level + ME_MEMORY_LEVELS * part));
+}
+
+// The texels of a probe's distances (filled by rays): how far it sees in each direction, octahedral; mean and mean of the square, m.
+int3 meMemoryDistanceTexel(int3 cell, int level, int2 texel)
+{
+    const int3 at = meMemoryProbeTexel(cell, level, 0);
+    return int3(at.xy * ME_MEMORY_OCTA + texel, at.z);
 }
 
 struct MEMemorySample
@@ -79,6 +89,33 @@ float meMemoryOpen(Texture3D<float4> voxels, int level, float3 surface, float3 n
             open *= 1.0 - saturate(voxels.Load(int4(meMemoryVoxelTexel(cell, level, 0), 0)).w * 1.5 - 0.5);
     }
     return open;
+}
+
+// The same from what the probe's rays met: how likely a place this far from the probe, in this direction, is not behind something.
+float meMemorySeen(Texture3D<float4> distances, int level, int3 cell, float3 fromProbe)
+{
+    const float distance = length(fromProbe);
+    const float2 at = meOctEncode(fromProbe / max(distance, 1e-4)) * float(ME_MEMORY_OCTA) - 0.5;
+    const int2 first = int2(floor(at));
+    const float2 f = at - float2(first);
+    float2 mean = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        const int2 o = int2(i & 1, i >> 1);
+        int2 t = first + o;
+        // (over an edge the map goes on at the mirrored place of the same edge)
+        if (t.x < 0 || t.x >= ME_MEMORY_OCTA)
+            t = int2(t.x < 0 ? 0 : ME_MEMORY_OCTA - 1, ME_MEMORY_OCTA - 1 - t.y);
+        if (t.y < 0 || t.y >= ME_MEMORY_OCTA)
+            t = int2(ME_MEMORY_OCTA - 1 - t.x, t.y < 0 ? 0 : ME_MEMORY_OCTA - 1);
+        const float2 w = select(o == 1, f, 1.0 - f);
+        mean += w.x * w.y * distances.Load(int4(meMemoryDistanceTexel(cell, level, t), 0)).xy;
+    }
+    if (distance <= mean.x)
+        return 1.0;
+    const float over = distance - mean.x, spread = max(mean.y - mean.x * mean.x, 1e-4);
+    const float p = spread / (spread + over * over);
+    return p * p * p;
 }
 
 // Around a place in the air, or a leaf (grid space): the eight probes next to it. `corners`: each level's first voxel, `size`: the side
@@ -126,7 +163,8 @@ MEMemorySample meMemoryInAir(float4 corners[3], float size, Texture3D<float4> pr
     return sum;
 }
 
-// Around a surface (render space): the eight probes next to it, those behind it, behind a wall and in walls hardly counted.
+// Around a surface (render space): the eight probes next to it, those behind it, behind a wall and in walls hardly counted. `voxels`: the
+// grid of voxels, or the probes' distances where rays fill them (shift.w = 2).
 MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<float4> voxels, float3 position, float3 normal)
 {
     MEMemorySample sum = meMemoryNone();
@@ -155,7 +193,9 @@ MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<
             const float3 t = select(o == 1, f, 1.0 - f);
             const float3 toProbe = (float3(o) - f) * size + normal * voxel;
             const float front = saturate(dot(toProbe, normal) / voxel);  // (0: behind the surface)
-            const float open = meMemoryOpen(voxels, level, (position + lm.shift.xyz) / voxel, normal, (float3(cell) + 0.5) * float(ME_MEMORY_RATIO));
+            // (rays: from a little way off the surface, which the probe hardly tells from the surface itself)
+            const float open = lm.shift.w > 1.5 ? meMemorySeen(voxels, level, cell, normal * (0.5 * voxel) - (float3(o) - f) * size - normal * voxel)
+                                                : meMemoryOpen(voxels, level, (position + lm.shift.xyz) / voxel, normal, (float3(cell) + 0.5) * float(ME_MEMORY_RATIO));
             const float w = (t.x * t.y * t.z + 1e-4) * chroma.w * (front * front + 1e-3) * (open + 1e-4);
             m.light += w * probes.Load(int4(meMemoryProbeTexel(cell, level, 0), 0));
             m.known += w * probes.Load(int4(meMemoryProbeTexel(cell, level, 2), 0));

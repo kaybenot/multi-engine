@@ -37,6 +37,7 @@ struct SsgiVolumeParams {
 // The memory of light (shaders/lib/me_lightmemory.slang: ME_MEMORY_*): levels, voxels and probes of one on a side, the side of a
 // voxel of the first level in m.
 constexpr int32_t kMemoryLevels = 3, kMemoryVoxels = 64, kMemoryProbes = 16, kMemoryRatio = kMemoryVoxels / kMemoryProbes;
+constexpr int32_t kMemoryOcta = 8;
 constexpr float kMemoryVoxel = 0.25f;
 constexpr float kMemoryReach = 4096.0f;  // m from its zero: farther away it begins anew (its cells stay exact)
 
@@ -164,6 +165,7 @@ void ScreenSpaceGI::destroyTarget(TargetState& t) {
     destroy(t.volume);
     destroy(t.voxels);
     destroy(t.probes);
+    destroy(t.distances);
 }
 
 void ScreenSpaceGI::dropTarget(uint32_t target) {
@@ -555,11 +557,22 @@ bool ScreenSpaceGI::record(const Inputs& in) {
 bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, void* out) {
     if (!see_ || !forget_ || !gather_ || !in.lighting) return false;
     constexpr uint32_t voxels = kMemoryVoxels, probes = kMemoryProbes, levels = kMemoryLevels;
-    if (!ensure(t.voxels, "Light Memory Voxels", voxels, voxels, kHdr, rhi::VisualizeHint::None, 1, voxels * levels * 2)) return false;
+    // Rays fill it from the moment they know the whole scene; one not complete again for a while (something new was loaded) does not
+    // bring the other way back.
+    const bool traced = in.traceMemory && (in.memoryReady || t.memory.traced);
+    reset = reset || traced != t.memory.traced;
+    t.memory.traced = traced;
+    if (traced) {
+        destroy(t.voxels);
+        if (!ensure(t.distances, "Light Memory Distances", probes * kMemoryOcta, probes * kMemoryOcta, kHdr, rhi::VisualizeHint::None, 1, probes * levels)) return false;
+    } else {
+        destroy(t.distances);
+        if (!ensure(t.voxels, "Light Memory Voxels", voxels, voxels, kHdr, rhi::VisualizeHint::None, 1, voxels * levels * 2)) return false;
+    }
     if (!ensure(t.probes, "Light Memory Probes", probes, probes, kHdr, rhi::VisualizeHint::None, 1, probes * levels * 3)) return false;
     MemoryState& m = t.memory;
     LightMemory p{};
-    bool clear = reset || !m.placed || !t.voxels.valid || !t.probes.valid;
+    bool clear = reset || !m.placed || !(traced ? t.distances : t.voxels).valid || !t.probes.valid;
     Vec3 shift = in.origin - m.origin;
     if (clear || lengthSq(shift + in.camera) > kMemoryReach * kMemoryReach) {
         m.origin = in.origin;
@@ -579,7 +592,7 @@ bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, vo
         forget = std::clamp(forget + other(now[4], m.light[4]), 0.0f, 1.0f);
     }
     std::copy_n(now, 7, m.light);
-    set4(p.shift, shift.x, shift.y, shift.z, 1.0f);
+    set4(p.shift, shift.x, shift.y, shift.z, traced ? 2.0f : 1.0f);
     set4(p.size, kMemoryVoxel, static_cast<float>(m.frame++ & 0xFFFFu), clear ? 1.0f : 0.0f, forget);
     const Vec3 eye = shift + in.camera;
     for (int32_t i = 0; i < kMemoryLevels; ++i) {
@@ -613,7 +626,9 @@ void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture sur
     sb.uniformSize = sizeof(p);
     if (!effects_->uploadParams(in.frameIndex, &p, sizeof(p), sb.uniform, sb.uniformOffset)) return;
     RGGroup group(g, "Light Memory");
-    const RGTexture voxels = import(g, "Light Memory Voxels", t.voxels, true), probes = import(g, "Light Memory Probes", t.probes, true);
+    const bool traced = t.memory.traced;
+    const RGTexture probes = import(g, "Light Memory Probes", t.probes, true);
+    const RGTexture voxels = traced ? import(g, "Light Memory Distances", t.distances, true) : import(g, "Light Memory Voxels", t.voxels, true);
     const auto pass = [&](const char* name, rhi::Pipeline pipeline, RGTexture written, uint32_t x, uint32_t y, uint32_t z, bool looks) {
         const RGTexture pyramid = in.pyramid;
         g.addPass(name, RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
@@ -647,10 +662,11 @@ void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture sur
         });
     };
     constexpr uint32_t v = kMemoryVoxels / 4, n = kMemoryProbes, levels = kMemoryLevels;
-    pass("Light Memory See", see_, voxels, v, v, v * levels, true);
+    if (!traced) pass("Light Memory See", see_, voxels, v, v, v * levels, true);
     pass("Light Memory Forget", forget_, probes, n / 4, n / 4, n / 4 * levels, false);
-    if (!in.traceMemory || !in.traceMemory(probes)) pass("Light Memory Gather", gather_, probes, n * n * n * levels / 8, 1, 1, false);
-    t.voxels.valid = t.probes.valid = true;
+    if (in.traceMemory) in.traceMemory(probes, traced ? voxels : RGTexture{});  // (until then: they get to know the scene)
+    if (!traced) pass("Light Memory Gather", gather_, probes, n * n * n * levels / 8, 1, 1, false);
+    (traced ? t.distances : t.voxels).valid = t.probes.valid = true;
     frameMemory_ = probes;
     frameVoxels_ = voxels;
 }

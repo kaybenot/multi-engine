@@ -8,6 +8,7 @@
 #include "me_lightmemory.slang"
 
 [[vk::binding(21, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeGrid;
+[[vk::binding(22, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeDistances;  // meMemoryDistanceTexel
 
 static const uint MEMORY_RAYS = 64;
 static const float MEMORY_TURNS = 16.0;
@@ -16,8 +17,10 @@ struct MemoryRay
 {
     float3 light;  // YCoCg, nits
     float sky, inside;
+    float distance;  // m, up to ME_MEMORY_FAR probe spacings
 };
 groupshared MemoryRay gMemory[MEMORY_RAYS];
+groupshared float gTurns;
 
 // Evenly over the sphere, other ones for every probe and turn.
 float3 memoryDirection(uint i, uint seed)
@@ -96,6 +99,7 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     MemoryRay ray;
     ray.light = 0.0;
     ray.sky = ray.inside = 0.0;
+    ray.distance = ME_MEMORY_FAR * size;
     LiveRandom random = liveRandom(seed + thread, lp.table.z);
     const LiveHit h = liveTrace(from, direction, 0.0, lp.trace.y);
     if (h.t < 0.0)
@@ -106,8 +110,12 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     else
     {
         const LiveSurface s = liveSurface(h, from, direction, h.t * 0.25);
+        ray.distance = min(h.t, ray.distance);
         if (s.back)
+        {
             ray.inside = 1.0;
+            ray.distance *= 0.2;  // (from inside a wall it sees nothing)
+        }
         else
         {
             const float3 p = s.position + s.face * (0.002 + 0.0005 * h.t);
@@ -119,7 +127,26 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         }
     }
     gMemory[thread] = ray;
+    const int3 at = meMemoryProbeTexel(cell, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
+    if (thread == 0u)
+        gTurns = probeGrid[at + part].w > 0.0 ? clamp(probeGrid[at + 2 * part].x - MEMORY_KNOWN, 0.0, MEMORY_TURNS - 1.0) : 0.0;
     GroupMemoryBarrierWithGroupSync();
+    const float turns = gTurns;
+    // how far it sees: a texel for each thread, from the rays around its direction
+    const int2 texel = int2(thread % uint(ME_MEMORY_OCTA), thread / uint(ME_MEMORY_OCTA));
+    const float3 toward = meOctDecode((float2(texel) + 0.5) / float(ME_MEMORY_OCTA));
+    float3 seen = 0.0;
+    for (uint j = 0; j < MEMORY_RAYS; ++j)
+    {
+        const float w = pow(saturate(dot(toward, memoryDirection(j, seed))), 32.0), d = gMemory[j].distance;
+        seen += w * float3(d, d * d, 1.0);
+    }
+    if (seen.z > 1e-4)
+    {
+        const int3 d = meMemoryDistanceTexel(cell, level, texel);
+        const float4 now = float4(seen.xy / seen.z, 0.0, 0.0);
+        probeDistances[d] = turns > 0.0 ? lerp(probeDistances[d], now, 1.0 / (turns + 1.0)) : now;  // (at first there is anything in it)
+    }
     if (thread != 0u)
         return;
     float4 light = 0.0;
@@ -133,12 +160,13 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         sky += gMemory[i].sky / float(MEMORY_RAYS);
         inside += gMemory[i].inside / float(MEMORY_RAYS);
     }
-    const int3 at = meMemoryProbeTexel(cell, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
     float4 about = float4(chroma, sky, clamp(1.0 - 4.0 * inside, 0.001, 1.0));
     const float4 had = probeGrid[at + part];
-    const float turns = had.w > 0.0 ? clamp(probeGrid[at + 2 * part].x - MEMORY_KNOWN, 0.0, MEMORY_TURNS - 1.0) : 0.0;
-    light = lerp(probeGrid[at], light, 1.0 / (turns + 1.0));
-    about = lerp(had, about, 1.0 / (turns + 1.0));
+    if (turns > 0.0)
+    {
+        light = lerp(probeGrid[at], light, 1.0 / (turns + 1.0));
+        about = lerp(had, about, 1.0 / (turns + 1.0));
+    }
     probeGrid[at] = clamp(light, -60000.0, 60000.0);
     probeGrid[at + part] = clamp(about, -60000.0, 60000.0);
     // (the first turns do not know the light that comes over several surfaces yet: newer ones count more, until it has settled)

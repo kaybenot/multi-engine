@@ -1538,7 +1538,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 si.traced = &traced;
                 si.trace = [&](RGTexture a, RGTexture b) { return build_.tracer->recordTracedLight(rays, a, b); };
             }
-            if (rays.frame && traced.memory) si.traceMemory = [&](RGTexture probes) { return build_.tracer->recordTracedMemory(rays, probes); };
+            if (rays.frame && traced.memory)
+                si.traceMemory = [&](RGTexture probes, RGTexture distances) { return build_.tracer->recordTracedMemory(rays, probes, distances); };
+            si.memoryReady = traced.memoryReady;
             ssgi_->record(si);
         }
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only

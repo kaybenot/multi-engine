@@ -131,6 +131,7 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
     for (uint32_t i = 14; i <= 16; ++i) bind(i, ResourceType::StorageTexture);
     for (uint32_t i = 17; i <= 20; ++i) bind(i, ResourceType::StorageBuffer);
     bind(21, ResourceType::StorageTexture);
+    bind(22, ResourceType::StorageTexture);
     setLayout_ = device_->createSetLayout(b, "Live light");
     const rhi::ResourceSetLayout sets[3] = {in.frameSetLayout, setLayout_, in.textureTableLayout};
     if (setLayout_) layout_ = device_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 3), {}, "Live light"});
@@ -284,6 +285,7 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
     if (!t.light && gi.screenSpace) {
         if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("screen-space GI: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
         t.memory = pipelinesReady(Memory, PassCount);
+        t.memoryReady = scene_.complete();
     }
     if (!t.any()) return t;
     // (the probes of screen-space GI ask the cache for nothing: it is only there to be bound)
@@ -673,16 +675,18 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
 }
 
 // The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang).
-bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes) {
+bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances) {
     const std::shared_ptr<View> v = prepareView(in);
-    if (!v || !scene_.complete()) return false;
+    if (!v || !scene_.complete() || !distances) return false;
     RenderGraph& g = *in.frame->graph;
     g.addPass("Light Memory Rays", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         if (in.frame->reads) in.frame->reads(b);
         b.write(probes, RGUsage::StorageReadWrite);
-        return [this, v, probes](RGContext& c) {
+        b.write(distances, RGUsage::StorageReadWrite);
+        return [this, v, probes, distances](RGContext& c) {
             if (!v->built) return;
-            const rhi::ResourceWrite own[] = {rhi::textureWrite(21, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General)};
+            const rhi::ResourceWrite own[] = {rhi::textureWrite(21, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General),
+                                              rhi::textureWrite(22, rhi::ResourceType::StorageTexture, c.view(distances), rhi::Layout::General)};
             dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
         };
     });
