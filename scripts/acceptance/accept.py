@@ -316,21 +316,24 @@ def pace():
 def fresh():
     """The first minutes after the game starts: the light of a dark place must not start far too bright (or dark) and creep to where it
     belongs. A start of the game for every case, for what an earlier case left behind hides this."""
-    global game, _log
     for view, ev in (('aisle', 7), ('door', 5)):
         for gi, q in [(3, 1), (2, 2), (4, 2), (3, 0), (3, 2)]:
             name = f'{called(gi, q)}, {view}'
             if not wanted(name): continue
             here = f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(VIEWS[view])
-            stop(); game.wait(30); time.sleep(2 * A.slow); _log = 0; start(); do(settings(**HIGH, gi=gi, giQuality=q) + here); t = time.time(); series = []
+            def anew_from(gi):
+                global _log
+                stop(); game.wait(30); time.sleep(2 * A.slow); _log = 0; start(); do(settings(**HIGH, gi=gi, giQuality=q) + here)
+            # what never heals looks the same at the end, and even with the method switched off and on: so it is compared with a start of
+            # the game that had only the sky's light until everything was loaded
+            anew_from(0); wait(20); do(settings(**HIGH, gi=gi, giQuality=q) + here); wait(60); anew = shot()[0]
+            anew_from(gi); t = time.time(); series = []
             for at in (5, 10, 20, 40, 80, 160): wait(at - (time.time() - t) / A.slow); series.append((at, shot()[0]))
-            # what never heals looks the same at the end: so the last picture is compared with the method switched off and on again
-            do(settings(**HIGH, gi=0, giQuality=q) + here); wait(14); do(settings(**HIGH, gi=gi, giQuality=q) + here); wait(30); anew = shot()[0]
             light = [m.smooth(m.blocks(i) @ m.W, 2) for _, i in series] + [m.smooth(m.blocks(anew) @ m.W, 2)]; good = (light[-1] > 0.002) & (light[-1] < 0.7); off = [np.log2(np.maximum(x, 5e-4) / np.maximum(light[-1], 5e-4))[good] for x in light[:-1]]
             v = {f'{at} s': [round(float(np.median(o)), 2), round(float(np.percentile(o, 5)), 2), round(float(np.percentile(o, 95)), 2)] for (at, _), o in zip(series, off)}
             d = m.lightness(m.smooth(m.blocks(series[-1][1]))) - m.lightness(m.smooth(m.blocks(anew))); v['stays_wrong'] = round(float((np.abs(d) > 8).mean() * 100), 2)
-            f, g = path(name, '-start.jpg'), path(name, '-start-map.png'); m.sheet([i for _, i in series] + [anew], f, 2, 1200, labels=[f'{at} s' for at, _ in series] + ['switched off and on again']); m.heat(np.abs(d), g)
-            note('After the start', name, 'light against the method switched off and on again, stops (middle, darkest and brightest twentieth): from 20 s on the middle within 0.3, the twentieths within 1; at the end less than 0.3 % of the picture off by 8 L*',
+            f, g = path(name, '-start.jpg'), path(name, '-start-map.png'); m.sheet([i for _, i in series] + [anew], f, 2, 1200, labels=[f'{at} s' for at, _ in series] + ['a start with Sky only first']); m.heat(np.abs(d), g)
+            note('After the start', name, 'light against a start with Sky only first, stops (middle, darkest and brightest twentieth): from 20 s on the middle within 0.3, the twentieths within 1; at the end less than 0.3 % of the picture off by 8 L*',
                  all(abs(x[0]) < 0.3 and x[1] > -1 and x[2] < 1 for k, x in v.items() if k not in ('5 s', '10 s', 'stays_wrong')) and v['stays_wrong'] < 0.3, v, [f, g])
 
 SETS = dict(pace=pace, fresh=fresh, rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
