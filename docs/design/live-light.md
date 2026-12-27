@@ -164,9 +164,8 @@ One structure would be the fastest to walk, but anything that changes in it mean
 
 Sponza without textures, one color per part, against the path tracer (24 bounces, software driver, *Medium*), averages over blocks of 8 x 8 pixels:
 
-- **At noon, in a side aisle.** The wall in the shade comes out 1.07 of the truth, without patches. The dark side of a pillar is really a fifth as bright as that wall; live light shows it 1.25 times too bright.
-- **At night, 22 lanterns, no sky.** Half of the blocks are within 0.9 and 1.3 of the truth, the typical one at 1.04. What is dark there is dark: a fixed ambient light would show more, but it would be made up. Exposure or more lamps are the way to a brighter night.
-- **Tried and left out**: moving a place's points onto the surface with a short ray, and to the anchor where there is none, as the surface cache does. The pillar got worse (1.25 to 1.5), because an anchor is where rays arrived first, and that is not a fair sample of the cell.
+- **At noon, in a side aisle.** The shade comes out 1.3 to 1.5 times too bright: rays that end near a sunlit spot take the average of a large place, and part of the sun gets into the shade that way. With an exposure for a dark aisle the limit for rare bright rays takes much of it away again, so the picture depends on the exposure. Both are known faults.
+- **At night, 22 lanterns, no sky.** Half of the blocks are within 0.9 and 1.3 of the truth, the typical one at 1.06, at different exposures. What is dark there is dark: a fixed ambient light would show more, but it would be made up. Exposure or more lamps are the way to a brighter night.
 
 ## 10. Not covered
 
