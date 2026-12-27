@@ -49,6 +49,8 @@ Three textures in the frame set (bindings 26 to 28): a table (RGBA32F: cells, vo
 - A probe closer to a surface than 0.2 cells is measured a little off it. A wall 2 cm away is a cliff between two texels: which side a place is on was lost there, and corners of rooms showed bright dots.
 - A probe inside a wall takes the light of its neighbours, so that filtered cells may read it. If those stand on both sides of the wall, or are not alike (the brightest has over four times the light of the darkest, for the lamps or any light of the day), its cells are guarded, and it is asked last. Around a pillar or beside an arch the probes of the sunlit and of the shaded side see each other past it: their mixture inside the pillar made the shaded side up to 16 times too bright.
 - Surfaces ask from 0.2 cells in front of them, and from 0.3 cells nearer to the camera (at most half the way). What the camera sees has free air before it: that tells the sides of a curtain or a leaf apart where the normals of its folds point to both. Places that a ray met are asked without it.
+- "In front of" goes by the surface's shape (`mePlaceNormal`): a normal map bends it by 11 degrees at most, and only the direction of the light uses the whole bump.
+- What shines through leaves and cloth is asked for behind them: along the shape's normal turned round, and away from the camera. With the bumped normal and the step towards the camera both, single threads of a curtain took it from the wrong side: 5 stops between neighbours, like torn foil (`testWoven`).
 
 ## 5. Measured
 

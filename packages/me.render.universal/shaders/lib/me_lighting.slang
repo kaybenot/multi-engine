@@ -880,6 +880,36 @@ float3 meSsgiReflection(float4 sh, float2 cocg, float3 r, float roughness)
     return meSsgiEvaluate(sh, cocg, r, lerp(1.0, 2.0 / 3.0, saturate(roughness)));
 }
 
+// The plane of the triangle a pixel shows, toward the viewer (v: the way to it). 0 where no triangle is known: a graph may light
+// a surface in the vertex stage too, which has no derivatives.
+float3 meFacetNormal(float3 positionWS, float3 v)
+{
+    __stage_switch
+    {
+    case fragment:
+        float3 plane = cross(ddx(positionWS), ddy(positionWS));
+        plane *= rsqrt(max(dot(plane, plane), 1e-30));
+        return dot(plane, v) < 0.0 ? -plane : plane;
+    default:
+        return 0.0;
+    }
+}
+
+// The normal that says where a surface asks for its base light (meBasePlace): which side of a wall or a cloth it is on is a matter of
+// its shape. A normal map may bend it a little (11 degrees, as much as the triangles of a smooth shape differ from it), no more:
+// else single threads of a curtain take their light from its other side, all or nothing.
+float3 mePlaceNormal(float3 facet, float3 n, float3 v)
+{
+    const float up = dot(facet, n);
+    if (dot(facet, facet) < 0.5)  // (no triangle known)
+        return n;
+    if (dot(facet, v) < 0.2 && up < 0.5)  // the edge of something, in the deferred pass: its plane reaches to what is behind it
+        return v;
+    const float3 bend = n - facet * up;
+    const float side = length(bend);
+    return normalize(facet + bend * (min(side / max(up, 1e-3), 0.2) / max(side, 1e-6)));
+}
+
 // The diffuse light from the surroundings of a point (what diffuseColor is multiplied by: irradiance
 // / pi). One entry point for every lit material: screen-space GI evaluated for this normal (normal maps
 // included) when the map has it and the surface is opaque, else the surface's base light (me_baselight.slang)
@@ -888,6 +918,7 @@ float3 meSsgiReflection(float4 sh, float2 cocg, float3 r, float roughness)
 float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 normalWS, out float visibility)
 {
     visibility = -1.0;
+    const float3 toEye = meViewDirection(positionWS), placeNormal = mePlaceNormal(meFacetNormal(positionWS, toEye), normalWS, toEye);
 #if !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
     if (meSsgiEnabled())
     {
@@ -899,16 +930,16 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
         visibility = saturate(cocgVis.z);
         float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS, surface) * meFrame.ssgi.y;
         if (complete || !found)  // (complete: the map holds only what moving objects add)
-            indirect += meBaseIrradiance(light, positionWS, normalWS) * visibility;
+            indirect += meBaseIrradiance(meBasePlace(light, positionWS, placeNormal), normalWS) * visibility;
 #if ME_LEAF_LIGHT
-        const MELeafLight leaf = meLeafLight(meBasePlace(light, positionWS, normalWS), positionWS, normalWS);
+        const MELeafLight leaf = meLeafLight(meBasePlace(light, positionWS, placeNormal), positionWS, normalWS);
         indirect = lerp(indirect, leaf.diffuse, leaf.known);
         visibility = lerp(visibility, leaf.visibility, leaf.known);
 #endif
         return indirect;
     }
 #endif
-    MEBasePlace place = meBasePlace(light, positionWS, normalWS);
+    MEBasePlace place = meBasePlace(light, positionWS, placeNormal);
     meAddGiVolume(place, positionWS);
     return meBaseIrradiance(place, normalWS);
 }
@@ -1002,21 +1033,6 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     }
     float3 color = confidence > 1e-5 ? sum / confidence : float3(0, 0, 0);
     return float4(min(color, 60000.0), confidence);
-}
-
-// The plane of the triangle a pixel shows, toward the viewer (v: the way to it). 0 where no triangle is known: a graph may light
-// a surface in the vertex stage too, which has no derivatives.
-float3 meFacetNormal(float3 positionWS, float3 v)
-{
-    __stage_switch
-    {
-    case fragment:
-        float3 plane = cross(ddx(positionWS), ddy(positionWS));
-        plane *= rsqrt(max(dot(plane, plane), 1e-30));
-        return dot(plane, v) < 0.0 ? -plane : plane;
-    default:
-        return 0.0;
-    }
 }
 
 // How much of the surroundings a bump of the normal map reflects toward the viewer: nothing where the reflection direction
@@ -1115,7 +1131,8 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     float3 coatEnvironment = 0;
 #endif
     float occlusion = saturate(s.occlusion);
-    MEBasePlace place = meBasePlace(s.light, positionWS, b.n);
+    const float3 placeNormal = mePlaceNormal(facet, b.n, b.v);
+    MEBasePlace place = meBasePlace(s.light, positionWS, placeNormal);
     meAddGiVolume(place, positionWS);
     float3 indirect;
     float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the base light)
@@ -1188,7 +1205,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 #if ME_SURFACE_TYPE != ME_SURFACE_COAT
     float3 coatEnvironment = 0;
 #endif
-    float3 ambient = meTypeAmbient(b, s.light, positionWS, indirect, environment, coatEnvironment, visibility < 0.0 ? 1.0 : visibility) * occlusion;
+    float3 ambient = meTypeAmbient(b, s.light, positionWS, placeNormal, indirect, environment, coatEnvironment, visibility < 0.0 ? 1.0 : visibility) * occlusion;
 #else
     float3 ambientSpecular = meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
     float3 ambient = (b.diffuseColor * indirect + ambientSpecular) * occlusion;
