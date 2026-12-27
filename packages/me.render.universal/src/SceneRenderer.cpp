@@ -1528,6 +1528,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.eyePosition = build_.eyePosition;
             si.eyeNear = ShadowPlanner::nearPlaneOf(ScreenSpaceGI::kEyeRange);
             si.eyeFar = ScreenSpaceGI::kEyeRange;
+            si.cascades = build_.cascades;
+            si.atlas = build_.atlas;
             si.debug = shadowDebug_ == ShadowDebugView::SsgiAccumulated ? 1u : shadowDebug_ == ShadowDebugView::SsgiRaw ? 2u : 0u;
             si.frameSet = &build_.frameSet;
             si.frameOffset = &build_.frameOffset;

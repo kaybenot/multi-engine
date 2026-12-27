@@ -61,6 +61,7 @@ public:
         int eyeView = -1;          // the first of the six shadow tiles with the depth around eyePosition (-1: none), and their planes
         Vec3 eyePosition;
         float eyeNear = 0.0f, eyeFar = 0.0f;
+        RGTexture cascades, atlas;  // the shadow maps (invalid when there are none)
         uint32_t debug = 0;        // debug views: 1 no filter, 2 neither accumulation nor filter
         const rhi::ResourceSet* frameSet = nullptr;  // filled before the passes run (Fog does the same)
         const size_t* frameOffset = nullptr;

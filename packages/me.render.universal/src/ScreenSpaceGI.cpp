@@ -613,6 +613,8 @@ void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture sur
                 b.read(pyramid);
                 b.read(surfaces);
                 if (history) b.read(history);
+                if (in.cascades) b.read(in.cascades);
+                if (in.atlas) b.read(in.atlas);
             }
             else if (z == 1) b.read(voxels);
             b.write(written, RGUsage::StorageReadWrite);
