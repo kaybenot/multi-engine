@@ -29,7 +29,7 @@ struct LiveParams {
 };
 static_assert(sizeof(LiveParams) == 31 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
-constexpr uint64_t kPatchBytes = 32;      // LivePatch
+constexpr uint64_t kPatchBytes = 48;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
 constexpr uint64_t kArgumentsBytes = 48;  // the indirect dispatch, its count, how bright the day is, how many patches see their light change (csPatchArguments)
@@ -54,7 +54,7 @@ struct PatchQuality {
     uint32_t divisor;
     float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 4, 16, 3, 6, 4, 2}, {24, 8, 24, 4, 8, 2, 1.5f}, {16, 16, 32, 4, 12, 2, 1}};
+constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 3, 6, 4, 2}, {24, 16, 64, 4, 8, 2, 1.5f}, {16, 24, 64, 4, 12, 2, 1}};
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -145,7 +145,7 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
 
 bool LiveLight::createPipelines(Pass first, Pass end) {
     static constexpr const char* kEntries[PassCount] = {"csLiveSweep", "csLiveArguments", "csLiveUpdate",     "csLiveTrace", "csLiveReflect", "csLiveSun",
-                                                        "csPatchSweep", "csPatchArguments", "csPatchAsk", "csPatchUpdate", "csPatchGather", "csPatchReflect"};
+                                                        "csPatchSweep", "csPatchArguments", "csPatchAsk", "csPatchUpdate", "csPatchFilter", "csPatchGather", "csPatchReflect"};
     for (int i = first; i < end; ++i) {
         const std::string name = std::string(i < PatchSweep ? "livelight." : ownTree_ ? "surfacecachetree." : "surfacecache.") + kEntries[i];
         const std::vector<uint32_t> code = readShader(shaderDirectory_ + name + rhi::shaderFileSuffix(device_->caps()));
@@ -349,8 +349,11 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     // the cache's space: world space from a fixed origin, so its places stay when the render origin moves
     Vec3 shift = f.origin - cacheOrigin_;
     if (!placed_ || lengthSq(shift + f.camera) > kMostShift * kMostShift) {
-        cacheOrigin_ = f.origin;
-        shift = {};
+        // (a third off the borders of the cells, whatever their size: a floor at height 0 would lie on one, and belong now to the
+        // patches above it and now to those below)
+        const float aside = std::max(patches_ ? cache.patchSize : s.placeSize, 0.01f) * 256.0f / 3.0f;
+        shift = {aside, aside, aside};
+        cacheOrigin_ = f.origin - shift;
         placed_ = true;
         clear_ = true;
     }
@@ -548,8 +551,10 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
             if (!v->updates) return;
             dispatch(c.cmd, *v, PatchArguments, {}, 1, 1);
             computeBarrier(c.cmd);
-            dispatch(c.cmd, *v, PatchUpdate, {}, 0, 0, true);
-            computeBarrier(c.cmd);
+            for (const Pass pass : {PatchUpdate, PatchFilter}) {
+                dispatch(c.cmd, *v, pass, {}, 0, 0, true);
+                computeBarrier(c.cmd);
+            }
         };
     });
     g.addPass("Surface Cache Gather", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {

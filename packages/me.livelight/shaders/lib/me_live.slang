@@ -76,6 +76,9 @@ struct LivePatch
     uint more;         // share of the sky, frames averaged (0: nothing known yet)
     uint2 walls;       // how close something stands in 8 directions along the surface (livePackWall), a byte each
     uint2 spare;
+    uint2 shown;       // what pixels see: the same light smoothed with the patches beside it and over a few frames (csPatchFilter)
+    uint shownChroma;
+    uint shownMore;    // share of the sky, 1 / the share of its own light in it (0: not smoothed yet)
 };
 static const float LIVE_SMALL = 1.0 / 16.0;  // (the sun on white is 40000 nits: near the end of a half)
 
