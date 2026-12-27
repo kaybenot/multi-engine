@@ -33,6 +33,7 @@ Motion vectors of moving objects are now drawn whenever something needs them, wi
 - Where the pixel moves another way than what dominates its tile (a box that runs past while the camera turns), its own way and the dominant one are gathered one after the other: the first with what is not nearer, the second with only what is. One gather over a mixture of both ways smears still walls beside something fast.
 - At the edge of something that moves, one side shows what is behind it and the other does not. What is hidden is taken to be like what is seen on the other side.
 
+- **Between leaves** most of a pixel's way is hidden by things nearer than it, which its own gather leaves out. What it does see of its way stands for the rest. (It used to be filled up with the sharp pixel, which left sharp crumbs of twigs and leaves all over a tree one walks past.)
 - **Smooth edges.** With TAA, an upscaler or MSAA a pixel of the wall beside a twig has some of the twig's color, but the depth buffer calls it wall. When the camera walks past, the twig is smeared over many pixels, the wall hardly moves, and that share stayed behind: a sharp dotted outline of every twig inside its own blur. *Blur Velocity* finds these pixels (something nearer that moves another way, across the edge, one or two texels away; the pixel's color lies between its color and the wall's) and notes from where further on the wall's color is taken instead.
 
 The samples begin at a place that differs from pixel to pixel; the tile is looked up a little beside the pixel, or its borders would be lines in the picture.
@@ -51,8 +52,9 @@ The samples begin at a place that differs from pixel to pixel; the tile is looke
 | the camera follows the box | 7.6 | 2.1 / 2.1 / 2.1 / 2.1 | 3.6 | 2.7 | 4.5 | 5.5 | 2.1 |
 | the camera turns against the box | 12.3 | 2.4 / 2.3 / 2.3 / 2.3 | 2.5 | 2.4 | 3.5 | 4.2 | 2.3 |
 | the camera moves sideways past twigs, 4 m a second | 6.4 | 3.5 / 3.5 / 3.5 / 3.5 | 1.9 | 3.5 | 3.1 | 4.0 | 3.5 |
+| the camera moves sideways past a crown of 2400 twigs and leaves, 9 m a second | 13.1 | 5.3 / 5.3 / 5.3 / 5.3 | 3.6 | 5.2 | 4.8 | 5.8 | 5.3 |
 
-The twigs' reference is made with MSAA. There the test also counts the pixels that stand out as thin upright lines where the open shutter sees none: with TAA 387 (1399 before the wall got its own color back), upscaled 789 (1369), MSAA 619 (725).
+The reference of the last two is made with MSAA. There the test also counts the pixels that stand out as thin upright lines where the open shutter sees none: with TAA 364 (1399 before the wall got its own color back), upscaled 426 (1369), MSAA 515 (725). In the crown 1487 with TAA (3244 when what is partly hidden stayed sharp), upscaled 1135 (2268), MSAA 1281 (4955).
 
 With anti-aliasing the numbers also hold what it does to edges that stand still: the sharp pictures of the reference have none. The grain (how much a pixel differs from its neighbors where the reference is smooth) is under 0.7 of 255 steps, of which the dither of the 8 bit picture is a part. A picture in which nothing moves, or the first one after a cut, is the same as without the effect.
 
