@@ -1,0 +1,204 @@
+"""Acceptance check of the photoreal demo: the faults Kamil described, looked for in the finished game on the real card.
+  accept.py <game exe> <out folder> [sets: rest,motion,night,switches,upscalers or all] [--only text] [--size 2560x1440] [--slow 1]
+Every case saves its pictures and maps; results.json and index.html (a table with pictures) are written after each case. A case passes
+only when its worst place does. GI off ("Sky only") from the same place is the control: what moves there too is not GI's fault.
+The game's folder is only read; everything is written to the out folder. Stop: create <out>/stop, or end this process (it ends the game)."""
+import argparse, atexit, base64, html, io, json, os, subprocess, sys, time, urllib.request
+import numpy as np
+from PIL import Image
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import measure as m
+
+p = argparse.ArgumentParser(); p.add_argument('exe'); p.add_argument('out'); p.add_argument('sets', nargs='?', default='all')
+p.add_argument('--only', default=''); p.add_argument('--size', default='2560x1440'); p.add_argument('--slow', type=float, default=1); p.add_argument('--port', type=int, default=47391)
+p.add_argument('--fps', type=int, default=60); p.add_argument('--places', action='store_true', help='an older demo without x=, yaw= and --pose-log: only its six places')
+p.add_argument('--fake', action='store_true'); A = p.parse_args()
+OUT, EXE = os.path.abspath(A.out), os.path.abspath(A.exe); os.makedirs(OUT, exist_ok=True)
+AUTO, FOLLOW, POSE, STOP = (os.path.join(OUT, f) for f in ('automation.json', 'follow.txt', 'pose.txt', 'stop'))
+web = urllib.request.build_opener(urllib.request.ProxyHandler({})); game = None; results = []; T0 = time.time()
+
+# ---- the game
+def start():
+    global game
+    for f in (AUTO, FOLLOW, POSE, STOP):
+        if os.path.exists(f): os.remove(f)
+    log = os.path.join(OUT, 'game.log')
+    cmd = ([sys.executable] if A.fake else []) + [EXE, '--background', '--background-size', A.size, '--background-fps', str(A.fps), '--automation', AUTO,
+           '--remote-profiler', str(A.port), '--user-data', os.path.join(OUT, 'user'), '--follow', FOLLOW, '--clean'] + ([] if A.places else ['--pose-log', POSE])
+    game = subprocess.Popen(cmd, cwd=os.path.dirname(EXE), stdout=open(log, 'w'), stderr=subprocess.STDOUT, creationflags=getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0))
+    print('game pid', game.pid, flush=True); t = time.time()
+    while time.time() - t < 300:
+        if game.poll() is not None: sys.exit('the game ended: see game.log')
+        if os.path.exists(AUTO) and 'shader warm-up (map Main): done' in open(log, errors='replace').read(): break
+        time.sleep(0.5)
+    else: sys.exit('the game was not ready after 5 minutes')
+    time.sleep(5 * A.slow)
+@atexit.register
+def stop():
+    if game and game.poll() is None: game.terminate()
+def wait(s):
+    end = time.time() + s * A.slow
+    while time.time() < end:
+        if os.path.exists(STOP): sys.exit('stopped')
+        if game.poll() is not None: sys.exit('the game ended: see game.log')
+        time.sleep(min(0.2, max(0, end - time.time())))
+_n = 0
+def do(line):
+    """One line of pairs. The game reads the file four times a second; a counter in the line makes the same words count again."""
+    global _n; _n += 1; tmp = FOLLOW + '.tmp'
+    open(tmp, 'w').write(line + ',' * (_n % 7))
+    for _ in range(50):
+        try: os.replace(tmp, FOLLOW); return
+        except PermissionError: time.sleep(0.02)
+def shot():
+    """(the last frame, when it was asked for in ms)"""
+    c = json.load(open(AUTO)); t = time.time() * 1000
+    r = web.open(urllib.request.Request(f"http://127.0.0.1:{c['port']}/", json.dumps(dict(op='screenshot', maxWidth=4096)).encode(),
+                 {'Authorization': 'Bearer ' + c['token'], 'Content-Type': 'application/json'}), timeout=120).read()
+    return Image.open(io.BytesIO(base64.b64decode(next(v for v in json.loads(r).values() if isinstance(v, str) and len(v) > 2000)))).convert('RGB'), t
+
+# ---- places (x, y, z, yaw, pitch, fov); yaw 0 looks along -Z, 90 along -X
+def look(eye, at, fov=60):
+    d = np.subtract(at, eye); return (*eye, float(np.degrees(np.arctan2(-d[0], -d[2]))), float(np.degrees(np.arctan2(d[1], np.hypot(d[0], d[2])))), fov)
+VIEWS = dict(door=(9.8, 1.7, -1.8, -17, 0, 60),                          # Kamil's two pictures of 03:48: the red double door
+             arcade=look((-8.807, 1.592, -0.858), (-3.004, 2.762, 0.237), 58.5),  # place 1
+             aisle=look((-9.0, 1.7, -4.6), (4.0, 1.9, -5.2)),            # the dark aisle behind the columns
+             gallery=look((5.2, 7.5, -1.6), (-7, 6.8, 1), 60),           # place 2
+             tree=look((2.703, 1.355, 2.111), (-9.668, 2.493, -2.255), 36))
+PLACE = dict(arcade=1, gallery=2, tree=3)
+def pose(v):
+    if A.places: return 'side=0,walk=0,place=%d' % next((n for k, n in PLACE.items() if VIEWS[k] == v), 1)
+    return 'side=0,walk=0,turn=0,tilt=0,' + ','.join(f'{k}={x:.4f}' for k, x in zip(('x', 'y', 'z', 'yaw', 'pitch', 'fov'), v))
+KAMIL = dict(time=0, preset=0, plants=1, ao=1, contact=0, reflections=1, fog=2, shafts=0, clouds=0, bloom=1, flare=0, dof=0, motionBlur=0, tone=2, path=1, aa=4, scale=3, upscaler=0, textures=3)
+HIGH = dict(preset=2, contact=1, lampShadows=1, reflections=2, aa=3)  # how the demo starts, and Kamil's pictures of the door
+def settings(**k):  # the preset first: it writes other rows
+    s = dict(KAMIL, **k); first = [('time', s.pop('time')), ('preset', s.pop('preset'))]; return ','.join(f'{a}={b}' for a, b in first + list(s.items()))
+GI = {0: 'Sky only', 1: 'Light probes', 2: 'Screen space', 3: 'Surface cache', 4: 'Ray traced', 5: 'Screen space + probes'}; Q = ('Low', 'Medium', 'High', 'Ultra'); TIMES = {0: 'noon', 1: 'golden hour', 2: 'overcast', 3: 'night'}
+def called(gi, q): return GI[gi] + ('' if gi in (0, 1) else ' ' + Q[q])
+
+# ---- results
+def slug(s): return ''.join(c if c.isalnum() else '-' for c in s.lower()).strip('-')
+def note(kind, name, limit, ok, values, pictures=(), control=False):
+    results.append(dict(kind=kind, name=name, limit=limit, ok=None if control else bool(ok), values=values, pictures=[os.path.basename(x) for x in pictures], minute=round((time.time() - T0) / 60, 1)))
+    print(('control' if control else 'pass   ' if ok else 'FAIL   '), kind, '|', name, '|', values, flush=True)
+    json.dump(results, open(os.path.join(OUT, 'results.json'), 'w'), indent=1)
+    rows = ''.join(f"<tr class={'c' if r['ok'] is None else 'p' if r['ok'] else 'f'}><td>{html.escape(r['kind'])}<td>{html.escape(r['name'])}<td>{'control' if r['ok'] is None else 'pass' if r['ok'] else 'FAIL'}"
+                   f"<td>{html.escape(r['limit'])}<td>{html.escape(json.dumps(r['values']))}<td>{''.join(f'<a href={x}><img src={x} height=120></a> ' for x in r['pictures'])}" for r in results)
+    open(os.path.join(OUT, 'index.html'), 'w', encoding='utf-8').write('<meta charset=utf-8><style>body{font:14px sans-serif;background:#222;color:#eee}td{padding:4px 8px;vertical-align:top}.f{background:#522}.p{background:#243}.c{color:#aaa}a{color:#9cf}</style><table>' + rows + '</table>')
+def wanted(name): return A.only.lower() in name.lower()
+def path(name, end): return os.path.join(OUT, slug(name) + end)
+
+# ---- the checks
+def rest():
+    """Spots that come and go while the camera stands: 24 pictures, one a second."""
+    cases = [(3, 1), (3, 0), (3, 2), (2, 2), (2, 0), (4, 2)]
+    for view in ('door', 'arcade', 'aisle', 'gallery'):
+        for t in (0, 3):
+            still = None
+            for gi, q in [(0, 0)] + cases:
+                name = f'{called(gi, q)}, {view}, {TIMES[t]}'
+                if gi and not wanted(name) or (not gi and not any(wanted(f'{called(*c)}, {view}, {TIMES[t]}') for c in cases)): continue
+                do(settings(**HIGH, time=t, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(14); images = []
+                for _ in range(24): t1 = time.time(); images.append(shot()[0]); wait(max(0, 1 - (time.time() - t1)))
+                b = [m.blocks(i) for i in images]; plain, map1 = m.spots(b, 1, still and still[0]); up, map4 = m.spots(b, 4, still and still[1], step=4.0)
+                if not gi: still = (map1, map4)
+                files = [path(name, e) for e in ('-series.jpg', '-map.png', '.png')]
+                low, high = map(int, (np.argmin([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]]), np.argmax([x[map4 >= map4.max() * 0.9].mean() for x in [m.lightness(c, 4) for c in b]])))
+                m.sheet([images[low], images[high]] + images[::4], files[0], 2, 1200, labels=['worst spot dark', 'worst spot bright'] + [f'{i} s' for i in range(0, 24, 4)], marks=up['at'][:3]); m.heat(map4, files[1]); images[0].save(files[2])
+                note('Spots at rest', name, 'worst < 3 L*, brightened 4x: no spot of 4 L*', plain['worst'] < 3 and up['spots'] == 0, dict(plain=plain, brightened=up), files, control=not gi)
+
+PATHS = dict(turn=(look((-3.0, 1.7, -1.0), (6, 2.2, 0.5)), 'turn=-60', 3.0),      # out of the sunny court towards the dark aisle and door
+             columns=(look((-9.0, 1.7, -4.9), (-9.0, 1.9, 5)), 'side=1.5', 8.0),   # along the columns, looking across the court
+             gallery=(look((-8.0, 7.3, -4.9), (-8.0, 7.0, 5)), 'side=1.5', 8.0),
+             tree=(VIEWS['tree'], 'side=0.25', 6.0))
+def poses():
+    rows = []
+    for l in open(POSE).read().split('\n')[:-1]:
+        v = l.split()
+        if len(v) == 6 and v[0].isdigit(): rows.append([float(x) for x in v])
+    return np.array(rows)
+def motion():
+    """Pictures taken while the camera moves against the settled ones from exactly the same places."""
+    for way, (begin, move, seconds) in PATHS.items():
+        base = None
+        for gi, q in [(0, 0), (2, 0), (2, 2), (2, 3), (3, 0), (3, 2), (4, 2)]:
+            name = f'{called(gi, q)}, {way}'
+            if gi and not wanted(name): continue
+            do(settings(gi=gi, giQuality=q) + ',' + pose(begin)); wait(9 if gi else 6); do(move); t = time.time(); taken = []
+            while time.time() - t < seconds * A.slow + 0.25: taken.append(shot())
+            do('side=0,walk=0,turn=0,tilt=0'); wait(0.5); log = poses(); taken = [x for x in taken if x[1] < (t + seconds * A.slow) * 1000]; taken = taken[2::max(1, len(taken) // 9)]
+            values, maps, pairs, settled_all = [], [], [], []
+            for im, at in taken:
+                here = [float(np.interp(at + 1000 / A.fps, log[:, 0], log[:, k])) for k in range(1, 6)]
+                do(pose((*here, begin[5]))); wait(3.5); ref = shot()[0]; v, d = m.moving(m.blocks(im), m.blocks(ref)); v['grain'] = m.fine(im, ref)[0]
+                values.append(v); maps.append(d); pairs += [im, ref]; settled_all.append(ref)
+            if not values: continue
+            w = {k: (min if k in ('whole', 'dark', 'darkest') else max)((v[k] for v in values)) for k in values[0]}
+            level = [v['dark'] for v in values]; w['pumping'] = round(max(level) - min(level), 1); w['edge'] = max((v['edge'] for v in values), key=abs)
+            file = path(name, '-motion.jpg'); m.sheet(pairs, file, 2, 1100, bright=1.8, labels=sum([[f'moving {json.dumps(v)}', 'settled'] for v in values], [])); worst = int(np.argmax([np.abs(d).max() for d in maps])); hm = path(name, '-motion-map.png'); m.heat(np.abs(maps[worst]), hm)
+            if not gi: base = w; note('Motion', name, '', True, w, [file, hm], control=True); continue
+            b = base or {k: 0 for k in w}
+            ok = dict(dark=w['dark'] > b['dark'] - 3, darkest=w['darkest'] > b['darkest'] - 8, brightest=w['brightest'] < b['brightest'] + 8, edge=abs(w['edge']) < abs(b['edge']) + 2, pumping=w['pumping'] < b['pumping'] + 3, grain=w['grain'] < b['grain'] + 3)
+            note('Motion', name, 'beyond Sky only: dark places -3, worst place 8, edge 2, pumping 3 L*, grain 3 steps', all(ok.values()), dict(w, broken=[k for k, v in ok.items() if not v]), [file, hm])
+
+def night():
+    """Light of the day that stays after a change to night, against a night whose light was thrown away and made anew."""
+    for view in ('arcade', 'door'):
+        for gi, q in [(2, 2), (3, 0), (3, 2), (4, 2), (5, 2)]:
+            name = f'{called(gi, q)}, {view}'
+            if not wanted(name): continue
+            do(settings(time=0, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(10); do(settings(time=3, gi=gi, giQuality=q)); series = []
+            for s in (2, 5, 10): wait(s - (series[-1][0] if series else 0)); series.append((s, shot()[0]))
+            do(settings(time=3, gi=0, giQuality=q)); wait(4); do(settings(time=3, gi=gi, giQuality=q)); wait(16); ref = shot()[0]
+            d = {s: m.moving(m.blocks(im), m.blocks(ref))[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, bright=1.5, labels=['2 s', '5 s', '10 s', 'night from the start'])
+            note('Noon to night', name, 'after 5 s: whole picture 3 L*, worst place 8', abs(d[5]['whole']) < 3 and d[5]['brightest'] < 8 and d[5]['darkest'] > -8, d, [file])
+
+def sharp(im):  # the fine detail of every 32 x 32 block
+    g = np.asarray(im, np.float32) @ m.W; e = np.abs(np.diff(g, axis=1))[:-1] + np.abs(np.diff(g, axis=0))[:, :-1]; h, w = e.shape[0] // 32 * 32, e.shape[1] // 32 * 32
+    return e[:h, :w].reshape(h // 32, 32, w // 32, 32).mean((1, 3))
+def switches():
+    """Options that must be seen: AO, both fogs, depth of field, motion blur."""
+    def at(view, line, seconds=6): do(line + ',' + pose(VIEWS[view])); wait(seconds); return shot()[0]
+    if wanted('ambient occlusion'):
+        for gi, q in ((0, 0), (2, 2), (3, 0), (3, 2), (4, 2)):
+            for view in ('arcade', 'tree'):
+                on, off = (at(view, settings(gi=gi, giQuality=q, ao=a), 9) for a in (1, 0)); d = m.lightness(m.blocks(off, 8)) - m.lightness(m.blocks(on, 8)); part = float((d > 3).mean() * 100); f = path(f'ao {called(gi, q)} {view}', '.jpg')
+                m.sheet([on, off], f, 2, 1280, 1.0, ['on', 'off']); note('AO', f'{called(gi, q)}, {view}', 'at least 5 % of the picture 3 L* darker, no more than 60 %', 5 <= part <= 60, dict(percent=round(part, 1), strongest=round(float(np.percentile(d, 99.5)), 1), brighter=round(float(np.percentile(d, 0.5)), 1)), [f])
+    if wanted('fog'):
+        for t in (0, 1):
+            for view in ('arcade', 'gallery'):
+                off, simple, volume = (at(view, settings(time=t, gi=3, giQuality=1, fog=f), 9) for f in (0, 1, 2)); L = [m.lightness(m.smooth(m.blocks(i))) for i in (off, simple, volume)]; dark = L[0] <= np.percentile(L[0], 25)
+                v = dict(simple_lifts_dark=round(float((L[1] - L[0])[dark].mean()), 1), volumetric_lifts_dark=round(float((L[2] - L[0])[dark].mean()), 1), contrast=[round(float(np.percentile(x, 95) - np.percentile(x, 5)), 1) for x in L],
+                         between_them=round(float(np.percentile(np.abs((L[2] - L[1]) - np.median(L[2] - L[1])), 90)), 1)); f = path(f'fog {view} {TIMES[t]}', '.jpg'); m.sheet([off, simple, volume], f, 3, 1000, 1.0, ['off', 'simple', 'volumetric'])
+                note('Fog', f'{view}, {TIMES[t]}', 'dark places lifted < 6 L*, contrast kept > 85 %, the two differ > 3 L* beyond an even veil', max(v['simple_lifts_dark'], v['volumetric_lifts_dark']) < 6 and min(v['contrast'][1:]) > 0.85 * v['contrast'][0] and v['between_them'] > 3, v, [f])
+    if wanted('depth of field'):
+        for view in ('tree', 'arcade'):
+            im = [at(view, settings(gi=3, giQuality=1, dof=k, aa=3), 7) for k in (0, 1, 2)]; s = [sharp(i) for i in im]; use = s[0] > np.percentile(s[0], 50); v = {n: round(float(np.percentile((s[k] / s[0])[use], 15)), 2) for k, n in ((1, 'simple'), (2, 'bokeh'))}
+            f = path(f'dof {view}', '.jpg'); m.sheet(im, f, 3, 1000, 1.0, ['off', 'simple', 'bokeh']); note('Depth of field', view, 'the blurred part of the picture keeps < 60 % of its fine detail', max(v.values()) < 0.6, v, [f])
+    if wanted('motion blur'):
+        im = []
+        for k in (0, 1, 2):
+            do(settings(gi=3, giQuality=1, motionBlur=k, aa=3) + ',' + pose(VIEWS['arcade'] if A.places else PATHS['columns'][0])); wait(7); do('side=2.5' if A.places else 'turn=40'); wait(1.0); im.append(shot()[0]); do('side=0' if A.places else 'turn=0'); wait(0.3)
+        s = [float(np.median(sharp(i))) for i in im]; v = dict(film=round(s[1] / s[0], 2), strong=round(s[2] / s[0], 2)); f = path('motion blur', '.jpg'); m.sheet(im, f, 3, 1000, 1.0, ['off', 'film', 'strong'])
+        note('Motion blur', 'turn of 40 degrees a second', 'film keeps < 75 % of the fine detail, strong < 60 %', v['film'] < 0.75 and v['strong'] < 0.6, v, [f])
+
+def upscalers():
+    """DLSS, FSR, XeSS against the same picture without them: dots, stripes, gray walls; at rest and while the camera slides."""
+    for view in ('tree', 'arcade'):
+        base = settings(gi=3, giQuality=1, aa=3); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own = m.dots(r2, ref); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
+        for up, un in ((1, 'DLSS'), (2, 'FSR'), (3, 'XeSS')):
+            for q, qn in enumerate(('Native', 'Quality', 'Balanced', 'Performance')):
+                name = f'{un} {qn}, {view}'
+                if not wanted(name): continue
+                do(base + f',upscaler={up},upscaleQuality={q},' + pose(VIEWS[view])); wait(5); im = [shot()[0] for _ in range(4)]; do('side=0.3'); wait(2.5); mov = shot()[0]; do('side=0'); wait(0.4)
+                b = [m.blocks(i) for i in im]; g = m.gray(b[-1], m.blocks(ref)); (rough, lean), (rough2, lean2) = m.stripes(im[-1], ref), m.stripes(mov, slide); grain = float(np.percentile(np.stack([np.asarray(i, np.float32) @ m.W for i in im]).std(0), 99.5))
+                v = dict(dots=m.dots(im[-1], ref), dots_without=own, rough=rough, rough_moving=rough2, diagonal=lean, diagonal_moving=lean2, flicker=round(grain, 1), **g)
+                f = path(name, '.jpg'); cx, cy = ref.width // 2, ref.height // 2; crop = lambda i: i.crop((cx - 640, cy - 360, cx + 640, cy + 360)); m.sheet([crop(ref), crop(im[-1]), crop(mov)], f, 3, 1280, 1.0, ['without', name, 'moving']); im[-1].save(path(name, '.png'))
+                note('Upscaler', name, 'dots < 60 per million, fine detail < 1.4x, diagonal < 0.25, flicker < 6 steps, color > 0.85, lifted < 5 L*', v['dots'] < 60 + own and max(rough, rough2) < 1.4 and max(lean, lean2) < 0.25 and grain < 6 and (v['chroma'] or 1) > 0.85 and v['lift'] < 5, v, [f])
+
+SETS = dict(rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers)
+start()
+if A.places and A.sets in ('all', 'motion'): sys.exit('motion needs a demo with --pose-log')
+for s in SETS if A.sets == 'all' else A.sets.split(','):
+    SETS[s]()
+bad = [r for r in results if r['ok'] is False]; print(f"{len(bad)} of {sum(r['ok'] is not None for r in results)} checks FAIL", flush=True)

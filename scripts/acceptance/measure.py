@@ -1,0 +1,131 @@
+"""What a person sees, in numbers: every measure takes finished pictures (8 bit sRGB) and works in L* (CIELAB lightness: about
+1 is the smallest step seen side by side), on blocks of 16 x 16 pixels, and answers with the WORST place, never a median: on Kamil's
+two pictures of the dark door a median says 0.1 while single patches jump by 25."""
+import numpy as np
+from PIL import Image
+
+N = 16
+
+def linear(im):
+    x = np.arange(256) / 255.0
+    lut = np.where(x < 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
+    return lut[np.asarray(im)]
+
+def blocks(im, n=N):
+    """Mean linear color of every block, (rows, columns, 3)."""
+    a = linear(im); h, w = a.shape[0] // n * n, a.shape[1] // n * n
+    return a[:h, :w].reshape(h // n, n, w // n, n, 3).mean((1, 3))
+
+W = np.array([0.2126, 0.7152, 0.0722], np.float32)
+
+def lightness(rgb, gain=1.0):
+    y = np.minimum((rgb @ W) * gain, 1)
+    return np.where(y > 0.008856, 116 * np.cbrt(y) - 16, 903.3 * y)
+
+def lab(rgb, gain=1.0):
+    m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]], np.float32)
+    x = np.minimum(rgb * gain, 1) @ m.T / [0.9505, 1, 1.089]
+    f = np.where(x > 0.008856, np.cbrt(np.maximum(x, 1e-9)), 7.787 * x + 16 / 116)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+def smooth(a, r=1):
+    """Mean over (2r+1)^2 blocks: a single noisy block is no spot."""
+    p = np.pad(a, [(r, r), (r, r)] + [(0, 0)] * (a.ndim - 2), 'edge'); k = 2 * r + 1; s = 0
+    for i in range(k):
+        for j in range(k): s = s + p[i:i + a.shape[0], j:j + a.shape[1]]
+    return s / k ** 2
+
+def dilate(m, r=1):
+    return smooth(m.astype(np.float32), r) > 1e-6
+
+def components(mask):
+    """Connected places of a mask: [(size, (row, column) of the middle, mask)], largest first."""
+    left = mask.copy(); out = []
+    while left.any():
+        seed = np.zeros_like(left); seed[tuple(np.argwhere(left)[0])] = True
+        while True:
+            grown = dilate(seed) & left
+            if (grown == seed).all(): break
+            seed = grown
+        left &= ~seed; at = np.argwhere(seed); out.append((int(seed.sum()), tuple(int(v) for v in at.mean(0)), seed))
+    return sorted(out, key=lambda c: -c[0])
+
+def spots(series, gain=1.0, still=None, step=3.0):
+    """Spots that come and go while nothing moves. For every block, how far its color travels over the series (after smoothing over 3 x 3
+    blocks, and without a change of the whole picture, which is the exposure's). still: the same from a run without the light under test;
+    where that moves too (leaves in the wind), it is taken off. Returns the worst travel in L*, how many blocks travel more than `step`,
+    how many separate spots that makes, and the map."""
+    labs = []
+    for rgb in series:
+        labs.append(smooth(lab(rgb, gain)))
+    s = np.stack(labs); s[..., 0] -= np.median((s[..., 0] - s[0, ..., 0]).reshape(len(s), -1), 1)[:, None, None]
+    d = s.max(0) - s.min(0); travel = np.sqrt(d[..., 0] ** 2 + (0.5 * d[..., 1]) ** 2 + (0.5 * d[..., 2]) ** 2)
+    if still is not None: travel = np.maximum(travel - 1.5 * dilate_max(still), 0)
+    c = components(travel > step)
+    return dict(worst=round(float(travel.max()), 1), blocks=int((travel > step).sum()), spots=sum(1 for n, _, _ in c if n >= 2),
+                at=[(p[1] * N, p[0] * N) for _, p, _ in c[:5]]), travel
+
+def dilate_max(a, r=1):
+    p = np.pad(a, r, 'edge'); k = 2 * r + 1
+    return np.max([p[i:i + a.shape[0], j:j + a.shape[1]] for i in range(k) for j in range(k)], 0)
+
+def sheet(images, path, columns=4, width=640, bright=2.5, labels=None, marks=()):
+    """The pictures side by side, brightened (gamma kept), to be looked at."""
+    from PIL import ImageDraw
+    out = []
+    for i, im in enumerate(images):
+        t = im.resize((width, im.height * width // im.width), Image.BOX).point([min(255, int(v * bright)) for v in range(256)] * 3); d = ImageDraw.Draw(t)
+        if labels: d.text((6, 6), str(labels[i]), fill=(255, 255, 0))
+        for x, y in marks: s = width / im.width; d.ellipse([x * s - 14, y * s - 14, x * s + 14, y * s + 14], outline=(0, 255, 255))
+        out.append(t)
+    w, h = out[0].size; s = Image.new('RGB', (w * min(columns, len(out)), h * -(-len(out) // columns)))
+    for i, t in enumerate(out): s.paste(t, (i % columns * w, i // columns * h))
+    s.save(path, quality=92)
+
+def heat(travel, path, top=12.0):
+    """The map of a measure: black 0, red half, yellow `top` L* and more."""
+    v = np.clip(travel / top, 0, 1); rgb = np.stack([np.clip(v * 2, 0, 1), np.clip(v * 2 - 1, 0, 1), 0 * v], -1)
+    Image.fromarray((rgb * 255).astype(np.uint8)).resize((travel.shape[1] * 6, travel.shape[0] * 6), Image.NEAREST).save(path)
+
+def moving(shot, settled):
+    """A picture taken in motion against the settled one from the same place, in L*: positive = brighter in motion. Whole picture, dark
+    third of the settled picture, outer tenth against the middle, and the worst place of about 5 x 5 blocks."""
+    a, b = lightness(smooth(shot, 2)), lightness(smooth(settled, 2)); d = a - b; h, w = d.shape
+    edge = np.ones_like(d, bool); edge[h // 10:-(h // 10), w // 10:-(w // 10)] = False; dark = b <= np.percentile(b, 33)
+    return dict(whole=round(float(d.mean()), 1), dark=round(float(d[dark].mean()), 1), edge=round(float(d[edge].mean() - d[~edge].mean()), 1),
+                darkest=round(float(np.percentile(d, 1)), 1), brightest=round(float(np.percentile(d, 99)), 1)), d
+
+def fine(im, settled, n=N):
+    """Small dots and grain (below a block): the spread of what is left inside each block after taking off the settled picture, in 8 bit
+    steps; the worst hundredth of the blocks."""
+    d = np.asarray(im, np.int16) @ W - np.asarray(settled, np.int16) @ W; h, w = d.shape[0] // n * n, d.shape[1] // n * n
+    b = d[:h, :w].reshape(h // n, n, w // n, n).transpose(0, 2, 1, 3).reshape(h // n, w // n, -1); s = b.std(2)
+    return round(float(np.percentile(s, 99)), 1), s
+
+def texture(im, n=64):
+    """Fine detail of every 64 x 64 block: (its strength in 8 bit steps, how much it leans to one diagonal, -1..1). Kamil's picture with FSR
+    has short dashes along one diagonal on the plain pillars; only the comparison with the picture without an upscaler tells them from stone."""
+    g = np.asarray(im, np.float32) @ W; d = np.clip(g - sum(np.roll(g, (i, j), (0, 1)) for i in range(-2, 3) for j in range(-2, 3)) / 25, -20, 20)
+    def c(dy, dx):
+        q = d * np.roll(d, (-dy, -dx), (0, 1)); h, w = q.shape[0] // n, q.shape[1] // n
+        return q[:h * n, :w * n].reshape(h, n, w, n).mean((1, 3))
+    v = np.maximum(c(0, 0), 0.25)
+    return np.sqrt(v), (c(1, 1) - c(1, -1)) / v
+
+def stripes(im, without):
+    """(how much stronger the fine detail got, how much further it leans to a diagonal): the worst twentieth of the blocks that are plain
+    without the upscaler."""
+    (a, la), (b, lb) = texture(im), texture(without); plain = b < np.percentile(b, 60)
+    return round(float(np.percentile((np.maximum(a, 1.5) / np.maximum(b, 1.5))[plain], 95)), 2), round(float(np.percentile(np.abs(la - lb)[plain & (a > 1)], 95)) if (plain & (a > 1)).sum() > 20 else 0.0, 2)
+
+def dots(im, settled, step=24):
+    """Single bright or dark pixels that the reference has not: count per million."""
+    g = np.asarray(im, np.float32) @ W; near = np.median(np.stack([np.roll(g, s, a) for a in (0, 1) for s in (-2, 2)]), 0)
+    q = np.asarray(settled, np.float32) @ W; far = np.median(np.stack([np.roll(q, s, a) for a in (0, 1) for s in (-2, 2)]), 0)
+    top = dilate_max(np.abs(q - far), 1)
+    return round(float(((np.abs(g - near) > step) & (top < step / 2)).mean() * 1e6), 1)
+
+def gray(rgb, reference):
+    """Washed out walls: color (chroma) and contrast of the picture against the reference, 1 = the same; the worst tenth of the places."""
+    a, b = lab(smooth(rgb)), lab(smooth(reference)); ca, cb = np.hypot(a[..., 1], a[..., 2]), np.hypot(b[..., 1], b[..., 2]); m = (cb > 6) & (b[..., 0] > 8)
+    return dict(chroma=round(float(np.percentile(ca[m] / cb[m], 10)), 2) if m.sum() > 50 else None, lift=round(float(np.percentile((a - b)[..., 0], 95)), 1))
