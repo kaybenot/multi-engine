@@ -162,10 +162,10 @@ def night():
 
 def scene_light(im, ev):
     """Luminance in cd/m2 of every 32 x 32 block, from a picture at a fixed exposure with the Neutral curve (which is a straight line up to
-    three quarters of white, less a small toe: both undone here). None where the picture is too dark or too bright to say."""
+    three quarters of white, less a small toe: both undone here). 0 where the picture is too dark to say, None where a pixel is too bright."""
     a = m.linear(im); low = a.min(2); toe = np.where(low < 0.04, np.sqrt(np.maximum(low, 0) / 6.25) - low, 0.04)[..., None]; n = 32
     h, w = a.shape[0] // n, a.shape[1] // n; top = a[:h * n, :w * n].max(2).reshape(h, n, w, n).max((1, 3)); v = ((a + toe) @ m.W)[:h * n, :w * n].reshape(h, n, w, n).mean((1, 3))
-    return np.where((v < 0.012) | (top > 0.74), np.nan, v * 1.2 * 2.0 ** ev)
+    return np.where(top > 0.74, np.nan, np.where(v < 0.012, 0, v * 1.2 * 2.0 ** ev))
 def truth():
     """The light against a path tracer's picture of the same place (truth.npz, made in the cloud: the demo's geometry with every
     material's average color, sun and sky as at noon). Sunlit places, which no GI method changes much, give the scale."""
@@ -175,7 +175,7 @@ def truth():
     for view in ('arcade', 'tree', 'gallery'):
         do(settings(**HIGH, gi=3, giQuality=1, fog=0) + plain + ',exposure.minEV=17,exposure.maxEV=17,' + pose(VIEWS[view])); wait(9); L = scene_light(shot()[0], 17); t = known[view]; h, w = L.shape
         n = np.asarray(Image.fromarray(t).resize((w, h), Image.BOX)); low, high = (np.asarray(Image.fromarray(f).resize((w, h), Image.BOX)) for f in (-m.dilate_max(-t), m.dilate_max(t)))
-        even = (n > 0.3 * known['sunlit']) & (low > 0.6 * n) & (high < 1.6 * n) & np.isfinite(L); fit.append(L[even] / n[even]); print('scale from', view, int(even.sum()), 'blocks', np.percentile(fit[-1], [10, 50, 90]).round() if even.sum() else '', flush=True)
+        even = (n > 0.3 * known['sunlit']) & (low > 0.6 * n) & (high < 1.6 * n) & (L > 0); fit.append(L[even] / n[even]); print('scale from', view, int(even.sum()), 'blocks', np.percentile(fit[-1], [10, 50, 90]).round() if even.sum() else '', flush=True)
     scale = float(np.median(np.concatenate(fit))); print('scale', scale, '(sun 110000 lux; 3.5 in the path tracer is light over pi: 10000 without the air)', flush=True)
     for view in ('arcade', 'tree', 'gallery', 'aisle', 'door'):
         t = np.kron(known[view], np.ones((1, 1)))
@@ -184,15 +184,16 @@ def truth():
             got = []
             for i, ev in enumerate((14, 11, 8, 5, 2)):
                 do(settings(**HIGH, gi=gi, giQuality=q, fog=0) + plain + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(VIEWS[view])); wait(9 if i == 0 else 3.5); got.append(scene_light(shot()[0], ev))
-            with np.errstate(all='ignore'): demo = np.nanmean(np.stack(got), 0)
+            # 0 only where even the longest exposure stayed dark; None where every exposure was too dark or had a pixel cut off (sun between leaves)
+            with np.errstate(all='ignore'): g = np.stack(got); demo = np.where(got[-1] == 0, 0, np.nanmean(np.where(g > 0, g, np.nan), 0))
             h, w = demo.shape; ref = np.asarray(Image.fromarray(t.astype(np.float32)).resize((w, h), Image.BOX))
             np.save(path(f'light {called(gi, q)} {view}', '.npy'), demo.astype(np.float32))
-            shade = ref < 0.1 * known['sunlit']; a, b = m.smooth(np.nan_to_num(demo, nan=0)), m.smooth(ref * scale); d = np.log2(np.maximum(a, 0.05) / np.maximum(b, 0.05)); use = shade & (b > 0.3)
-            if use.sum() < 30: note('Against the path tracer', f'{called(gi, q)}, {view}', '', True, dict(blocks=int(use.sum()), median_light=float(np.median(b))), control=True); continue
-            v = dict(middle=round(float(np.median(d[use])), 2), darkest_tenth=round(float(np.percentile(d[use], 10)), 2), brightest_tenth=round(float(np.percentile(d[use], 90)), 2), blocks=int(use.sum()))
+            shade = ref < 0.1 * known['sunlit']; a, b = m.smooth(np.nan_to_num(demo, nan=0)), m.smooth(ref * scale); d = np.log2(np.maximum(a, 0.05) / np.maximum(b, 0.05)); lit = shade & (b > 0.3); use = lit & ~m.dilate(~np.isfinite(demo)); read = float(use.sum() / max(lit.sum(), 1))
+            if use.sum() < 30: note('Against the path tracer', f'{called(gi, q)}, {view}', 'readable at all', lit.sum() < 30, dict(blocks=int(use.sum()), shaded=int(lit.sum())), control=not gi or lit.sum() < 30); continue
+            v = dict(middle=round(float(np.median(d[use])), 2), darkest_tenth=round(float(np.percentile(d[use], 10)), 2), brightest_tenth=round(float(np.percentile(d[use], 90)), 2), blocks=int(use.sum()), read=round(read * 100))
             f, g = path(f'truth {called(gi, q)} {view}', '.jpg'), path(f'truth {called(gi, q)} {view}', '-map.png'); show = lambda x: Image.fromarray((np.clip(np.nan_to_num(x) / (np.percentile(b, 70) * 2.5 + 1e-6), 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)).convert('RGB').resize((w * 12, h * 12), Image.NEAREST)
             m.sheet([show(a), show(b)], f, 2, w * 12, 1.0, ['demo', 'path tracer']); e = np.where(use, np.clip(d / 3, -1, 1), 0); Image.fromarray((np.stack([0.5 + e / 2, 0.5 - np.abs(e) / 2, 0.5 - e / 2], -1) * 255).astype(np.uint8)).resize((w * 8, h * 8), Image.NEAREST).save(g)
-            note('Against the path tracer', f'{called(gi, q)}, {view}', 'in the shade, stops: middle within 0.7, the darkest and brightest tenth within 1.5', abs(v['middle']) < 0.7 and v['darkest_tenth'] > -1.5 and v['brightest_tenth'] < 1.5, v, [f, g], control=not gi)
+            note('Against the path tracer', f'{called(gi, q)}, {view}', 'in the shade, stops: middle within 0.7, the darkest and brightest tenth within 1.5; at least 60 % of it readable', read >= 0.6 and abs(v['middle']) < 0.7 and v['darkest_tenth'] > -1.5 and v['brightest_tenth'] < 1.5, v, [f, g], control=not gi)
     do('exposure.minEV=5,exposure.maxEV=14.5,exposure.compensation=0.7,colorAdjustments.contrast=4,colorAdjustments.saturation=5,vignette.intensity=0.18'); wait(2)
 
 def sharp(im):  # the fine detail of every 32 x 32 block
