@@ -107,6 +107,7 @@ private:
     void switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift, float (&out)[8][4]);
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update
+    uint32_t freshUntil_ = 0;        // tick_
     bool wasComplete_ = false;       // the scene, then
     std::vector<Guide> guides_;
     size_t nextGuide_ = 0;

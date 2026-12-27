@@ -41,6 +41,7 @@ constexpr float kPatchReach = 3.0f;       // patches: what a pixel sees is made 
 constexpr uint32_t kSweepParts = 32;      // the whole table in so many frames
 constexpr uint32_t kFramesAwake = 120;    // after something moved: the light between the walls goes a bounce at a time
 constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
+constexpr uint32_t kFramesFresh = 120;    // after a cut: everything is new and may cost more
 constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing looked after it
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
@@ -57,7 +58,7 @@ struct PatchQuality {
     float looks;     // most of them a frame, of four rays each: what asks for more waits its turn
     float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 6, 4, 60000, 2}, {24, 16, 64, 8, 2, 60000, 1.5f}, {16, 24, 64, 12, 2, 60000, 1}};
+constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 6, 4, 16000, 2}, {24, 16, 64, 8, 2, 24000, 1.5f}, {16, 24, 64, 12, 2, 40000, 1}};
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -374,6 +375,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     if (v->updates && ((updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) || (scene_.complete() && !wasComplete_))) clear_ = true;
     if (v->updates) wasComplete_ = scene_.complete();
     v->clear = clear_;
+    if (clear_ || in.cut) freshUntil_ = tick_ + kFramesFresh;
     if (v->updates) {
         updated_ = device_->frameNumber();
         ++tick_;
@@ -418,7 +420,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     const uint32_t table[4] = {placeCount_ - 1, listSize_ / 2, tick_, kFramesKept}, counts[4] = {lit, tick_ & 1u, sweepAt_, listSize_};
     std::copy_n(table, 4, p.table);
     std::copy_n(counts, 4, p.counts);
-    set4(p.patches, pq.rays, pq.firstRays, pq.looks, kMostLooks);
+    set4(p.patches, pq.rays, pq.firstRays, static_cast<int32_t>(freshUntil_ - tick_) > 0 ? 0.9f * kMostLooks : pq.looks, kMostLooks);
     // (with ambient occlusion on, that darkens what is smaller than a patch, and calmer than a ray per pixel; both would do it twice)
     set4(p.patches2, f.ambientOcclusion ? 0.0f : std::clamp(cache.smallDetail, 0.0f, 1.0f), pq.steps, kGuidedShare, v->updates ? 1 : 0);
 

@@ -54,7 +54,8 @@ static const int LIVE_AROUND = 2;             // patches to either side csPatchF
 static const float LIVE_GUIDE = 0.98;  // how much of what a direction sent is still known after a ray that way
 static const float LIVE_WIDE = 32.0;  // the light of rare bright rays goes from patch to patch about as many times
 static const float LIVE_RARE_FRAMES = 512.0;  // what rare bright rays bring is averaged over so many updates
-static const float LIVE_RAREST = 1000.0;  // and one update of a patch that knows its light brings at most so many times that
+static const float LIVE_RAREST = 64.0;  // and one update of a patch that knows its light brings at most so many times that
+static const float LIVE_FAINT = 0.002;  // light on a surface that the eye, as open as it is now, just sees
 static const float LIVE_LONG = 4.0;  // a patch whose light stays averages so many times what it needs to rest
 static const float LIVE_SHOWN_FRAMES = 6.0;   // what pixels see follows over so many updates
 // Frames of the average that notices changes. A patch with few rays has to look longer: it would take rare bright rays for a lamp and
@@ -216,23 +217,58 @@ void csPatchArguments(uint3 id : SV_DispatchThreadID)
     livePatchWork[1] = 0;
 }
 
+// What the pixels of a group ask for: hundreds in a row want the same patch, and looking for it is most of the work.
+struct AskedHere
+{
+    int3 cell;
+    uint what;  // level and face, all ones: nothing
+    float3 at;
+};
+groupshared AskedHere askedHere[64];
+
+// Whether the pixel at a step from this one asks for the same patch from the same surface.
+bool patchAsksToo(uint2 local, int2 step, AskedHere mine, float near)
+{
+    const int2 other = int2(local) + step;
+    if (any(other < 0))
+        return false;
+    const AskedHere its = askedHere[other.y * 8 + other.x];
+    return its.what == mine.what && all(its.cell == mine.cell) && distance(its.at, mine.at) < near;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csPatchAsk(uint3 id : SV_DispatchThreadID)
+void csPatchAsk(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID)
 {
     // (Every pixel: with one out of 16, what a moving camera uncovers had no patches in time and showed up to twice too bright.)
-    if (any(id.xy >= uint2(lp.low.xy)))
-        return;
+    AskedHere mine;
+    mine.cell = 0;
+    mine.what = LIVE_NONE;
+    mine.at = 0.0;
     LivePixel px;
-    if (!livePixel(min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
-        return;
     LiveRandom random = liveRandom(id.x | (id.y << 16), lp.table.z ^ 0x3C3C3C3Cu);
+    uint level = 0, face = 0;
+    float size = 0.0;
+    if (all(id.xy < uint2(lp.low.xy)) && livePixel(min(int2(id.xy) * int(lp.trace.w), int2(lp.full.xy) - 1), px))
+    {
+        level = patchLevel(px.depth, random.next());
+        size = liveSize(level);
+        face = liveFace(px.normal);
+        mine.at = px.origin + lp.shift.xyz;
+        mine.cell = int3(floor(mine.at / size));
+        mine.what = level * 8 + face;
+    }
+    askedHere[local.y * 8 + local.x] = mine;
+    GroupMemoryBarrierWithGroupSync();
+    if (mine.what == LIVE_NONE)
+        return;
+    const float near = 0.25 * size;
+    if (patchAsksToo(local.xy, int2(-1, 0), mine, near) || patchAsksToo(local.xy, int2(0, -1), mine, near) || patchAsksToo(local.xy, int2(-1, -1), mine, near) ||
+        patchAsksToo(local.xy, int2(-2, 0), mine, near) || patchAsksToo(local.xy, int2(0, -2), mine, near))
+        return;
     const bool now = lp.patches2.w > 0.5;
-    const uint level = patchLevel(px.depth, random.next());
-    const float size = liveSize(level);
-    const float3 at = px.origin + lp.shift.xyz;
-    const int3 cell = int3(floor(at / size));
-    const uint face = liveFace(px.normal);
+    const float3 at = mine.at;
+    const int3 cell = mine.cell;
     for (uint side = 0; side < LIVE_SIDES; ++side)
     {
         uint bucket;
@@ -251,7 +287,7 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
             if (liveSees(known, place, px.origin, px.normal))
             {
                 // (its spot has no surface any more, or never had one: this one here will do. Once: small things are in no ray scene)
-                if (known.spare == LIVE_LOST && random.next() < 1.0 / 32.0)
+                if (known.spare == LIVE_LOST && random.next() < 1.0 / 4.0)
                 {
                     livePlaces[place].anchor = at;
                     livePlaces[place].normal = livePackNormal(px.normal);
@@ -311,11 +347,14 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
 // How many looks a patch gets. More rays for a patch that is new, or its first frames stay as a stain for a while, and for a large one,
 // which many rays ask. When all together want more than there is time for, each gets less: a new hall, where every patch is new, fills
 // evenly.
-uint patchLooks(float known, float size)
+float patchWants(float known, float size)
 {
     const float more = known < 16.0 ? 6.0 : size > 3.9 * lp.cache.x ? 2.0 : 1.0;
-    const float looks = (known < 1.0 ? lp.patches.y : lp.patches.x * more) / float(LIVE_LOOK);
-    return uint(clamp(looks * min(lp.patches.z / max(float(livePatchWork[2]), 1.0), 1.0), 1.0, 63.0));
+    return clamp((known < 1.0 ? lp.patches.y : lp.patches.x * more) / float(LIVE_LOOK), 1.0, 63.0);
+}
+uint patchLooks(float known, float size)
+{
+    return uint(max(patchWants(known, size) * min(lp.patches.z / max(float(livePatchWork[2]), 1.0), 1.0), 1.0));
 }
 
 // What patches need of rays this frame, four at a time ("looks"): each look is a thread of csPatchShoot. A patch that shot all of its
@@ -334,7 +373,7 @@ void csPatchPlan(uint3 id : SV_DispatchThreadID)
     const float size = livePlaces[place].size;
     const uint looks = patchLooks(known, size);
     uint at;
-    InterlockedAdd(livePatchWork[1], uint(float(looks) * max(float(livePatchWork[2]) / lp.patches.z, 1.0) + 0.5));
+    InterlockedAdd(livePatchWork[1], uint(patchWants(known, size)));
     InterlockedAdd(livePatchWork[0], looks, at);
     const uint most = uint(lp.patches.w);
     const bool fits = at + looks <= most;
@@ -570,7 +609,10 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         const float part = most / now.y.x;
         // (A sunlit leaf seen by a single ray can bring thousands of times the light there is, and colored a whole wall for half a minute.
         // Once the guide knows the way there, rays go often and none weighs as much. While something changes nothing is held back.)
-        const float limit = known < 16.0 || liveAwake(m.anchor) ? 1.0 : min(LIVE_RAREST * 0.5 * most / (now.y.x - most), 1.0);
+        // (A patch that shows nothing counts as one the eye can just see: a multiple of nothing would keep it black for good. A hall fills
+        // with light bounce by bounce, and folds of cloth were past their first updates before any had come.)
+        const float least = LIVE_FAINT / max(meFrame.exposure.x, 1e-9);
+        const float limit = known < 16.0 || liveAwake(m.anchor) ? 1.0 : min(LIVE_RAREST * max(0.5 * most, least) / (now.y.x - most), 1.0);
         rare.y = now.y * ((1.0 - part) * limit);
         rare.cocg = now.cocg * ((1.0 - part) * limit);
         now.y *= part;
@@ -761,19 +803,29 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
         const uint larger = patchAt(from, from, n, min(level + up, 15u));
         if (larger == LIVE_NONE || larger == place)
             continue;
-        const PatchLight l = patchRead(livePatches[larger]);
-        const float w = min(patchFrames(livePatches[larger]) / 16.0, 1.0);
+        // (never through a wall thinner than the larger one is large)
+        const LivePlace its = livePlaces[larger];
+        const float3 there = its.anchor - lp.shift.xyz, facing = liveUnpackNormal(its.normal);
+        if (!liveClear(from + n * (0.1 * m.size), there + facing * (0.1 * m.size)))
+            continue;
+        const LivePatch q = livePatches[larger];
+        // (its light as it is shown: smoothed with its own neighbours already, and calmer than what it found itself)
+        PatchLight l = patchShown(q);
+        const float w = min(patchFrames(q) / 16.0, 1.0);
+        if (q.wideKnown != 0)
+        {
+            const PatchLight e = patchUnpack(q.wide, q.wideChroma);
+            const float theirs = max(l.y.x, 1e-9), alike = 2.0 * min(shown, theirs) / max(shown, theirs);
+            wide.y += e.y * alike;
+            wide.cocg += e.cocg * alike;
+            wides += alike;
+            l.y -= e.y * saturate(l.y.x / max(e.y.x, 1e-9));
+            l.cocg -= e.cocg;
+        }
         sum.y += l.y * w;
         sum.cocg += l.cocg * w;
         sum.open += l.open * w;
         weights += w;
-        if (livePatches[larger].wideKnown == 0)
-            continue;
-        const PatchLight e = patchUnpack(livePatches[larger].wide, livePatches[larger].wideChroma);
-        const float its = max(patchShown(livePatches[larger]).y.x, 1e-9), alike = 2.0 * min(shown, its) / max(shown, its);
-        wide.y += e.y * alike;
-        wide.cocg += e.cocg * alike;
-        wides += alike;
     }
     sum.y /= weights;
     sum.cocg /= weights;
