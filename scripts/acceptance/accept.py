@@ -134,7 +134,7 @@ def motion():
             if not values: continue
             w = {k: (min if k in ('whole', 'dark', 'darkest') else max)((v[k] for v in values)) for k in values[0]}
             level = [v['dark'] for v in values]; w['pumping'] = round(max(level) - min(level), 1); w['edge'] = max((v['edge'] for v in values), key=abs)
-            file = path(name, '-motion.jpg'); m.sheet(pairs, file, 2, 1100, bright=1.8, labels=sum([[f'moving {json.dumps(v)}', 'settled'] for v in values], [])); worst = int(np.argmax([np.abs(d).max() for d in maps])); hm = path(name, '-motion-map.png'); m.heat(np.abs(maps[worst]), hm)
+            file = path(name, '-motion.jpg'); m.sheet(pairs, file, 2, 1100, labels=sum([[f'moving {json.dumps(v)}', 'settled'] for v in values], [])); worst = int(np.argmax([np.abs(d).max() for d in maps])); hm = path(name, '-motion-map.png'); m.heat(np.abs(maps[worst]), hm)
             if not gi: base = w; note('Motion', name, '', True, w, [file, hm], control=True); continue
             b = base or {k: 0 for k in w}
             ok = dict(dark=w['dark'] > b['dark'] - 3, darkest=w['darkest'] > b['darkest'] - 8, brightest=w['brightest'] < b['brightest'] + 8, edge=abs(w['edge']) < abs(b['edge']) + 2, pumping=w['pumping'] < b['pumping'] + 3, grain=w['grain'] < b['grain'] + 3)
@@ -149,7 +149,7 @@ def night():
             do(settings(time=0, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(10); do(settings(time=3, gi=gi, giQuality=q)); series = []
             for s in (2, 5, 10): wait(s - (series[-1][0] if series else 0)); series.append((s, shot()[0]))
             do(settings(time=3, gi=0, giQuality=q)); wait(4); do(settings(time=3, gi=gi, giQuality=q)); wait(16); ref = shot()[0]
-            d = {s: m.moving(m.blocks(im), m.blocks(ref))[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, bright=1.5, labels=['2 s', '5 s', '10 s', 'night from the start'])
+            d = {s: m.moving(m.blocks(im), m.blocks(ref))[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, labels=['2 s', '5 s', '10 s', 'night from the start'])
             note('Noon to night', name, 'after 5 s: whole picture 3 L*, worst place 8', abs(d[5]['whole']) < 3 and d[5]['brightest'] < 8 and d[5]['darkest'] > -8, d, [file])
 
 def scene_light(im, ev):

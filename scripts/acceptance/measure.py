@@ -72,9 +72,11 @@ def dilate_max(a, r=1):
     p = np.pad(a, r, 'edge'); k = 2 * r + 1
     return np.max([p[i:i + a.shape[0], j:j + a.shape[1]] for i in range(k) for j in range(k)], 0)
 
-def sheet(images, path, columns=4, width=640, bright=2.5, labels=None, marks=()):
+def sheet(images, path, columns=4, width=640, bright=None, labels=None, marks=()):
     """The pictures side by side, brightened (gamma kept), to be looked at."""
     from PIL import ImageDraw
+    if bright is None:  # by the first picture: its middle to a well visible gray, never darker than it is
+        bright = min(8.0, max(1.0, 95.0 / max(float(np.median(np.asarray(images[0].resize((160, 90), Image.BOX)) @ W)), 1.0)))
     out = []
     for i, im in enumerate(images):
         t = im.resize((width, im.height * width // im.width), Image.BOX).point([min(255, int(v * bright)) for v in range(256)] * 3); d = ImageDraw.Draw(t)
