@@ -492,6 +492,7 @@ private:
         bool lightRecords = false;     // an opaque item brings its own light (DrawItem::light)
         bool surfaceLightsDrawn = false;  // the pass Surface Lights of this view
         size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
+        uint32_t gbufferTypes = 0;     // their material types (LightingPathFrame::surfaceTypes)
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
         size_t sharedMaterialOffset = 0;   // the block bound for draws whose instances say which material they have
@@ -897,6 +898,7 @@ private:
     // Fills sorted_ in drawing order: opaque items, those the lighting path draws first (when `deferred`), then transparent ones.
     struct SortedCounts {
         size_t opaque = 0, gbuffer = 0;
+        uint32_t gbufferTypes = 0;  // the material types of those the lighting path draws (LightingPathFrame::surfaceTypes)
     };
     SortedCounts sortItems(std::span<const DrawItem> items, const Vec3& eye, bool deferred);
     std::vector<uint32_t> changedKeys_, mergedOrder_;  // scratch of sortItems

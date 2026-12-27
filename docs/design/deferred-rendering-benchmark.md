@@ -91,3 +91,22 @@ With MSAA the deferred path pays for a G-buffer of four samples: 0.2 to 1.4 ms m
 | MSAA 4x with GTAO, SSR, contact shadows | 0.631, 3515 pixels | 0.634, 3525 pixels |
 
 Both paths are equally far from the supersampled picture. The second row leaves out the pixels around alpha-clipped objects, which the effects see only in the deferred path.
+
+## Leaves and curtains
+
+What it is worth to have the material type *Leaves* in the G-buffer ([design](deferred-rendering.md#36-leaves)): Intel's Sponza with curtains, ivy and a tree (5.5 million triangles), one viewpoint, 2560 x 1440, RTX 3070. The whole frame on the GPU, median in ms. *Before*, these materials were lit forward in both paths. The two engine versions also differ in the sun's shadow filter, which made Forward+ 0.3 to 2 ms faster.
+
+| Setup | Deferred, before | Deferred | Clustered forward, before | Clustered forward |
+|---|---|---|---|---|
+| noon, Low, no anti-aliasing | 7.9 | **4.3** | 7.8 | 7.4 |
+| the same with screen-space GI (Low) | 11.2 | **6.5** | 11.1 | 10.9 |
+| noon, High, TAA | 13.6 | **8.8** | 13.8 | 13.2 |
+| the same with screen-space GI (Medium) | 16.7 | **10.2** | 16.9 | 15.4 |
+| night, 22 lamps, Low, no anti-aliasing | 10.7 | **5.1** | 10.6 | 9.5 |
+| the same with screen-space GI (Low) | 14.4 | **7.2** | 14.0 | 12.7 |
+| night, High, TAA | 17.1 | **10.1** | 17.6 | 15.9 |
+| the same with screen-space GI (Medium) | 20.3 | **11.6** | 20.9 | 18.9 |
+| noon, Low, MSAA 2x | | **6.2** | | 8.1 |
+| the same with screen-space GI (Low) | | **9.1** | | 11.9 |
+
+At night with High and screen-space GI the forward opaque pass went from 11.0 ms to nothing. The G-buffer takes 1.7 ms in its place (0.5 before), Deferred Lighting 3.5 (1.9 before). Leaves drawn as standard surfaces, without light through them, would save another 0.3 to 1.1 ms: that is what their own lighting costs.

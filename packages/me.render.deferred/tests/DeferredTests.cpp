@@ -108,8 +108,12 @@ void testEligibility() {
     s.state.depthTest = DepthTest::Always;
     CHECK(!gbufferEligible(s));  // relies on the forward pass's order
     s.state.depthTest = DepthTest::LessEqual;
-    s.state.surface = SurfaceType::Skin;
-    CHECK(!gbufferEligible(s));  // the G-buffer has no room for what a material type adds
+    for (const SurfaceType type : {SurfaceType::Skin, SurfaceType::ClearCoat, SurfaceType::Cloth, SurfaceType::Glass}) {
+        s.state.surface = type;
+        CHECK(!gbufferEligible(s));  // the G-buffer has no room for what these material types add
+    }
+    s.state.surface = SurfaceType::Leaves;
+    CHECK(gbufferEligible(s));
     s.state.surface = SurfaceType::Standard;
     CHECK(gbufferEligible(s));
     s.state.depthWrite = false;
@@ -235,6 +239,32 @@ void testPacking() {
         GBufferSurface in, out;
         in.highlight = h;
         CHECK(decodeGBuffer(encodeGBuffer(in), out) && near(out.highlight, h, 0.5f / kHighlightSteps + 1e-6f));
+    }
+    // leaves: what they let through in place of the emission, exact unless they glow
+    {
+        GBufferSurface in, out;
+        in.leaves = true;
+        in.through = {0.7f, 0.05f, 1.5f};
+        in.metallic = 0.25f;
+        in.highlight = 1.0f;
+        CHECK(decodeGBuffer(encodeGBuffer(in), out) && out.leaves);
+        CHECK(near(out.through.x, 0.7f, 0.001f) && near(out.through.y, 0.05f, 0.0001f) && near(out.through.z, 1.5f, 0.001f));
+        CHECK(out.emission.x == 0.0f && near(out.metallic, 0.25f, 1.0f / 64.0f) && out.highlight == 1.0f);
+        in.through = {0, 0, 0};
+        CHECK(decodeGBuffer(encodeGBuffer(in), out) && out.leaves && out.through.x == 0.0f);
+        float worstGlow = 0.0f, worstThrough = 0.0f;
+        for (float e = 1e-4f; e < 60000.0f; e *= 1.37f)
+            for (float t = 0.0f; t <= 1.0f; t += 0.05f) {
+                in.emission = {e, 0.0f, e * 0.01f};
+                in.through = {t, 1.0f - t, 1.0f};
+                CHECK(decodeGBuffer(encodeGBuffer(in), out) && out.leaves);
+                worstGlow = std::max(worstGlow, std::fabs(out.emission.x / e - 1.0f));
+                worstThrough = std::max({worstThrough, std::fabs(out.through.x - t), std::fabs(out.through.y - 1.0f + t)});
+                CHECK(out.emission.y == 0.0f && out.through.z == 1.0f);
+            }
+        std::printf("  glowing leaves: emission within %.1f %%, what they let through within %.3f\n", worstGlow * 100.0f, worstThrough);
+        CHECK(worstGlow < 0.007f && worstThrough < 0.07f);
+        CHECK(!decodeGBuffer(clearedGBuffer(), out));
     }
 }
 

@@ -678,7 +678,7 @@ int main(int argc, char** argv) {
     bool noPrepass = false;
     bool lean = true;
     int msaa = 0;
-    int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
+    int ssgi = -1;  // --ssgi [1..4]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     int live = 0;   // --live [1..3]: light found with rays (docs/design/live-light.md) in every scene at this quality; --live-sun: the sun's shadows too
     bool liveSun = false;
     int surfaceCache = 0;  // --surface-cache [1..3] (docs/design/surface-cache-gi.md); --own-tree: without the card's ray tracing units
@@ -734,7 +734,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--clip-leaves") == 0) clipLeaves = true;
         else if (std::strcmp(argv[i], "--ssgi") == 0) {
             ssgi = 3;
-            if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 3);
+            if (i + 1 < argc && argv[i + 1][0] != '-') ssgi = std::clamp(std::atoi(argv[++i]), 0, 4);
         }
         else if (std::strcmp(argv[i], "--live") == 0) {
             live = 2;
@@ -760,7 +760,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|rooms|road|plants|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..3]] [--surface-cache [1..3]] [--own-tree] [--live [1..3]] [--live-sun] [--cascades N] [--copies dense|thin|off] [--small-leaves] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|rooms|road|plants|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..4]] [--surface-cache [1..3]] [--own-tree] [--live [1..3]] [--live-sun] [--cascades N] [--copies dense|thin|off] [--small-leaves] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }

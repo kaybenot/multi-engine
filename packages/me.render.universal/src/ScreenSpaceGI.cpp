@@ -52,9 +52,10 @@ void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
 ScreenSpaceGI::Quality ScreenSpaceGI::qualityFor(uint32_t level) {
     Quality q;
     switch (level) {
-        case 1: q = {4, 1, 6, 3, 30}; break;   // Low: quarter resolution in each axis, three filter steps
-        case 2: q = {2, 1, 8, 4, 30}; break;   // Medium: half resolution, one direction, four filter steps
-        default: q = {2, 2, 8, 4, 30}; break;  // High: half resolution, two directions, four filter steps
+        case 1: q = {4, 1, 6, 3, 30}; break;   // Low: quarter resolution in each axis, one direction, three filter steps
+        case 2: q = {4, 1, 8, 4, 30}; break;   // Medium: more samples, four filter steps
+        case 3: q = {4, 2, 8, 4, 30}; break;   // High: two directions
+        default: q = {2, 2, 8, 4, 30}; break;  // Ultra: half resolution in each axis (four times the pixels)
     }
     return q;
 }

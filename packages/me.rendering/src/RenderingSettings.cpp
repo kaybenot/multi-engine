@@ -234,7 +234,7 @@ GlobalIlluminationChoice globalIlluminationOf(const EnvironmentSettings& env, co
 QualityLevel withQualityOverrides(const QualityLevel& level) {
     QualityLevel q = level;
     if (shadowOverrides().ambientOcclusion >= 0) q.ambientOcclusion = shadowOverrides().ambientOcclusion != 0;
-    if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 3);
+    if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 4);
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
     if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 3);
     if (shadowOverrides().giMethod >= 0) q.giMethod = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().giMethod), kGiMethods - 1);
@@ -347,7 +347,7 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     jsonRead(j, "ssgiQuality", ssgiQuality);
-    ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
+    ssgiQuality = std::min<uint32_t>(ssgiQuality, 4);
     jsonRead(j, "liveLightQuality", liveLightQuality);
     liveLightQuality = std::min<uint32_t>(liveLightQuality, 3);
     jsonRead(j, "surfaceCacheQuality", surfaceCacheQuality);
@@ -450,6 +450,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.fogSlices = 128;
     ultra.cloudsQuality = 3;
     ultra.waterQuality = 3;
+    ultra.ssgiQuality = 4;
     ultra.skyUpdateFrames = 2;
     ultra.contactShadowSteps = 16;
     ultra.lodPixelError = 0.5f;
