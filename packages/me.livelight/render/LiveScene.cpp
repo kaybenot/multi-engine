@@ -363,7 +363,8 @@ bool LiveScene::stillThere(const ShownList& shown) const {
 // What comes later, a few objects at a time, is something that moved: the patches around it wake.
 void LiveScene::seeWhetherComplete(size_t objects) {
     constexpr uint32_t kPatience = 240;  // frames: a mesh there is no memory for never comes
-    if (complete_ && replaced_ && stats_.waiting * 2 > objects) complete_ = false;
+    // (another map, or the same one after a while without rays: its structures were let go, and halls without walls are full of sky)
+    if (complete_ && stats_.waiting * 2 > objects) complete_ = false;
     if (complete_) return;
     ++incomplete_;
     if ((objects > 0 && stats_.waiting == 0) || (incomplete_ > kPatience && stats_.waiting * 10 <= objects)) {

@@ -39,6 +39,7 @@ constexpr float kPatchReach = 3.0f;       // patches: what a pixel sees is made 
 constexpr uint32_t kSweepParts = 32;      // the whole table in so many frames
 constexpr uint32_t kFramesAwake = 120;    // after something moved: the light between the walls goes a bounce at a time
 constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
+constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing looked after it
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
@@ -361,6 +362,9 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         clear_ = true;
         if (data && data->ground) data->ground->forget();
     }
+    // Nobody kept it up for a while (another way of lighting was chosen, and is no more): the day may be another one, and doors stand
+    // elsewhere. To begin anew takes less time than to forget.
+    if (v->updates && updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) clear_ = true;
     v->clear = clear_;
     if (v->updates) {
         updated_ = device_->frameNumber();

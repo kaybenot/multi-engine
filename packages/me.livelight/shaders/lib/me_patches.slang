@@ -610,7 +610,8 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
         wides += alike;
     }
     const PatchLight rare = patchUnpack(own.rare, own.rareChroma);
-    const float take = wides > 0.0 ? 1.0 / (liveAwake(m.anchor) ? 4.0 : LIVE_WIDE) : 1.0;
+    // (a new patch by what it finds itself, or a curtain that got its light from few rays stayed black for a second)
+    const float take = wides > 0.0 ? max(1.0 / (liveAwake(m.anchor) ? 4.0 : LIVE_WIDE), 1.0 / max(patchFrames(own), 1.0)) : 1.0;
     wides = max(wides, 1e-9);
     wide.y = lerp(wide.y / wides, rare.y, take);
     wide.cocg = lerp(wide.cocg / wides, rare.cocg, take);
