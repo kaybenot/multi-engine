@@ -410,6 +410,19 @@ struct LiveSurface
     bool moves;
 };
 
+// The triangle's normal at a hit, on the ray's side.
+float3 liveHitFace(LiveHit h, float3 direction)
+{
+    const LiveInstance i = liveInstances[h.instance];
+    let index = (uint*)(uint64_t(i.indices.x) | (uint64_t(i.indices.y) << 32));
+    let v = (float*)(uint64_t(i.vertices.x) | (uint64_t(i.vertices.y) << 32));
+    const uint a = index[h.triangle * 3] * LIVE_VERTEX, b = index[h.triangle * 3 + 1] * LIVE_VERTEX, c = index[h.triangle * 3 + 2] * LIVE_VERTEX;
+    const float3 pa = float3(v[a], v[a + 1], v[a + 2]), pb = float3(v[b], v[b + 1], v[b + 2]), pc = float3(v[c], v[c + 1], v[c + 2]);
+    const float3 area = cross(mul((float3x3)h.toWorld, pb - pa), mul((float3x3)h.toWorld, pc - pa));
+    const float3 face = dot(area, area) > 1e-20 ? normalize(area) : -direction;
+    return dot(face, direction) > 0.0 ? -face : face;
+}
+
 // cone: how wide the ray is at its hit, m (which mip of the textures).
 LiveSurface liveSurface(LiveHit h, float3 origin, float3 direction, float cone)
 {

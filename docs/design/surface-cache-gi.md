@@ -256,12 +256,13 @@ What is left there is light that still settles, not spots that come and go.
 
 **Cost.** On an RTX 3070 at 2560 x 1440, by the door, all of GI took 8.8 ms (*Low*) and 12.4 ms (*Medium*), 14 and 21 while the camera turned. Nearly all of it was one step: 6500 patches, each shooting its 12 to 72 rays one after another in one thread. So few threads leave most of the card idle, and all wait for the longest. Now `csPatchPlan` gives every patch its *looks* of four rays from one point, `csPatchShoot` runs a thread per look, and `csPatchUpdate` adds up what they found (80 bytes per look, 5 MB). When all patches together want more looks than the limit (16000, 24000 and 40000 for *Low*, *Medium* and *High*), each gets fewer, and never less than one. For 120 frames after a cut the limit is the whole list (59000): everything is new then, and with a small one the spots of the first two seconds are more than twice as many.
 
-RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a second, before the limit:
+RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a second:
 
 | | *Low* | *Medium* |
 |---|---|---|
 | a thread per patch | 8.8 ms, 14.2 ms | 12.4 ms, 21.4 ms |
 | a thread per look | 4.2 ms, 5.3 ms | 5.3 ms, 6.5 ms |
+| with the limit, neighbors ask once | 3.1 ms, 3.4 ms | 4.8 ms, 5.6 ms |
 
 **Black folds.** After a fresh start, folds of Sponza's curtains stayed black for seconds, and single round holes for minutes:
 
@@ -271,5 +272,13 @@ RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a
 - Without ray tracing units, a mesh's tree comes some frames after the mesh. Only then does the light change, so only then the patches around it wake.
 
 What the card showed next: with the limit of one update at 1000 times the light a patch shows, a wall beside sunlit cloth turned orange within
-half a minute, so it is 64 again. And a limit that is a multiple of what is shown keeps a patch that shows nothing black for good: folds of cloth
+half a minute, so it was 64 again. And a limit that is a multiple of what is shown keeps a patch that shows nothing black for good: folds of cloth
 were past their first updates before any light had bounced to them. Such a patch now counts as one the eye can just see (`LIVE_FAINT`).
+
+## 15. Woven cloth, and two starts that end in two places
+
+- **Color and brightness of rare light have limits of their own.** With 64 for both, the wall by the door stayed more than a stop darker after a start straight into the surface cache than after one with another method first: a patch that settled low could not take the rays it lives on. Brightness may now be 256 times what is shown, color 64 times; the rest takes the color of the light known there.
+- **A patch lies as the surface does.** The normal of a pixel has the threads of a woven cloth in it (the normal map). Rays that left along it went into the cloth's own surface and found darkness: black, ragged blots on Sponza's curtains. A patch now turns to the normal of the triangle that rays meet at its spot, as far as it stays on its side of the cell, and a direction into the surface is mirrored out of it.
+- **Rays of a patch start from one thing.** Their starts are spread over the cell, onto whatever surface is there. Beside the narrow red curtain a turquoise one hangs in the sun; its light, shown on red cloth, was the black hole. A start now has to be on the same object, facing the same way.
+
+The test scene in the cloud had smooth normals and showed none of this. Tilting the normals of its red cloth at random did.
