@@ -121,6 +121,16 @@ public:
 
     /// Waits until the GPU is done with the frame whose slot the next one takes, as beginFrame would. How long, in milliseconds.
     virtual double waitForFrame() { return 0; }
+
+    /// The wait of holdSubmits() in the last endFrame.
+    struct Held {
+        double ms = 0;        ///< how long (0: the GPU was done already)
+        int64_t untilNs = 0;  ///< when the GPU was done with the frame before (steady clock)
+    };
+    /// Hands a frame to the GPU only when it is done with the one before, so that nothing stands behind a present. False:
+    /// not possible here, or not needed.
+    virtual bool holdSubmits(bool /*on*/) { return false; }
+    virtual Held held() const { return {}; }
 };
 
 using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;

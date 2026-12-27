@@ -76,6 +76,12 @@ public:
     // Before pollEvents(): waits for the GPU as endFrame() would have to, so that the frame is made from input read after
     // the wait instead of before it. Returns how long it took in milliseconds (0: the GPU was not the limit).
     double waitForFrame();
+    // Frames are handed to the GPU one at a time: endFrame() waits for the end of the frame before right before it submits
+    // (recording still runs beside the GPU's work). A present needs the GPU for a moment, and with the next frame queued
+    // already it may get it only after that frame: two pictures reach the display together, then none for two frames.
+    // False when the graphics API does not do it. Without effect while a frame generator is active.
+    bool holdSubmits(bool on);
+    WindowBackend::Held held() const;  // the last endFrame()'s wait for that
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);
