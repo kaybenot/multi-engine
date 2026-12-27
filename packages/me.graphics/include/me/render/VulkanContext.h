@@ -60,6 +60,8 @@ public:
     void shutdown();
 
     // Returns false when there is nothing to draw into (minimized, swapchain being recreated).
+    // Before the input is read: the wait beginFrame() has to do anyway (AppWindow::waitForFrame). Milliseconds.
+    double waitForFrame();
     bool beginFrame(Frame& out);
     // Translates the frame's commands, then drawTarget records what goes on the swapchain image (a color attachment
     // meanwhile); submits both and presents. Only the second part waits for the image: the display may still show it,

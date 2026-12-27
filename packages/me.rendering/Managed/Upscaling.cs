@@ -125,7 +125,14 @@ public static class Upscaling
     public static string ActiveFrameGenerator => GetName(3) ?? "";
 
     /// <summary>
-    /// New frames per drawn frame now. The frame rate the player sees is the drawn one times this plus one.
+    /// Why the frames asked for with <see cref="GeneratedFrames"/> are not generated, in words for the player: nothing on
+    /// this computer can, the library did not start, a split screen. Empty when they are, or when none are asked for.
+    /// </summary>
+    public static string FrameGenerationProblem => GetName(4) ?? "";
+
+    /// <summary>
+    /// New frames per drawn frame now. The frame rate the player sees is the drawn one times this plus one; what the
+    /// display really got is <see cref="Stat.ShownFps"/>.
     /// </summary>
     public static int ActiveGeneratedFrames => NativeGeneratedFrames();
 

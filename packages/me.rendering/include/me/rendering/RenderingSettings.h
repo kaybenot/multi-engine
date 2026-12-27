@@ -361,6 +361,9 @@ struct UpscalingInfo {
 };
 void setUpscalingInfo(UpscalingInfo info);
 const UpscalingInfo& upscalingInfo();
+/// Why the generated frames that are asked for are not shown, in words for the player ("" they are, or none are asked for).
+void setFrameGenerationProblem(std::string problem);
+const std::string& frameGenerationProblem();
 
 /// A quality level with the player's overrides applied (global illumination, live light, anti-aliasing, upscaling).
 QualityLevel withQualityOverrides(const QualityLevel& level);

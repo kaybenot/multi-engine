@@ -118,11 +118,12 @@ extern "C" ME_EXPORT void meRenderingSetUpscaling(int32_t which, float value) {
     else if (which == 2) o.generatedFrames = whole;
 }
 // which: 0 the player's upscaler, 1 the player's frame generator (UTF-8, null = the quality level's; read: -1 = the level's),
-// 2 the upscaler in use, 3 the frame generator in use (only read).
+// 2 the upscaler in use, 3 the frame generator in use, 4 why the frames asked for are not generated (only read).
 extern "C" ME_EXPORT int32_t meRenderingGetUpscalingName(int32_t which, char* out, int32_t size) {
     const UpscalingOverrides& o = upscalingOverrides();
     if (which == 0) return o.upscaler ? copyText(*o.upscaler, out, size) : -1;
     if (which == 1) return o.frameGenerator ? copyText(*o.frameGenerator, out, size) : -1;
+    if (which == 4) return copyText(frameGenerationProblem(), out, size);
     return copyText(which == 2 ? upscalingInfo().upscaler : upscalingInfo().frameGenerator, out, size);
 }
 extern "C" ME_EXPORT void meRenderingSetUpscalingName(int32_t which, const char* name) {

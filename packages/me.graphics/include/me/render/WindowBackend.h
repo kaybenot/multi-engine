@@ -118,6 +118,9 @@ public:
     virtual bool setOffscreen(bool on, uint32_t /*width*/, uint32_t /*height*/) { return !on; }
     /// The last frame drawn offscreen as RGBA8 rows (waits for the GPU). False when there is none.
     virtual bool readOffscreen(std::vector<uint8_t>& /*rgba*/, uint32_t& /*width*/, uint32_t& /*height*/) { return false; }
+
+    /// Waits until the GPU is done with the frame whose slot the next one takes, as beginFrame would. How long, in milliseconds.
+    virtual double waitForFrame() { return 0; }
 };
 
 using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;

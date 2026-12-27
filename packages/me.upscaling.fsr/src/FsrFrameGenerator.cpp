@@ -101,6 +101,7 @@ VkResult FsrFrameGenerator::createSwapchain(VulkanContext& context, const VkSwap
                 : info.imageColorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB
                                                                                  : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
     failed_ = prepared_ = on_ = false;
+    presents_ = 0;
     logInfo("FSR Frame Generation: on, {}x{}", info.imageExtent.width, info.imageExtent.height);
     return VK_SUCCESS;
 }
@@ -214,7 +215,13 @@ void FsrFrameGenerator::prepare(rhi::Device& device, rhi::CommandList& cmd, cons
 VkResult FsrFrameGenerator::present(VulkanContext&, VkQueue queue, const VkPresentInfoKHR& info) {
     if (!prepared_ && on_) configure(false, {});  // a menu, a loading screen: only the drawn frames
     prepared_ = false;
-    return functions_.pOutQueuePresentKHR(queue, &info);
+    const VkResult r = functions_.pOutQueuePresentKHR(queue, &info);
+    if (functions_.pOutGetLastPresentCountFFXAPI) {  // (its thread presents a little later: these are of the frames before)
+        const uint64_t presents = functions_.pOutGetLastPresentCountFFXAPI(swapchain_);
+        FrameGeneration::instance().shown(static_cast<uint32_t>(presents - presents_));
+        presents_ = presents;
+    }
+    return r;
 }
 
 VkResult FsrFrameGenerator::acquire(VulkanContext& context, VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t* image) {

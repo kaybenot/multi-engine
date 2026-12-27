@@ -208,6 +208,12 @@ UpscalingInfo g_upscaling;
 void setUpscalingInfo(UpscalingInfo info) { g_upscaling = std::move(info); }
 const UpscalingInfo& upscalingInfo() { return g_upscaling; }
 
+namespace {
+std::string g_frameGenerationProblem;
+}
+void setFrameGenerationProblem(std::string problem) { g_frameGenerationProblem = std::move(problem); }
+const std::string& frameGenerationProblem() { return g_frameGenerationProblem; }
+
 ShadowOverrides& shadowOverrides() {
     static ShadowOverrides overrides;
     return overrides;
