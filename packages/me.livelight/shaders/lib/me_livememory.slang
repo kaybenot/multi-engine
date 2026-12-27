@@ -6,8 +6,8 @@
 #include "me_live.slang"
 #include "me_lightmemory.slang"
 
-[[vk::binding(21, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeGrid;
-[[vk::binding(22, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeDistances;  // meMemoryDistanceTexel
+[[vk::binding(23, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeGrid;
+[[vk::binding(24, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeDistances;  // meMemoryDistanceTexel
 
 static const uint MEMORY_RAYS = 64;
 static const uint MEMORY_CYCLE = 32;    // turns after which a probe's rays are the same again. The light it shows is the mean of a whole

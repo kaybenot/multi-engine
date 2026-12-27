@@ -251,3 +251,14 @@ In the cloud, at the same place (320 x 180, software renderer, picture brightene
 | now | 1.0 %, 11 L* | 1.3 %, 8 L* |
 
 What is left there is light that still settles, not spots that come and go.
+
+## 14. Rays side by side, and black folds of cloth
+
+**Cost.** On an RTX 3070 at 2560 x 1440, by the door, all of GI took 8.8 ms (*Low*) and 12.4 ms (*Medium*), 14 and 21 while the camera turned. Nearly all of it was one step: 6500 patches, each shooting its 12 to 72 rays one after another in one thread. So few threads leave most of the card idle, and all wait for the longest. Now `csPatchPlan` gives every patch its *looks* of four rays from one point, `csPatchShoot` runs a thread per look, and `csPatchUpdate` adds up what they found (80 bytes per look, 5 MB). When all patches together want more looks than the limit, each gets fewer.
+
+**Black folds.** After a fresh start, folds of Sponza's curtains stayed black for seconds, and single round holes for minutes:
+
+- A patch keeps the spot of the pixel that made it. When that lies a hair behind the cloth, every ray ends at once. Rays now start from the surface the ray scene has there, and a patch whose spot has none takes a new one once.
+- A fold has no patches beside it in its plane, so nothing helped a patch that found no light by itself. Now the larger patches at the spot count too, with their own light and not only the wide one.
+- While a map loads, the first objects make a whole scene, but not all of it. When it has stopped growing and is a quarter larger, light begins anew.
+- Without ray tracing units, a mesh's tree comes some frames after the mesh. Only then does the light change, so only then the patches around it wake.

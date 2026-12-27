@@ -11,7 +11,8 @@ struct MotionBlurParams  // must match MotionBlurParams in src/MotionBlur.cpp
     float4 output;           // xy = the picture, zw = 1 / size
     float4 depthSize;        // xy = the depth buffer, zw = 1 / size
     float4 depthToEye;       // raw depth -> view depth (meScreenEyeDepth)
-    float4 shutter;          // x = the shutter time over the last frame's, y = over the time since pastViewProj, z = the longest blur (pixels)
+    float4 shutter;          // x = the shutter time over the last frame's, y = over the time since pastViewProj, z = the longest blur (pixels),
+                             // w = over how many texels of the depth buffer the picture's edges are smooth
 };
 
 static const int ME_BLUR_TILE = 16;  // pixels of the picture per tile

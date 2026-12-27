@@ -26,6 +26,8 @@ me_add_package_rendering(
         surfacecache:csPatchSweep:compute:full
         surfacecache:csPatchArguments:compute:full
         surfacecache:csPatchAsk:compute:full
+        surfacecache:csPatchPlan:compute:full
+        surfacecache:csPatchShoot:compute:full
         surfacecache:csPatchUpdate:compute:full
         surfacecache:csPatchFilter:compute:full
         surfacecache:csPatchGather:compute:full
@@ -33,6 +35,8 @@ me_add_package_rendering(
         surfacecachetree:csPatchSweep:compute:full
         surfacecachetree:csPatchArguments:compute:full
         surfacecachetree:csPatchAsk:compute:full
+        surfacecachetree:csPatchPlan:compute:full
+        surfacecachetree:csPatchShoot:compute:full
         surfacecachetree:csPatchUpdate:compute:full
         surfacecachetree:csPatchFilter:compute:full
         surfacecachetree:csPatchGather:compute:full)

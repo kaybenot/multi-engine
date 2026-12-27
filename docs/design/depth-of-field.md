@@ -18,9 +18,10 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 
 1. **DoF Prepare** (compute): the picture at 1/2, 1/4 and 1/8 with the signed blur radius in alpha, and per tile of 16 x 16 pixels the largest radius in front and behind. Four texels become one of the layer most of them are in, never a mixture: a mean of layers would be a radius nothing has. A pixel behind the focus next to something nearer has part of that thing's color in its smooth edge, so it takes the color of the pixel on its other side.
 2. **DoF Spread** (compute, one texel a tile): what is blurred in front reaches over its neighbors, so their tiles must know it.
-3. **DoF Gaussian** or **DoF Bokeh** (compute, half resolution): samples on rings, 8 more on each. How many rings follows from the radius: a pixel behind the focus uses its own, the layer in front the tile's. For a radius of up to 11 pixels at most 25 samples (Gaussian) or 49 (Bokeh), beyond that at most 49 and 81. When they lie further apart than a texel they read the smaller pictures, so a glint cannot fall between them. A tile without blur costs one read.
+3. **DoF Gaussian** or **DoF Bokeh** (compute, half resolution): samples on rings, 8 more on each. How many rings follows from the radius: a pixel behind the focus uses its own, the layer in front the tile's. For a radius of up to 11 pixels at most 49 samples, beyond that at most 81 (Bokeh) and 121 (Gaussian, whose disc is wider). When they lie further apart than a texel they read the smaller pictures, so a glint cannot fall between them. A tile without blur costs one read.
    - *How much a sample gives*: its light spread over its own disc, 1 / area where the disc reaches the pixel. The sum in the layer in front is how much of the pixel it covers. Behind the focus the result is divided by the weights, and a pixel hides what is further back.
-   - *Where things meet* the bilinear filter would make up a texel of neither: half the color of a sharp leaf in the sun with half the radius of the wall behind it, a glow around the leaf. The same happens with a leaf a little out of focus: behind the focus two radii are of different things when one is over 1.5 times the other and a quarter texel more. Tiles near which there are different things say so, and there each sample looks at its four texels first; if they differ it takes the nearest alone. (The nearest texel for every sample of such a tile looks almost the same, but puts grain into the discs of glints.) Something nearer than the pixel gives light only inside its own disc, without the soft edge a disc has otherwise.
+   - *Where things meet* the bilinear filter would make up a texel of neither: half the color of a sharp leaf in the sun with half the radius of the wall behind it, a glow around the leaf. The same happens with a leaf a little out of focus: behind the focus two radii are of different things when one is over 1.5 times the other and a quarter texel more. Tiles near which there are different things say so, and there each sample looks at its four texels first; if they differ it counts them one by one, each with its own radius and its share. (The nearest alone, as it was, drew the large texels of the 1/4 and 1/8 pictures as steps along bright edges.) Something nearer than the pixel gives light only inside its own disc, without the soft edge a disc has otherwise.
+   - *Only what is (almost) in focus is kept apart from the wall behind it.* A leaf behind the focus that is itself seen only blurred (from 2.5 pixels of radius on) blurs over the wall like everything else: a texel that holds both has the mean of their colors and the radius of the leaf, and through the leaf's disc one sees the wall as much as the leaf leaves free. Kept apart, a twig thinner than the texels was lost to the wall in the smaller pictures and stayed sharp in the last pass: pixel-sharp twigs between blurred leaves.
    - *What something blurred in front hides* is not in the picture; the mean of what is around it stands in for it.
    - *Bokeh* spreads evenly (a disc), *Gaussian* as (1 - r^2)^2 over a disc 1.25 times as wide (as smooth as a Gaussian, and it ends).
 4. **Depth Of Field** (full resolution): the sharp picture, over it the layer behind by the pixel's own radius, over that the layer in front by its coverage. The layer behind keeps its radius in alpha, and a pixel takes of its four texels only those of the same thing: the edge of a leaf is not the coarse one of the half resolution. Where none is, on a twig thinner than a texel, the sharp picture stays. From half a pixel to two and a half pixels of radius the picture goes over from sharp to blurred.
@@ -33,13 +34,13 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 
 A fixed focus distance fits a cutscene. In a game people look at things at 1 m and at 30 m, and with the focus always at 6 m one sees either no blur or a blurred thing in the middle of the picture. With *Focus: Middle Of The Picture* the focus follows what is there.
 
-**DoF Focus** (compute, one group) reads the distance at 32 points of a disc in the middle, its radius 4 % of the picture's height, and copies them to the CPU, which has them two frames later. The *median* counts: always a thing, never a place between two of them, and not the twig that crosses the picture. The focus goes there smoothly (*Focus Speed*), in 1 / distance, as the ring of a lens turns: from 1 m to 2 m is as far as from 2 m to the horizon. After a cut it is there at once.
+**DoF Focus** (compute, one group) reads the distance at 32 points of a disc in the middle, its radius 5 % of the picture's height, and copies them to the CPU, which has them two frames later. The nearest thing that covers a third of them counts: always a thing, never a place between two of them, the front of a tree and not the wall one sees through its leaves (the median took a place in the middle of the crown, with the leaves in front blurred), and not the twig that crosses the picture. The focus goes there smoothly (*Focus Speed*), in 1 / distance, as the ring of a lens turns: from 1 m to 2 m is as far as from 2 m to the horizon. After a cut it is there at once.
 
 Both modes then blur as a thin lens does, by *Aperture* and *Focal Length*: the four ranges of Gaussian are distances from the camera and mean nothing to a focus that moves. For a blur one clearly sees in a room take about f/1.8 and 75 mm with *Max Blur* 16; f/2.8 and 50 mm gives a radius of only 3 pixels at 1080p.
 
 On the quality level Low the effect is off; `GraphicsSettings.DepthOfField` (C#) turns it on or off for a player whatever the level says.
 
-`render_tests --gpu <out> --focus-only` checks the focus in the hall of the motion blur test: on the box at 4.55 m in the middle, within a second and a half on the wall at 15 m once the camera has turned to it, without a step, and at once after a cut. There the Bokeh mode is also compared with the mean of 96 pictures taken from points all over the lens (75 mm, f/1.8, 960 x 540): 2.8 of 255 steps off with MSAA, 2.9 with TAA, 3.2 with SMAA; without blur 9.0.
+`render_tests --gpu <out> --focus-only` checks the focus in the hall of the motion blur test: on the box at 4.55 m in the middle, within a second and a half on the wall at 15 m once the camera has turned to it, without a step, and at once after a cut. There the Bokeh mode is also compared with the mean of 96 pictures taken from points all over the lens (75 mm, f/1.8, 960 x 540): 2.9 of 255 steps off with MSAA, 3.0 with TAA, 3.3 with SMAA; without blur 9.0.
 
 ## Measured against a lens
 
@@ -47,8 +48,10 @@ On the quality level Low the effect is off; `GraphicsSettings.DepthOfField` (C#)
 
 | | before | now |
 |---|---|---|
-| Gaussian, blur of 8 / 24 pixels: from a lens | 5.7 / 8.8 | 4.6 / 5.9 |
-| Bokeh, 8 / 24 pixels: from a lens | 7.8 / 12.4 | 4.4 / 5.6 |
+| Gaussian, blur of 8 / 24 pixels: from a lens | 5.7 / 8.8 | 4.0 / 5.0 |
+| Bokeh, 8 / 24 pixels: from a lens | 7.8 / 12.4 | 4.4 / 5.5 |
+| leaves in the sun strongly blurred in front of the focus, Gaussian / Bokeh | not measured | 5.9 / 6.5 (9.0 / 6.7 with the nearest texel alone) |
+| the same behind the focus, before a wall further on | not measured | 8.9 / 6.7 (17.1 / 10.1 when leaf and wall were kept apart) |
 | Bokeh, depth buffer of 2/3 the size (an upscaler) | 8.6 | 4.7 |
 | Gaussian / Bokeh, 8 pixels: beside a leaf in the sun (6 times as bright as white), in focus | not measured | 3.0 / 2.6 |
 | the same, the leaf blurred by 1.3 pixels | not measured | 2.5 / 2.6 |
@@ -67,7 +70,7 @@ The cost on an RTX 3070 (the photorealistic demo, one view, 2560 x 1440, quality
 | Gaussian (blur from 8 m, full at 20 m; in front 0.5 to 2.5 m) | 2.53 ms with the default ranges | 0.48 ms |
 | Bokeh (focus 6 m, f/2.8, 50 mm) | 2.58 ms | 0.56 ms |
 
-Of that *DoF Prepare* takes 0.24 ms, the gather 0.10 (Gaussian) or 0.13 ms (Bokeh), the last pass 0.14 or 0.18 ms, *DoF Spread* next to nothing. Measured before the last pass took the share of a leaf from the picture (see Edges); that costs a few reads more at edges. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather reads at most 49 (Bokeh, *Max Blur* 8 at 1440p) or 25 (Gaussian) texels for a quarter of the pixels, where the old pass read 80 for each of them.
+Of that *DoF Prepare* takes 0.24 ms, the gather 0.10 (Gaussian) or 0.13 ms (Bokeh), the last pass 0.14 or 0.18 ms, *DoF Spread* next to nothing. Measured before the last pass took the share of a leaf from the picture (see Edges) and before the gather counted the texels at edges one by one, with twice the samples for Gaussian. `render_bench --scene interior --size 2560x1440 --no-images --dof 1` (or `2`) shows the passes one by one. The gather takes at most 49 samples (*Max Blur* 8 at 1440p) for a quarter of the pixels, where the old pass read 80 for each of them.
 
 ## Limits
 
