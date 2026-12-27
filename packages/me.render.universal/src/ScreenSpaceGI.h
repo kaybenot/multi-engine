@@ -109,6 +109,7 @@ private:
         uint32_t frame = 0;
         float exposure = 0.0f;                         // the pre-exposure the history was made with (0: none)
         bool active = false;
+        bool traced = false, changed = false;          // rays found last frame's light (not the screen); that was new in it
         Image volume;                                  // the light in the air (recordVolume)
     };
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::VisualizeHint visualize, uint32_t mips = 1,
