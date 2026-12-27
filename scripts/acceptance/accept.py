@@ -94,7 +94,8 @@ def note(kind, name, limit, ok, values, pictures=(), control=False):
     rows = ''.join(f"<tr class={'c' if r['ok'] is None else 'p' if r['ok'] else 'f'}><td>{html.escape(r['kind'])}<td>{html.escape(r['name'])}<td>{'INVALID ' + str(r['invalid']) if r.get('invalid') else 'control' if r['ok'] is None else 'pass' if r['ok'] else 'FAIL'}"
                    f"<td>{html.escape(r['limit'])}<td>{html.escape(json.dumps(r['values']))}<td>{''.join(f'<a href={x}><img src={x} height=120></a> ' for x in r['pictures'])}" for r in results)
     open(os.path.join(OUT, 'index.html'), 'w', encoding='utf-8').write('<meta charset=utf-8><style>body{font:14px sans-serif;background:#222;color:#eee}td{padding:4px 8px;vertical-align:top}.f{background:#522}.p{background:#243}.c{color:#aaa}a{color:#9cf}</style><table>' + rows + '</table>')
-def wanted(name): return A.only.lower() in name.lower()
+import re
+def wanted(name): return bool(re.search(A.only.lower(), name.lower()))
 def path(name, end): return os.path.join(OUT, slug(name) + end)
 
 # ---- the checks
@@ -214,9 +215,16 @@ def live():
         base = None; cases = [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (4, 2)]
         for gi, q in [(0, 0)] + cases:
             name = f'{called(gi, q)}, {way}'
+            kept = f'live-base-{way}.npz'
+            if not gi and any(wanted(f'{called(*c)}, {way}') for c in cases) and os.path.exists(kept): base = dict(np.load(kept)); print('Sky only from the run before:', way, flush=True); continue
             if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
             fov = begin[5]; do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(40 if gi == 3 else 10)  # (the cache takes its time after a switch)
-            files, here, log, rows, (first, last) = series(name, moves, 90); load = lambda f: Image.open(f).convert('RGB')
+            for again in range(5):  # the game reads its orders every 16th frame: a stop read one turn late makes a longer movement that ends elsewhere, which must not be compared with another run
+                files, here, log, rows, (first, last) = series(name, moves, 90); want = sum(round(n / 16) * 16 for _, n in moves); print(way, 'moved', last - first + 1, 'frames, meant', want, flush=True)
+                if abs(last - first + 1 - want) <= 1: break
+                do(pose(begin)); wait(6)
+            else: note('Live', name, 'the movement has its length', False, dict(moved=last - first + 1, meant=want), []); continue
+            load = lambda f: Image.open(f).convert('RGB')
             def settled(p, seconds=3): do(pose((*p, fov))); wait(seconds); return shot()[0]
             if _lag is None:  # how many frames the picture is behind the pose log: once, by going there
                 k = (first + last) // 2; im = np.asarray(load(files[k]), np.float32); off = {}
@@ -235,9 +243,12 @@ def live():
                     errors.append(m.carried(e, way_x))
                 h, w = min(e.shape[0] for e in errors), min(e.shape[1] for e in errors); motion.append(np.stack([e[:h, :w] for e in errors]))
             v, maps = m.live(motion, after, base)
-            if not gi: base = maps
+            if not gi: base = maps; np.savez(kept, **maps)
             i0 = middle - 4; at = v.pop('at_motion'); at2 = v.pop('at_after'); pics = [path(name, e) for e in ('-in-motion.jpg', '-after-stop.jpg', '-map.png')]
             m.strip([load(files[i]) for i in range(i0, i0 + 8)], at, pics[0]); m.strip([load(files[stop + k]) for k in (0, 1, 2, 3, 6, 12, 24, 48)], at2, pics[1]); m.heat(np.vstack([maps['motion'], maps['after']]), pics[2])
+            whole = [('settled', shot()[0])] + [(('moving ' if k < 0 else 'stop ') + f'{k:+d}', load(files[stop + k])) for k in (-20, -14, -8, -4, -2, 0, 2, 4, 6, 9, 12, 18, 24, 36, 48, 66, 88) if 0 <= stop + k < len(files)]
+            for k, i in whole: i.resize((i.width // 2, i.height // 2), Image.BOX).save(path(f'{name} whole {k}', '.jpg'), quality=93)
+            m.sheet([i for _, i in whole], path(name, '-whole.jpg'), 6, 640, 1.0, [k for k, _ in whole])
             note('Live', name, 'moving: under 1 % of the picture jumps to and fro by 3 L*, under 2 % is off by 6; after the stop: under 0.5 % jumps, right within 0.3 s', v['jumps'] < 1 and v['off'] < 2 and v['jumps_after'] < 0.5 and v['settles'] <= 0.3, dict(v, ev=ev), pics, control=not gi)
             shutil.rmtree(os.path.dirname(files[0]), ignore_errors=True)
     do('exposure.minEV=5,exposure.maxEV=14.5')
