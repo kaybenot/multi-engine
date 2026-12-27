@@ -102,7 +102,7 @@ PLAIN = ',tone=0,colorAdjustments.contrast=0,colorAdjustments.saturation=0,bloom
 UNPLAIN = 'exposure.minEV=5,exposure.maxEV=14.5,exposure.compensation=0.7,colorAdjustments.contrast=4,colorAdjustments.saturation=5,vignette.intensity=0.18'
 def rest():
     """Spots that come and go while the camera stands: 24 pictures, one a second."""
-    every, few = [(3, 1), (3, 0), (3, 2), (2, 2), (2, 0), (4, 2)], [(3, 1), (2, 2), (4, 2)]
+    every, few = [(3, 1), (3, 0), (3, 2), (2, 2), (2, 0), (4, 2), (1, 0), (5, 2)], [(3, 1), (2, 2), (4, 2)]
     for view, t, cases in (('door', 0, every), ('aisle', 0, every), ('door', 3, every), ('arcade', 0, few), ('gallery', 0, few), ('arcade', 3, few), ('aisle', 3, few)):
         still = None
         for gi, q in [(0, 0)] + cases:
@@ -150,7 +150,7 @@ def motion():
     second, and the camera jumps after it: so every picture has a run of its own, 1.5 s of undisturbed motion with the picture at the end.
     The exposure is fixed per method: what changes is the light, not the camera's eye."""
     for way, (begin, what, speed, seconds, ev) in PATHS.items():
-        base, cases = None, [(2, 0), (2, 2), (2, 3), (3, 0), (3, 2), (4, 2)]
+        base, cases = None, [(2, 0), (2, 2), (2, 3), (3, 0), (3, 2), (4, 2), (1, 0), (5, 2)]
         for gi, q in [(0, 0)] + cases:
             name = f'{called(gi, q)}, {way}'
             if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
@@ -173,7 +173,7 @@ def motion():
 def night():
     """Light of the day that stays after a change to night, against a night whose light was thrown away and made anew."""
     for view in ('arcade', 'door'):
-        for gi, q in [(2, 2), (3, 0), (3, 2), (4, 2), (5, 2)]:
+        for gi, q in [(2, 2), (3, 0), (3, 2), (4, 2), (1, 0), (5, 2)]:
             name = f'{called(gi, q)}, {view}'
             if not wanted(name): continue
             do(settings(time=0, gi=gi, giQuality=q) + ',' + pose(VIEWS[view])); wait(10); do(settings(time=3, gi=gi, giQuality=q)); series = []
@@ -182,7 +182,7 @@ def night():
             d = {s: m.moving(im, ref)[0] for s, im in series}; file = path(name, '-night.jpg'); m.sheet([i for _, i in series] + [ref], file, 2, 1000, labels=['2 s', '5 s', '10 s', 'night from the start'])
             note('Noon to night', name, 'after 5 s: whole picture 3 L*, worst place 8', abs(d[5]['whole']) < 3 and d[5]['brightest'] < 8 and d[5]['darkest'] > -8, d, [file])
     seen = {}  # a night that is wrong from the start passes above: so the methods' settled nights are compared with each other
-    for gi, q in [(4, 2), (3, 0), (3, 1), (3, 2), (2, 2)]:
+    for gi, q in [(4, 2), (3, 0), (3, 1), (3, 2), (2, 2), (1, 0), (5, 2)]:
         name = f'{called(gi, q)}, arcade'
         if gi != 4 and not wanted(name): continue
         got = []
@@ -213,7 +213,7 @@ def truth():
     scale = float(np.median(np.concatenate(fit))); print('scale', scale, '(sun 110000 lux; 3.5 in the path tracer is light over pi: 10000 without the air)', flush=True)
     for view in ('arcade', 'tree', 'gallery', 'aisle', 'door'):
         t = np.kron(known[view], np.ones((1, 1)))
-        for gi, q in [(0, 0), (2, 2), (2, 0), (3, 1), (3, 2), (4, 2)]:
+        for gi, q in [(0, 0), (2, 2), (2, 0), (3, 1), (3, 2), (4, 2), (1, 0), (5, 2)]:
             if gi and not wanted(f'{called(gi, q)}, {view}'): continue
             got = []
             for i, ev in enumerate((14, 11, 8, 5, 2)):
