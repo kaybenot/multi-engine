@@ -21,7 +21,14 @@ struct PatchLight
     float open;    // share of the sky
 };
 // Two halfs in a word. GLSL's instructions: the language's own functions would ask the graphics card for 16-bit numbers.
-uint patchHalfs(float2 v) { return spirv_asm { result: $$uint = OpExtInst glsl450 PackHalf2x16 $v }; }
+// (never infinite nor not a number: the filter and the bounces of light would carry a single one to every patch, for good. The bits are
+// asked, because a compiler may take it for granted that there are none.)
+uint patchHalfs(float2 v)
+{
+    const bool2 broken = (asuint(v) & 0x7F800000u) == 0x7F800000u;
+    const float2 kept = clamp(select(broken, float2(0.0), v), -65504.0, 65504.0);
+    return spirv_asm { result: $$uint = OpExtInst glsl450 PackHalf2x16 $kept };
+}
 float2 patchFloats(uint v) { return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v }; }
 PatchLight patchRead(LivePatch p)
 {
@@ -437,12 +444,21 @@ void csPatchShoot(uint3 id : SV_DispatchThreadID)
     // from another copy, and from a hair's breadth behind it every ray ends at once. Such a patch stayed black for good.
     float3 sure = anchor;
     const float reach = 0.15 * m.size;
-    const LiveHit back = liveTrace(anchor + n * reach, -n, 0.0, 2.0 * reach);
+    // (The nearest surface along the normal, looked for from the spot itself. From above, another fold could be in the way: then the patch
+    // stood on that one's other side, in the sun, and showed its light.)
+    LiveHit back = liveTrace(anchor, -n, 0.0, reach);
+    const LiveHit over = liveTrace(anchor, n, 0.0, back.t >= 0.0 ? min(back.t, 0.25 * reach) : 0.25 * reach);
+    float3 side = -n;
+    if (over.t >= 0.0)
+    {
+        back = over;
+        side = n;
+    }
     if (back.t >= 0.0)
-        sure += n * (reach - back.t + 0.004);
+        sure += side * back.t + n * 0.004;
     // A pixel's normal has the threads of a woven cloth in it. Rays that leave along it into the cloth's own surface find nothing but
     // darkness, and whole folds showed black blots.
-    const float3 flat = back.t >= 0.0 ? liveHitFace(back, -n) : n;
+    const float3 flat = back.t >= 0.0 ? liveHitFace(back, -n) : n;  // (on the normal's side, wherever the ray came from)
     f.face = back.t >= 0.0 ? livePackNormal(flat) : LIVE_NONE;
     float3 p = sure;
     // somewhere on the patch, unless a wall is on the way: shadows inside of a patch come out soft
@@ -639,7 +655,9 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         const float limit = free ? 1.0 : min(LIVE_RAREST * shown / over, 1.0), own = free ? 1.0 : min(LIVE_RARE_COLOR * shown / over, limit);
         rare.y = now.y * ((1.0 - part) * limit);
         const PatchLight here = patchShown(patch);
-        rare.cocg = now.cocg * ((1.0 - part) * own) + here.cocg * ((limit - own) * over / max(here.y.x, 1e-9));
+        // (light too faint to see has no color to speak of: over nearly nothing it would grow without end)
+        const float2 color = here.y.x > least ? clamp(here.cocg / here.y.x, -2.0, 2.0) : 0.0;
+        rare.cocg = now.cocg * ((1.0 - part) * own) + color * ((limit - own) * over);
         now.y *= part;
         now.cocg *= part;
         light *= part;  // (the rest comes with liveWide)
@@ -864,6 +882,28 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
     wide.cocg = lerp(wide.cocg / wides, rare.cocg, take);
     sum.y += wide.y;
     sum.cocg += wide.cocg;
+    // On thin and folded cloth some patches start their rays from a wrong spot, however it is chosen, and stay black, or get the light of
+    // another cloth: black on this one. One that lacks most of the light, in any of the three colors, of a larger one at the same spot
+    // that sees the same side, shows what that one does. (Not while light changes here: the larger ones are slower to follow.)
+    for (uint bigger = 1; bigger < 4 && weights < 6.0 && !liveAwake(m.anchor); ++bigger)
+    {
+        const uint larger = patchAt(from, from, n, min(level + bigger, 15u));
+        if (larger == LIVE_NONE || larger == place || patchFrames(livePatches[larger]) < 8.0 || livePatches[larger].shownMore == 0)
+            continue;
+        const PatchLight l = patchShown(livePatches[larger]);
+        const float3 its = max(meYCoCgToRgb(float3(l.y.x, l.cocg)), 0.0), mine = max(meYCoCgToRgb(float3(sum.y.x, sum.cocg)), 0.0);
+        const float3 part = mine / max(its, max(1e-9, 0.05 * l.y.x));
+        const float lacks = 1.0 - smoothstep(0.2, 0.4, min(part.x, min(part.y, part.z)));
+        if (!(lacks > 0.0))
+            break;
+        const LivePlace there = livePlaces[larger];
+        if (!liveClear(from + n * (0.1 * m.size), there.anchor - lp.shift.xyz + liveUnpackNormal(there.normal) * (0.1 * m.size)))
+            continue;
+        sum.y = lerp(sum.y, l.y, lacks);
+        sum.cocg = lerp(sum.cocg, l.cocg, lacks);
+        sum.open = lerp(sum.open, l.open, lacks);
+        break;
+    }
     if (own.shownMore != 0)
     {
         const PatchLight before = patchShown(own);
