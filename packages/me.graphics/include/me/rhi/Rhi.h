@@ -940,6 +940,13 @@ public:
     /// presenting (with vsync on, the wait for the display). The performance statistics read it.
     struct FrameTimes {
         double waitGpuMs = 0, acquireMs = 0, translateMs = 0, submitMs = 0, presentMs = 0;
+        // What the GPU did for an earlier frame, from timestamps around everything that frame sent; read when this frame began
+        // (Vulkan).
+        uint64_t gpuFrame = UINT64_MAX;  // that frame's number (frameNumber() while it was recorded); UINT64_MAX: nothing new
+        double gpuMs = 0;                // its work, without what the GPU waited for in the middle of it (the window's image)
+        double gpuTargetMs = 0;          // of it the pass on the window's image: the UI
+        double gpuIntervalMs = 0;        // from the end of the frame before to its end (0: unknown); the rest of it the GPU was idle
+        double gpuQueueMs = -1;          // from its submit to its first work: what stood before it in the queue (-1: unknown)
     };
     const FrameTimes& frameTimes() const { return frameTimes_; }
     /// GPU memory of the process (bytes): in use, and what the driver lets it use (0 = unknown). On

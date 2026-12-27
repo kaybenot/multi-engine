@@ -30,6 +30,7 @@ json PlaySettingsPanel::state() const {
                 {"bandwidth", play.settings().network.kilobytesPerSecond},
                 {"timeScale", play.timeScale()},
                 {"streamingOverlay", play.streamingOverlay()},
+                {"frameGraphs", play.frameGraphs()},
                 {"autoBuildScripts", context_.settings.autoBuildScripts}};
 }
 
@@ -42,6 +43,7 @@ void PlaySettingsPanel::restore(const json& j) {
     if (play.running()) play.session()->setNetworkConditions(play.settings().network);
     play.setTimeScale(j.value("timeScale", play.timeScale()));
     play.showStreamingOverlay(j.value("streamingOverlay", play.streamingOverlay()));
+    play.showFrameGraphs(j.value("frameGraphs", play.frameGraphs()));
     if (j.value("autoBuildScripts", context_.settings.autoBuildScripts) != context_.settings.autoBuildScripts) {
         context_.settings.autoBuildScripts = !context_.settings.autoBuildScripts;
         context_.editor.saveEditorSettings();
@@ -192,6 +194,11 @@ void PlaySettingsPanel::draw() {
     if (ImGui::Checkbox(tr("Streaming overlay (Game view)"), &overlay)) play.showStreamingOverlay(overlay);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         ImGui::SetTooltip("%s", tr("Open worlds: the cells loaded around the camera, their memory and loading times."));
+    bool graphs = play.frameGraphs();
+    if (ImGui::Checkbox(tr("Frame time graphs (Game view)"), &graphs)) play.showFrameGraphs(graphs);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s", tr("Where the time of each frame goes on the CPU and the GPU, and how even the movement is. The frames are the editor's, "
+                                   "with its windows; a game build shows its own with F3, pressed twice."));
 
     if (running) {
         ImGui::SeparatorText(tr("Clients"));

@@ -19,6 +19,7 @@
 #include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/profiler/Recorder.h"
+#include "me/rhi/Rhi.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -365,10 +366,13 @@ void ProfilerEditor::drawToolbar() {
 
 void ProfilerEditor::drawFrameGraph() {
     // which value the bars show
-    const char* current = graphCounter_ < 0 ? tr("Frame time") : capture_.names[static_cast<size_t>(graphCounter_)].c_str();
+    // (its colours cannot say which frames are long while they say what the time went on)
+    const bool inParts = graphCounter_ == kFrameParts;
+    const char* current = inParts ? tr("Frame time in parts") : graphCounter_ < 0 ? tr("Frame time") : capture_.names[static_cast<size_t>(graphCounter_)].c_str();
     ImGui::SetNextItemWidth(180);
     if (ImGui::BeginCombo("##graph", current)) {
-        if (ImGui::Selectable(tr("Frame time"), graphCounter_ < 0)) graphCounter_ = -1;
+        if (ImGui::Selectable(tr("Frame time"), graphCounter_ == -1)) graphCounter_ = -1;
+        if (ImGui::Selectable(tr("Frame time in parts"), inParts)) graphCounter_ = kFrameParts;
         std::vector<int> counters;
         for (const auto& c : capture_.counters)
             if (std::find(counters.begin(), counters.end(), static_cast<int>(c.name)) == counters.end()) counters.push_back(static_cast<int>(c.name));
@@ -379,6 +383,37 @@ void ProfilerEditor::drawFrameGraph() {
     ImGui::SameLine();
     ImGui::TextDisabled("%s", tr("click: a frame, drag: the frames of the tables"));
     const size_t n = capture_.frames.size();
+    struct FramePart {
+        const char* name;
+        int counters[2] = {-1, -1};  // names in the capture
+        int without = -1;            // a counter that is part of these and shown on its own
+    };
+    const auto named = [&](const char* name) { return capture_.findName(name); };
+    const FramePart parts[] = {{tr("Game"), {named("CPU main thread"), -1}, named("CPU rendering")},
+                               {tr("Drawing"), {named("CPU rendering"), -1}},
+                               {tr("Waiting for the GPU"), {named("Wait: GPU"), -1}},
+                               {tr("Waiting for the display"), {named("Wait: swapchain"), named("Wait: present")}},
+                               {tr("Frame rate limit"), {named("Wait: frame limit"), -1}}};
+    const auto counterOf = [&](size_t frame, int c) {
+        return c >= 0 && frame < n ? capture_.counter(capture_.frames[frame], static_cast<uint32_t>(c), 0.0) : 0.0;
+    };
+    const auto partOf = [&](size_t frame, const FramePart& p) {
+        return std::max(counterOf(frame, p.counters[0]) + counterOf(frame, p.counters[1]) - counterOf(frame, p.without), 0.0);
+    };
+    if (inParts)
+        for (size_t k = 0; k < std::size(parts); ++k) {
+            const float side = ImGui::GetFontSize() * 0.6f;
+            ImGui::SameLine();
+            // a name that no longer fits goes to the next line
+            const float width = side + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(parts[k].name).x;
+            if (ImGui::GetContentRegionAvail().x < width) ImGui::NewLine();
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float down = (ImGui::GetFrameHeight() - side) * 0.5f;
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, at.y + down), ImVec2(at.x + side, at.y + down + side), ui::seriesColor(static_cast<int>(k)));
+            ImGui::Dummy(ImVec2(side, 0));
+            ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+            ImGui::TextUnformatted(parts[k].name);
+        }
     std::vector<float> values(n);
     float maxValue = graphCounter_ < 0 ? 33.4f : 1.0f;
     double sum = 0;
@@ -426,6 +461,15 @@ void ProfilerEditor::drawFrameGraph() {
         if (graphCounter_ < 0) color = statusColor(values[i] > 33.4f ? 2 : values[i] > 16.7f ? 1 : 0);
         if (static_cast<int>(i) == selected_) color = ImGui::GetColorU32(ImGuiCol_Text);
         draw->AddRectFilled(ImVec2(x0, yOf(values[i])), ImVec2(x1, origin.y + height), color);
+        if (inParts && static_cast<int>(i) != selected_) {  // over the bar: what the counters do not explain keeps its colour
+            double from = 0.0;
+            for (size_t k = 0; k < std::size(parts); ++k) {
+                const double ms = std::min(partOf(i, parts[k]), std::max(static_cast<double>(values[i]) - from, 0.0));
+                if (ms <= 0.0) continue;
+                draw->AddRectFilled(ImVec2(x0, yOf(static_cast<float>(from + ms))), ImVec2(x1, yOf(static_cast<float>(from))), ui::seriesColor(static_cast<int>(k)));
+                from += ms;
+            }
+        }
         // markers: a garbage collection (C#), a spike (twice the average)
         if (gcName >= 0 && capture_.counter(capture_.frames[i], static_cast<uint32_t>(gcName)) > 0)
             draw->AddTriangleFilled(ImVec2(x0, origin.y), ImVec2(x0 + 6, origin.y), ImVec2(x0 + 3, origin.y + 6), statusColor(1));
@@ -447,6 +491,12 @@ void ProfilerEditor::drawFrameGraph() {
         for (const char* w : {"Wait: GPU", "Wait: swapchain", "Wait: present", "Wait: frame limit"})
             if (const double v = counterMs(w); v > 0) wait += v;
         if (wait > 0) tip += "\n" + trf("Waiting (GPU, swapchain, present): {}", formatMs(wait));
+        // the whole of the GPU's frame: its times are known only after the frames in flight, and recorded then
+        const size_t told = i + rhi::Device::kFramesInFlight;
+        if (const double whole = counterOf(told, named("GPU whole frame")); whole > 0) {
+            tip += "\n" + trf("GPU with the UI: {}, idle: {}", formatMs(whole), formatMs(counterOf(told, named("GPU idle"))));
+            tip += "\n" + trf("Motion error: {:+.1f} ms", counterOf(told, named("Motion error")));
+        }
         if (gcName >= 0 && capture_.counter(f, static_cast<uint32_t>(gcName)) > 0) tip += "\n" + std::string(tr("C# garbage collection in this frame"));
         if (graphCounter_ < 0 && n > 10 && values[i] > 2.0f * average && values[i] > average + 8.0f) tip += "\n" + std::string(tr("A spike (more than twice the average)"));
         ImGui::SetTooltip("%s", tip.c_str());

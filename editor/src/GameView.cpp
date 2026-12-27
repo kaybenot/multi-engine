@@ -22,6 +22,7 @@
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
 #include "me/render/GameWarmup.h"
+#include "me/render/FrameGraphs.h"
 #include "me/render/StreamingOverlay.h"
 #include "me/render/ViewOverlay.h"
 #include "me/render/WorldView.h"
@@ -259,6 +260,7 @@ void GameViewPanel::draw() {
         if (ClientHost* client = play.running() ? shownClient() : nullptr; client && client->cellStreamer() && play.streamingOverlay())
             render::drawStreamingOverlay(draw, ImVec2(origin_.x + size.x, origin_.y), *client->cellStreamer(), client->streamingCenter());
         frame_.drawLoadingScreens(overlay);  // as a build shows them
+        if (play.running() && play.frameGraphs()) render::drawFrameGraphs(draw, ImVec2(origin_.x + 8, origin_.y + size.y - 8));
         draw->PopClipRect();
     }
     const bool behindScreen = play.running() && shownClient() && play.session()->loadingScreen(client_).covers();

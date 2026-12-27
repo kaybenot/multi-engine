@@ -118,6 +118,13 @@ constexpr BuiltIn kBuiltIns[] = {
     {Stat::ServerPlayers, "Server players", Unit::Count, Kind::Value, "Server"},
     {Stat::ServerBytesPerClient, "Server bytes per client", Unit::BytesPerSecond, Kind::Value, "Server"},
     {Stat::ShownFps, "FPS shown", Unit::PerSecond, Kind::Value, "Frame"},
+    {Stat::GpuTotal, "GPU whole frame", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::GpuUi, "GPU UI", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::GpuIdle, "GPU idle", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::GpuInterval, "GPU frame to frame", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::TimeStep, "Time step", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::MotionError, "Motion error", Unit::Milliseconds, Kind::Value, "Frame"},
+    {Stat::PresentInterval, "Present to present", Unit::Milliseconds, Kind::Value, "Frame"},
 };
 static_assert(std::size(kBuiltIns) == static_cast<size_t>(Stat::Count), "every Stat needs a description");
 
@@ -262,6 +269,7 @@ struct Benchmark {
     std::vector<float> values;      // every frame: count() values (columns of metrics registered later are NaN before)
     std::vector<uint32_t> rowStart;
     std::vector<uint32_t> rowCount;
+    uint64_t firstFrame = 0;        // the frame of the first row
 };
 Benchmark& benchmark() {
     static auto* b = new Benchmark();
@@ -461,6 +469,21 @@ void set(MetricId id, double value) {
     if (Metric* m = get(id)) m->current.store(value, std::memory_order_relaxed);
 }
 
+void setPast(MetricId id, uint64_t frame, double value) {
+    Metric* m = get(id);
+    if (!m) return;
+    m->current.store(value, std::memory_order_relaxed);
+    const uint64_t frames = g_frames.load(std::memory_order_relaxed);
+    if (frame < m->firstFrame || frame >= frames || frames - frame > kHistory) return;  // (the frame now running: `current` is its value)
+    const float v = static_cast<float>(value);
+    m->ring[frame % kHistory] = v;
+    if (frame + 1 == frames) m->last = v;
+    Benchmark& b = benchmark();
+    if (!b.running.load(std::memory_order_relaxed) || b.rowStart.empty() || frame < b.firstFrame) return;
+    const size_t row = static_cast<size_t>(frame - b.firstFrame);
+    if (row < b.rowStart.size() && id < b.rowCount[row]) b.values[b.rowStart[row] + id] = v;
+}
+
 void add(MetricId id, double value) {
     if (Metric* m = get(id)) m->current.fetch_add(value, std::memory_order_relaxed);
 }
@@ -513,6 +536,7 @@ void frame() {
         benchRunning = false;
     }
     if (benchRunning) {
+        if (bench.rowStart.empty()) bench.firstFrame = f;
         bench.rowStart.push_back(static_cast<uint32_t>(bench.values.size()));
         bench.rowCount.push_back(n);
     }
@@ -573,6 +597,12 @@ uint64_t frames() { return g_frames.load(std::memory_order_acquire); }
 float value(MetricId id) {
     const Metric* m = get(id);
     return m ? m->last : 0.0f;
+}
+
+float valueAt(MetricId id, uint64_t frame) {
+    const Metric* m = get(id);
+    const uint64_t frames = g_frames.load(std::memory_order_acquire);
+    return m && frame >= m->firstFrame && frame < frames && frames - frame <= kHistory ? m->ring[frame % kHistory] : 0.0f;
 }
 
 double current(MetricId id) {
@@ -718,6 +748,7 @@ size_t summary(char* buffer, size_t capacity, uint32_t frames) {
     };
     put(" | CPU %.2f ms", avg(Stat::CpuMain));
     if (const double gpu = avg(Stat::GpuFrame); gpu > 0) put(" | GPU %.2f ms", gpu);
+    if (const double whole = avg(Stat::GpuTotal); whole > 0) put(" (whole frame %.2f, idle %.2f)", whole, avg(Stat::GpuIdle));
     const double wg = avg(Stat::WaitGpu), ws = avg(Stat::WaitSwapchain), wp = avg(Stat::WaitPresent);
     if (wg + ws + wp > 0.005) put(" | wait GPU %.2f, swapchain %.2f, present %.2f ms", wg, ws, wp);
     if (const double wl = avg(Stat::WaitFrameLimit); wl > 0.005) put(" | frame limit %.2f ms", wl);

@@ -221,7 +221,13 @@ private:
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         std::vector<std::function<void()>> deletions;
         rhi::CommandList commands;
+        uint64_t timed = UINT64_MAX;  // the frame whose timestamps are in the slot's queries (UINT64_MAX: none)
     };
+    // Timestamps around everything a frame sends (Device::FrameTimes): the frame's commands and the pass on the window's
+    // image, two each. The image is waited for between them, so that wait does not count as work.
+    static constexpr uint32_t kFrameStamps = 4;
+    void stampFrame(VkCommandBuffer cmd, const FrameData& f, uint32_t stamp);
+    void readFrameStamps(FrameData& f);
 
     bool createSwapchain(std::string* error);
     void destroySwapchain();
@@ -363,6 +369,13 @@ private:
     VkRenderPass swapchainPass_ = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> swapchainFramebuffers_;
     double lastTranslateMs_ = 0.0;
+    VkQueryPool frameStamps_ = VK_NULL_HANDLE;
+    uint64_t stampMask_ = UINT64_MAX;   // the bits a timestamp of this queue has
+    uint64_t lastEnd_ = 0;              // the end of the frame read last (raw)
+    uint64_t lastEndFrame_ = UINT64_MAX;
+    int64_t gpuClockOffset_ = 0;        // steady_clock - the GPU's clock (ns), measured again every few seconds
+    bool gpuClockKnown_ = false;
+    int clockSampleIn_ = 0;
 
     // record(): scratch arrays reused between lists (no allocation once grown)
     std::vector<VkImageMemoryBarrier2> imageBarriers_;
