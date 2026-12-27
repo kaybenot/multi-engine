@@ -105,7 +105,10 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     // An eighth of the probes has its turn in a frame. One that is new has it in every frame until its cycle is whole: in half a second
     // instead of four it knows all the light it will ever find, before anyone has stopped to look at it.
     const float met = probeGrid[at + 2 * part].z;
-    if (met >= float(MEMORY_CYCLE) && (index & 7u) != (lp.table.z & 7u))
+    // Only for what shines through leaves and curtains (rays of their own find the light in front) a quarter of that is enough.
+    const bool through = meFrame.lightMemoryCorner[0].w > 0.5;
+    const uint turnOf = met < float(MEMORY_CYCLE) ? (through ? 3u : 0u) : through ? 31u : 7u;
+    if ((index & turnOf) != (lp.table.z & turnOf))
         return;
     memoryTurn = min(uint(max(probeGrid[at + 2 * part].w, 0.0) + 0.5), MEMORY_CYCLE - 1u);
     const float size = meFrame.lightMemory.w * float(1 << level);
