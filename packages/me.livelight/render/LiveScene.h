@@ -173,7 +173,8 @@ private:
     bool replaced_ = false;
     // without ray tracing units
     bool ownTree_ = false, complete_ = false;
-    uint32_t incomplete_ = 0;  // frames
+    uint32_t incomplete_ = 0;  // frames in which nothing came
+    uint32_t waitingBefore_ = 0;
     LiveTree trees_;
     const LiveTree::Scene* tree_ = nullptr;  // this view's
     bool uploadGround(rhi::CommandList& cmd, GroundMesh& g);

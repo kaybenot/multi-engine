@@ -107,6 +107,7 @@ private:
     void switchedLamps(const std::vector<SceneLight>& lights, Vec3 shift, float (&out)[8][4]);
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update
+    bool wasComplete_ = false;       // the scene, then
     std::vector<Guide> guides_;
     size_t nextGuide_ = 0;
     std::shared_ptr<View> view_;     // of the render() that is recording

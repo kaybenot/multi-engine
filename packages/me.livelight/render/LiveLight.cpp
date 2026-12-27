@@ -29,7 +29,7 @@ struct LiveParams {
 };
 static_assert(sizeof(LiveParams) == 31 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
-constexpr uint64_t kPatchBytes = 48;      // LivePatch
+constexpr uint64_t kPatchBytes = 80;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
 constexpr uint64_t kArgumentsBytes = 48;  // the indirect dispatch, its count, how bright the day is, how many patches see their light change (csPatchArguments)
@@ -39,6 +39,7 @@ constexpr float kPatchReach = 3.0f;       // patches: what a pixel sees is made 
 constexpr uint32_t kSweepParts = 32;      // the whole table in so many frames
 constexpr uint32_t kFramesAwake = 120;    // after something moved: the light between the walls goes a bounce at a time
 constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
+constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing looked after it
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
@@ -361,6 +362,10 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         clear_ = true;
         if (data && data->ground) data->ground->forget();
     }
+    // Nobody kept it up for a while (another way of lighting was chosen, and is no more): the day may be another one, and doors stand
+    // elsewhere. To begin anew takes less time than to forget. The same when the scene's walls have only just come.
+    if (v->updates && ((updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) || (scene_.complete() && !wasComplete_))) clear_ = true;
+    if (v->updates) wasComplete_ = scene_.complete();
     v->clear = clear_;
     if (v->updates) {
         updated_ = device_->frameNumber();

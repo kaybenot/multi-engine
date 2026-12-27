@@ -108,6 +108,8 @@ void LiveScene::shutdown() {
 }
 
 void LiveScene::nextFrame() {
+    // nobody asked for the scene for a while: its structures were let go, and what is built first is no hall without its walls
+    if (frame_ + kForgetFrames <= device_->frameNumber()) complete_ = false;
     frame_ = device_->frameNumber();
     nextSlot_ = 0;
     trianglesLeft_ = settings_.trianglesPerFrame;
@@ -362,10 +364,11 @@ bool LiveScene::stillThere(const ShownList& shown) const {
 
 // What comes later, a few objects at a time, is something that moved: the patches around it wake.
 void LiveScene::seeWhetherComplete(size_t objects) {
-    constexpr uint32_t kPatience = 240;  // frames: a mesh there is no memory for never comes
-    if (complete_ && replaced_ && stats_.waiting * 2 > objects) complete_ = false;
+    constexpr uint32_t kPatience = 240;  // frames in which nothing came: a mesh there is no memory for never does
+    if (complete_ && stats_.waiting * 2 > objects) complete_ = false;  // (another map)
     if (complete_) return;
-    ++incomplete_;
+    incomplete_ = stats_.waiting < waitingBefore_ ? 0 : incomplete_ + 1;
+    waitingBefore_ = stats_.waiting;
     if ((objects > 0 && stats_.waiting == 0) || (incomplete_ > kPatience && stats_.waiting * 10 <= objects)) {
         complete_ = true;
         incomplete_ = 0;
