@@ -16,10 +16,10 @@
     },
     {
       "id": "liveLight",
-      "name": "Ray traced light and reflections",
+      "name": "Ray traced light and reflections (experimental)",
       "area": "Graphics",
-      "what": "The finest live light, mirrors that show what is off screen, ray traced sun shadows.",
-      "when": "Strong cards, polished surfaces, many moving things. Turn surfaceCache on too, for everyone else.",
+      "what": "Experimental: live light down to small shapes, mirrors that show what is off screen, ray traced sun shadows.",
+      "when": "To try on strong cards: polished surfaces, many moving things. Dark halls can be too dark and shift slowly; prefer surfaceCache for a game.",
       "cost": "GPU at 1440p: Low 1, Medium 2.5, High 3.5 ms.",
       "effects": ["liveLight"],
       "on": {"quality.liveLightQuality": {"not": 0}},
