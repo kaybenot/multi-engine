@@ -405,6 +405,31 @@ void testUpscaling(AppWindow& app, SceneRenderer& scene, const std::string& outP
         CHECK(second.frames[second.frames.size() - 2].frame + 1 == g.frame);
     }
     CHECK(second.presented > 0 && second.markers > 0 && second.swapchains == 1);
+    // a frame sent in many submissions (a generator with a queue of its own gets in between them) is the same picture: what
+    // one pass leaves bound for the next is bound again
+    {
+        VulkanContext& context = *vulkanContext(device);
+        QualityLevel q = native;
+        q.antiAliasing = AntiAliasing::None;
+        const auto picture = [&](uint32_t parts) {
+            context.setFrameParts(parts);
+            for (int i = 0; i < 3; ++i) {  // (the first one counts the work the next ones divide)
+                x = -0.1f;
+                show(q, 1);
+            }
+            device.waitIdle();
+            return readback(device, scene.colorImage(), W, H);
+        };
+        const Image whole = picture(0);
+        CHECK(context.lastFrameParts() == 1);
+        const Image parts = picture(8);
+        std::printf("  a frame in %u submissions\n", context.lastFrameParts());
+        CHECK(context.lastFrameParts() > 3 && context.lastFrameParts() <= 9);
+        int most = 0;  // (the noise that hides banding changes from frame to frame)
+        for (size_t i = 0; i < whole.rgba.size(); ++i) most = std::max(most, std::abs(whole.rgba[i] - parts.rgba[i]));
+        CHECK(most <= 2);
+        context.setFrameParts(0);
+    }
     // the statistic of what the display gets counts the new frames too: here four pictures for every drawn frame
     const auto shownPerDrawn = [&](uint32_t frames) {
         const auto start = std::chrono::steady_clock::now();

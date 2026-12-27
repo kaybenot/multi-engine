@@ -36,6 +36,7 @@ void testManifest() {
     CHECK(!vendor.terms.empty() && vendor.downloadSize() > 1000);
     const std::vector<std::string> names = vendor.fileNames();
     for (const std::string& file : fsr::files()) CHECK(std::find(names.begin(), names.end(), file) != names.end());
+    for (const std::string& file : fsr::direct3DFiles()) CHECK(std::find(names.begin(), names.end(), file) != names.end());
     // the vendor's license comes along with its files
     CHECK(std::any_of(names.begin(), names.end(), [](const std::string& n) { return n.find("license") != std::string::npos; }));
 }
@@ -46,6 +47,7 @@ void testReason() {
     CHECK(!fsr::library(&why));
     CHECK(why.find("Windows") != std::string::npos);
     CHECK(!fsr::installed());
+    CHECK(!fsr::direct3DLibrary() && !fsr::direct3DInstalled());
 }
 #else
 void testReason() {}

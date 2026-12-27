@@ -11,6 +11,7 @@ set(_vulkan_sources
     src/VulkanDevice.cpp
     src/VulkanWindow.cpp
     src/VulkanAddon.cpp
+    src/Direct3DPresenter.cpp
     src/VmaImpl.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
 set(_vulkan_link me_volk)
