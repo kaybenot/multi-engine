@@ -164,7 +164,7 @@ One structure would be the fastest to walk, but anything that changes in it mean
 
 Sponza without textures, one color per part, against the path tracer (24 bounces, software driver, *Medium*), averages over blocks of 8 x 8 pixels:
 
-- **At noon, in a side aisle.** The shade comes out 1.3 to 1.5 times too bright: rays that end near a sunlit spot take the average of a large place, and part of the sun gets into the shade that way. With an exposure for a dark aisle the limit for rare bright rays takes much of it away again, so the picture depends on the exposure. Both are known faults.
+- **At noon, in a side aisle.** The shade comes out up to 1.3 times too bright, most of it within 1.15; what made it worse before is in the next part.
 - **At night, 22 lanterns, no sky.** Half of the blocks are within 0.9 and 1.3 of the truth, the typical one at 1.06, at different exposures. What is dark there is dark: a fixed ambient light would show more, but it would be made up. Exposure or more lamps are the way to a brighter night.
 
 ### Noon in the shade
