@@ -9,11 +9,11 @@ struct MotionCase {
     Vec3 box;            // of the box in the middle, m a second
     float most;          // how far from an open shutter at most
     float mostSmoothed;  // the same with MSAA, TAA or SMAA, which smooth edges the mean of sharp pictures has too
-    bool twigs = false;  // thin dark things close to the camera instead of the box
+    int twigs = 0;       // 1: thin dark things close to the camera instead of the box, 2: a crown of them, bright leaves at many distances
 };
 
 // A hall of colored bricks, columns to both sides, a striped box in the middle that can move.
-std::vector<DrawItem> motionBlurScene(Vec3 box, bool twigs = false) {
+std::vector<DrawItem> motionBlurScene(Vec3 box, int twigs = 0) {
     std::vector<DrawItem> items;
     uint32_t entity = 1;
     const auto put = [&](Vec3 p, Vec3 size, Rgb color) {
@@ -24,7 +24,14 @@ std::vector<DrawItem> motionBlurScene(Vec3 box, bool twigs = false) {
         it.entity = entity++;
         items.push_back(it);
     };
-    for (int i = 0; twigs && i < 220; ++i) {
+    for (int i = 0; twigs == 2 && i < 2400; ++i) {
+        const float a = static_cast<float>(i) * 2.39996323f, r = std::sqrt((static_cast<float>(i) + 0.5f) / 2400.0f), thick = 0.006f + 0.003f * static_cast<float>(i % 5);
+        const float length = 0.12f + 0.04f * static_cast<float>(i % 7), away = 2.0f + 3.0f * static_cast<float>((i * 37) % 101) / 101.0f;
+        const Vec3 size = i % 3 == 0 ? Vec3{length, thick, thick} : i % 3 == 1 ? Vec3{thick, length, thick} : Vec3{0.05f + thick * 3, 0.04f + thick * 2, thick};
+        const Rgb color = i % 3 != 2 ? Rgb{0.05f, 0.035f, 0.02f} : i % 2 ? Rgb{0.35f, 0.8f, 0.15f} : Rgb{0.08f, 0.25f, 0.04f};
+        put({std::cos(a) * r * 0.9f * away, 1.5f + std::sin(a) * r * 0.5f * away, -away}, size, color);
+    }
+    for (int i = 0; twigs == 1 && i < 220; ++i) {
         const float a = static_cast<float>(i) * 2.39996323f, r = std::sqrt((static_cast<float>(i) + 0.5f) / 220.0f), thick = 0.004f + 0.002f * static_cast<float>(i % 5);
         const float length = 0.1f + 0.03f * static_cast<float>(i % 7);
         const Vec3 size = i % 3 == 0 ? Vec3{length, thick, thick} : i % 3 == 1 ? Vec3{thick, length, thick} : Vec3{0.02f + thick * 2, 0.02f + thick * 2, thick};
@@ -132,7 +139,8 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         {"box", 0, {}, {5, 0, 0}, 0.9f, 6.8f},
         {"follow", 0, {5, 0, 0}, {5, 0, 0}, 2.7f, 5.2f},
         {"turn_box", -90, {}, {4, 1, 0}, 3.0f, 4.2f},
-        {"twigs", 0, {4, 0, 0}, {}, 4.0f, 4.0f, true},
+        {"twigs", 0, {4, 0, 0}, {}, 4.0f, 4.0f, 1},
+        {"crown", 0, {9, 0, 0}, {}, 5.8f, 5.6f, 2},
     };
     for (const MotionCase& c : focus ? std::span<const MotionCase>() : std::span<const MotionCase>(cases)) {
         mb = {};
@@ -171,7 +179,9 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
             std::printf(", %s %.2f", name, error);
             if (c.twigs) {
                 std::printf(" (%zu pixels of outlines)", linesOf(blurred, shutter));
-                CHECK(linesOf(blurred, shutter) < 800);  // (1400 with TAA when the wall beside a twig kept its share of the twig's color)
+                // (twigs: 1400 with TAA when the wall beside a twig kept its share of the twig's color; crown: 5000 with MSAA when
+                // what is partly hidden by something nearer stayed sharp)
+                CHECK(linesOf(blurred, shutter) < (c.twigs == 1 ? 800u : 2200u));
             }
             CHECK(error < c.mostSmoothed);
         }
@@ -190,7 +200,7 @@ void testMotionBlur(AppWindow& app, SceneRenderer& scene, const std::string& out
         save(upscaled, std::string(c.name) + "_upscaled");
         if (c.twigs) {
             std::printf(", upscaled %zu pixels of outlines", linesOf(upscaled, shutter));
-            CHECK(linesOf(upscaled, shutter) < 900);
+            CHECK(linesOf(upscaled, shutter) < (c.twigs == 1 ? 900u : 1600u));
         }
         std::printf(", deferred %.2f, upscaled %.2f\n", dofError(deferred, shutter), dofError(upscaled, shutter));
         std::fflush(stdout);

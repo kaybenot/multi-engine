@@ -101,6 +101,11 @@ public enum Stat
     ServerPlayers,
     /// <summary>Bytes per second the server sends to a player (average).</summary>
     ServerBytesPerClient,
+    /// <summary>
+    /// Pictures sent to the display per second, over the last half second. With frame generation it counts the generated
+    /// ones too, so it is higher than <see cref="Fps"/>, the frames the game draws; without, they are the same.
+    /// </summary>
+    ShownFps,
 }
 
 /// <summary>Average, extremes and percentiles of a metric over a window of frames (<see cref="Metric.Stats"/>).</summary>

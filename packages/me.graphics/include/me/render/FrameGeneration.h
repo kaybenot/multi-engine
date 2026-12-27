@@ -75,6 +75,12 @@ public:
 
     /// Frames to generate for the frame being drawn: 0 when the active generator is not the requested one.
     uint32_t frames() const { return active_ && active_ == requested_ ? frames_ : 0; }
+    /// Said by the active generator while it presents: how many pictures its library sent to the display since it was
+    /// last asked (drawn and generated ones). Not said: the drawn one.
+    void shown(uint32_t pictures);
+    /// The pictures of the frame that was just presented, counted once (AppWindow: Stat::ShownFps).
+    uint32_t takeShown();
+
     /// Marks points of the frame for the active generator (nothing without one).
     void marker(FrameMarker m, uint64_t frame) {
         if (active_) active_->marker(m, frame);
@@ -87,6 +93,8 @@ private:
     FrameGenerator* failed_ = nullptr;
     uint32_t frames_ = 0;
     std::string failure_;
+    uint32_t shown_ = 0;
+    bool counted_ = false;  // the generator said how many
 };
 
 }  // namespace me::render

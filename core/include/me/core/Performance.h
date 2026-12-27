@@ -103,6 +103,8 @@ enum class Stat : MetricId {
     ServerEntities,
     ServerPlayers,
     ServerBytesPerClient,  ///< bytes per second sent to a client (average over clients)
+    // frame (group "Frame"; last, so that the numbers above stay)
+    ShownFps,         ///< pictures sent to the display per second, over the last half second: more than Fps with frame generation
     Count
 };
 constexpr MetricId id(Stat stat) { return static_cast<MetricId>(stat); }

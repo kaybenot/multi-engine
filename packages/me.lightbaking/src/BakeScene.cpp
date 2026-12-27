@@ -133,7 +133,8 @@ public:
                 if (!t || !role.contributes) continue;
                 const auto& model = *static_cast<const Model*>(world_.get(modelId, e));
                 const auto* values = valuesId != kInvalidComponent ? static_cast<const MaterialValues*>(world_.get(valuesId, e)) : nullptr;
-                add(e, role, model.mesh, model.material, model.tint, values, t->position - settings_.origin, t->rotation, t->scale);
+                add(e, role, model.mesh, model.material, model.tint, values, t->position - settings_.origin, t->rotation, t->scale,
+                    (model.flags & kModelNoShadowCasting) == 0);
             }
         if (foliageId != kInvalidComponent)
             for (const EntityId e : world_.entitiesWith(foliageId)) {
@@ -148,7 +149,7 @@ public:
                 }
                 for (const FoliageInstance& i : asset->instances)
                     add(e, role, f.mesh, f.material, 0xFFFFFFFFu, nullptr, (t->position + i.position) - settings_.origin,
-                        t->rotation * quatFromYawPitchRoll(i.yaw), t->scale * i.scale);
+                        t->rotation * quatFromYawPitchRoll(i.yaw), t->scale * i.scale, f.castShadows != 0);
             }
     }
 
@@ -639,10 +640,10 @@ private:
     }
 
     void add(EntityId e, const LightBakingRole& role, uint64_t meshId, uint64_t material, uint32_t tint, const MaterialValues* values, Vec3 position,
-             const Quat& rotation, Vec3 scale) {
+             const Quat& rotation, Vec3 scale, bool castsShadows) {
         if (!meshId) return;
         const Mesh* mesh = nearMesh(e, meshId, position, std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}));
-        if (mesh) place(*mesh, e, role, meshId, material, tint, values, matrixOf(position, rotation, scale));
+        if (mesh) place(*mesh, e, role, meshId, material, tint, values, matrixOf(position, rotation, scale), castsShadows);
     }
 
     // Whether something at `position` that gets `radius` m from there is in the scene.
@@ -664,9 +665,10 @@ private:
 
     // An instance of a mesh. `meshId`: BakeScene::meshes.
     void place(const Mesh& mesh, EntityId e, const LightBakingRole& role, uint64_t meshId, uint64_t material, uint32_t tint, const MaterialValues* values,
-               const Mat4& objectToWorld) {
+               const Mat4& objectToWorld, bool castsShadows = true) {
         RayInstance in;
         in.mesh = mesh.index;
+        in.castsShadows = castsShadows;
         in.objectToWorld = objectToWorld;
         if (settings_.only || !settings_.without.empty()) {
             Vec3 corners[8];
@@ -677,6 +679,7 @@ private:
         // Default Lit: the parts' own materials (appendModelItems)
         const bool own = material != static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
         uint64_t stamp = mix(mesh.key, tint);
+        if (!castsShadows) stamp = mix(stamp, 1);
         for (size_t p = 0; p < mesh.parts; ++p) {
             const uint64_t id = own || mesh.materials.empty() ? material : mesh.materials[p];
             in.materials.push_back(materialOf(id, tint, mesh, p, values));

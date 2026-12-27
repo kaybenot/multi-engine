@@ -28,6 +28,8 @@ The result lies next to the map, in `Assets/Maps/<map>.light/probes/`. The Inspe
 
 **Samples** (4096) and **Bounces** (8) under them belong to the bake. The Inspector says when the result is noisy, and how long a running bake still takes. On a slow graphics card, fewer samples (512) are enough while you place things; bake with more at the end.
 
+Probes whose light is less certain than **Noise** (5 %) are traced on by themselves, with up to **Most Samples** (16) times as many paths. These are mostly probes in dark places beside bright ones, which would become blotchy otherwise. What is still uncertain then leans on the probes around it. Set *Most Samples* to 1 for a quick look.
+
 ## Large places
 
 One volume can hold a whole map. The bake starts with probes *Widest Spacing* apart and puts closer ones wherever something stands that they are too coarse for, or where the light between two of them would be off by more than the **Tolerance** (5 %). An open meadow keeps probes every few meters, the house in it gets one every meter.
@@ -38,9 +40,10 @@ While the game runs, only the light around the camera is in memory. The rest of 
 
 With **Follow the Day** the bake also keeps what every probe gets of the sky and of a sun in 16 places of it (**Sun Directions**). As the sky and the sun change in the game, the light of the probes is worked out anew: a room gets orange when the sun is low in front of its window, and dark at night. Lamps keep their baked light.
 
+- Bake at the hour that matters most: one of the places is where the sun stands during the bake, and the light of that hour is exact. Between the places it is a mixture of those around.
 - Set the sun's **Mode** to *Mixed*. Its direct light and shadows stay live, and the probes add what surfaces reflect of it. With *Live* they follow only the sky.
-- The bake takes about five times as long, and the light about twice the memory.
-- **Day Samples** (128) are the paths of light for the sky's colors and each place of the sun.
+- The bake takes several times as long, and the light about twice the memory.
+- **Day Samples** (512) are the paths of light for the sky's colors and each place of the sun. **Samples** only covers the lamps.
 
 ## Probes placed by hand
 

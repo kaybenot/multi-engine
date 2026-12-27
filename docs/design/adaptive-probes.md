@@ -45,7 +45,8 @@ Then neighbours are divided until they differ by one level at most. Probes that 
 
 With `followDay` each probe stores, besides the light of the lamps, its share of 3 + N sources: the sky's up, horizon and down colors (the engine's sky as light has these three), and what surfaces reflect of a sun in N directions (16, spread evenly over the sky). The sun's direct light stays live, with its shadows.
 
-- A share takes 6 bytes: L0 in color as square roots of a share of the brick's largest, and the luminance of L1 along the three axes.
+- A share takes 7 bytes: L0 in color as three mantissas with a common exponent, and the luminance of L1 along the three axes. (At first 6, L0 as 8 bits of the square root of its share of the brick's largest: a dark corner in a brick with a sunlit place had two or three steps left for each color, and came out red, green or black.)
+- One of the suns stands where the sun is at the time of the bake, and has all the say there: the light of that hour is exact, not a mixture of the places around it.
 - The sun of now is a weighted sum of the baked ones, `e^(k cos)` with k from how far they are apart, and goes out in the 6 degrees below the horizon.
 - The renderer reads the sky's light back from the GPU without waiting, a few frames late. A tile is lit again when a color changed by 1 % of the brightest or the sun by half a degree, four tiles at a time.
 - `relight()` also takes a function of the place, for houses of a generated world that stand in a cave.
@@ -86,7 +87,7 @@ takes 4.9 s with 512 samples (26.6 MB), with the time of day 6.8 s (116 MB). Med
 
 ## 6. The file
 
-`.lightprobes` version 2: a head with the volume's settings, the suns and a directory (index, size, place of each tile), then the tiles, each of which can be read alone. A stamp in the head and in every tile tells when a file was replaced while the game had it open. Content packages store it uncompressed, because it is read in parts. Files of version 1 (engine 0.9.0) are refused with the advice to bake again.
+`.lightprobes` version 3: a head with the volume's settings, the suns and a directory (index, size, place of each tile), then the tiles, each of which can be read alone. A stamp in the head and in every tile tells when a file was replaced while the game had it open. Content packages store it uncompressed, because it is read in parts. Files of version 2 differ in the 6 bytes of a share and are still read. Files of version 1 (engine 0.9.0) are refused with the advice to bake again.
 
 ## 7. Not covered
 
