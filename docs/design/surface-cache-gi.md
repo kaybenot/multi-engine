@@ -254,11 +254,18 @@ What is left there is light that still settles, not spots that come and go.
 
 ## 14. Rays side by side, and black folds of cloth
 
-**Cost.** On an RTX 3070 at 2560 x 1440, by the door, all of GI took 8.8 ms (*Low*) and 12.4 ms (*Medium*), 14 and 21 while the camera turned. Nearly all of it was one step: 6500 patches, each shooting its 12 to 72 rays one after another in one thread. So few threads leave most of the card idle, and all wait for the longest. Now `csPatchPlan` gives every patch its *looks* of four rays from one point, `csPatchShoot` runs a thread per look, and `csPatchUpdate` adds up what they found (80 bytes per look, 5 MB). When all patches together want more looks than the limit, each gets fewer.
+**Cost.** On an RTX 3070 at 2560 x 1440, by the door, all of GI took 8.8 ms (*Low*) and 12.4 ms (*Medium*), 14 and 21 while the camera turned. Nearly all of it was one step: 6500 patches, each shooting its 12 to 72 rays one after another in one thread. So few threads leave most of the card idle, and all wait for the longest. Now `csPatchPlan` gives every patch its *looks* of four rays from one point, `csPatchShoot` runs a thread per look, and `csPatchUpdate` adds up what they found (80 bytes per look, 5 MB). When all patches together want more looks than the limit (16000, 24000 and 40000 for *Low*, *Medium* and *High*), each gets fewer, and never less than one. For 120 frames after a cut the limit is the whole list (59000): everything is new then, and with a small one the spots of the first two seconds are more than twice as many.
+
+RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a second, before the limit:
+
+| | *Low* | *Medium* |
+|---|---|---|
+| a thread per patch | 8.8 ms, 14.2 ms | 12.4 ms, 21.4 ms |
+| a thread per look | 4.2 ms, 5.3 ms | 5.3 ms, 6.5 ms |
 
 **Black folds.** After a fresh start, folds of Sponza's curtains stayed black for seconds, and single round holes for minutes:
 
 - A patch keeps the spot of the pixel that made it. When that lies a hair behind the cloth, every ray ends at once. Rays now start from the surface the ray scene has there, and a patch whose spot has none takes a new one once.
-- A fold has no patches beside it in its plane, so nothing helped a patch that found no light by itself. Now the larger patches at the spot count too, with their own light and not only the wide one.
+- A fold has no patches beside it in its plane, so nothing helped a patch that found no light by itself. Now the larger patches at the spot count too, with the light they show and not only the wide one, and only when nothing stands between the two: larger than a wall is thick, they know the room behind it as well.
 - While a map loads, the first objects make a whole scene, but not all of it. When it has stopped growing and is a quarter larger, light begins anew.
 - Without ray tracing units, a mesh's tree comes some frames after the mesh. Only then does the light change, so only then the patches around it wake.
