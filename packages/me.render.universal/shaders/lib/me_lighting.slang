@@ -731,7 +731,7 @@ MELeafLight meLeafLight(MEBasePlace place, float3 positionWS, float3 normalWS)
     if (rest > 0.001)
     {
         const MEMemorySample m = meMemoryInAir(meFrame.lightMemoryCorner, meFrame.lightMemory.w, meMemoryLight, positionWS + meFrame.lightMemory.xyz);
-        const float share = saturate(m.known.x * 0.282095);
+        const float share = saturate(m.known);
         const float trust = smoothstep(0.02, 0.15, share) * rest;
         const float scale = trust * meFrame.ssgi.y / max(share, 1e-3) * lerp(0.35, 1.0, share);
         const float3 average = max(meYCoCgToRgb(float3(m.light.x, m.chroma)), 0.0) * (0.282095 * scale);

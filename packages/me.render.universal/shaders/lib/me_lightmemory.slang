@@ -22,7 +22,7 @@ struct MELightMemory
 };
 
 // The texels of a probe: 0 = luminance harmonics (nits), 1 = chroma, share of the directions that see the sky, how good a place it
-// is (0: inside a wall, or not made yet), 2 = harmonics of how well each direction is known (all alike; above that the turns averaged).
+// is (0: inside a wall, or not made yet), 2 = what its rays keep for themselves (me_livememory.slang; x = turns averaged).
 int3 meMemoryProbeTexel(int3 cell, int level, int part)
 {
     return int3(cell.xy & (ME_MEMORY_PROBES - 1), (cell.z & (ME_MEMORY_PROBES - 1)) + ME_MEMORY_PROBES * (level + ME_MEMORY_LEVELS * part));
@@ -37,27 +37,25 @@ int3 meMemoryDistanceTexel(int3 cell, int level, int2 texel)
 
 struct MEMemorySample
 {
-    float4 light;  // luminance harmonics, as far as known
+    float4 light;  // luminance harmonics
     float2 chroma;
-    float4 known;  // harmonics
-    float sky;     // share of the known directions that see the sky
+    float sky;     // share of the directions that see the sky
+    float known;   // 0..1: how far there are probes that know the place. The others are times this
 };
 
-// The light from a direction (YCoCg, nits), as far as it is known (w: 0..1). The two add up with what is assumed of the rest.
-float4 meMemoryFrom(MEMemorySample m, float3 direction)
+// The light from a direction (YCoCg, nits), times how far it is known.
+float3 meMemoryFrom(MEMemorySample m, float3 direction)
 {
-    const float4 basis = float4(0.282095, 0.488603 * direction);
-    const float known = saturate(dot(m.known, basis));
-    const float light = max(dot(m.light, basis), 0.0);
-    return float4(light, m.chroma * (light / max(m.light.x, 1e-6)), known);
+    const float light = max(dot(m.light, float4(0.282095, 0.488603 * direction)), 0.0);
+    return float3(light, m.chroma * (light / max(m.light.x, 1e-6)));
 }
 
 MEMemorySample meMemoryNone()
 {
     MEMemorySample m;
-    m.light = m.known = 0;
+    m.light = 0;
     m.chroma = 0;
-    m.sky = 0.0;
+    m.sky = m.known = 0.0;
     return m;
 }
 
@@ -116,7 +114,6 @@ MEMemorySample meMemoryInAir(float4 corners[3], float size, Texture3D<float4> pr
             if (w <= 0.0)
                 continue;
             m.light += w * probes.Load(int4(meMemoryProbeTexel(base + o, level, 0), 0));
-            m.known += w * probes.Load(int4(meMemoryProbeTexel(base + o, level, 2), 0));
             m.chroma += w * chroma.xy;
             m.sky += w * chroma.z;
             weights += w;
@@ -126,7 +123,7 @@ MEMemorySample meMemoryInAir(float4 corners[3], float size, Texture3D<float4> pr
             continue;
         const float k = share * sure / weights;
         sum.light += k * m.light;
-        sum.known += k * m.known;
+        sum.known += share * sure;
         sum.chroma += k * m.chroma;
         sum.sky += k * m.sky;
         left -= share * sure;
@@ -167,7 +164,6 @@ MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<
             const float open = meMemorySeen(distances, level, cell, normal * (0.5 * off) - toProbe);
             const float w = (t.x * t.y * t.z + 1e-4) * chroma.w * (front * front + 1e-3) * (open + 1e-4);
             m.light += w * probes.Load(int4(meMemoryProbeTexel(cell, level, 0), 0));
-            m.known += w * probes.Load(int4(meMemoryProbeTexel(cell, level, 2), 0));
             m.chroma += w * chroma.xy;
             m.sky += w * chroma.z;
             weights += w;
@@ -178,7 +174,7 @@ MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<
             continue;
         const float k = share * sure / weights;
         sum.light += k * m.light;
-        sum.known += k * m.known;
+        sum.known += share * sure;
         sum.chroma += k * m.chroma;
         sum.sky += k * m.sky;
         left -= share * sure;

@@ -1,7 +1,7 @@
 // Rays for screen-space global illumination (docs/design/ssgi.md, section 26): the light that arrives at the probes of its memory of light
 // (me.render.universal: me_lightmemory.slang, ssgimemory.slang), from the scene itself itself. A direction the picture cannot answer then gets the light that is there, not a guess.
 //
-//   csLiveMemory   an eighth of the probes a frame, 64 other rays each time, averaged over MEMORY_TURNS of them (always the same ones would
+//   csLiveMemory   an eighth of the probes a frame, 64 other rays each time, averaged over MEMORY_TURNS of them (few that are always the same would
 //                  hit a small sunlit place from one probe and miss it from the next). What a ray meets is lit by the sun and a lamp, with a ray each, and by one of the probes around it: every bounce
 #include "me_live.slang"
 #include "me_lightmemory.slang"
@@ -10,8 +10,10 @@
 [[vk::binding(22, 1)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> probeDistances;  // meMemoryDistanceTexel
 
 static const uint MEMORY_RAYS = 64;
-static const float MEMORY_TURNS = 16.0;
-static const float MEMORY_KNOWN = 1.0 / 0.282095;  // every direction is known; above it, the turns averaged
+static const float MEMORY_TURNS = 64.0;
+static const uint MEMORY_CYCLE = 32;  // turns after which a probe's rays are the same again: its light comes to rest, instead of wandering
+                                      // with the few of them that hit a small sunlit place
+static const float MEMORY_QUICK = 4.0;  // turns of the average that notices a change of the light
 struct MemoryRay
 {
     float3 light;  // YCoCg, nits
@@ -21,10 +23,13 @@ struct MemoryRay
 groupshared MemoryRay gMemory[MEMORY_RAYS];
 groupshared float gTurns;
 
+// Which turn of its cycle a probe has.
+uint memoryTurn(uint seed) { return (seed + (lp.table.z >> 3u)) % MEMORY_CYCLE; }
+
 // Evenly over the sphere, other ones for every probe and turn.
 float3 memoryDirection(uint i, uint seed)
 {
-    const uint turn = (seed + (lp.table.z >> 3u)) & 0xFFFFu;
+    const uint turn = (seed % 2039u) * MEMORY_CYCLE + memoryTurn(seed);
     const float z = 1.0 - (float(i) + frac(float(turn) * 0.7548776662)) * (2.0 / float(MEMORY_RAYS)), r = sqrt(max(1.0 - z * z, 0.0));
     const float around = 2.399963 * float(i) + frac(float(turn) * 0.5698402910) * 6.2831853;
     return float3(cos(around) * r, z, sin(around) * r);
@@ -98,7 +103,7 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     ray.light = 0.0;
     ray.sky = ray.inside = 0.0;
     ray.distance = ME_MEMORY_FAR * size;
-    LiveRandom random = liveRandom(seed + thread, lp.table.z);
+    LiveRandom random = liveRandom(seed + thread, memoryTurn(seed));
     const LiveHit h = liveTrace(from, direction, 0.0, lp.trace.y);
     if (h.t < 0.0)
     {
@@ -125,7 +130,7 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     gMemory[thread] = ray;
     const int3 at = meMemoryProbeTexel(cell, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
     if (thread == 0u)
-        gTurns = probeGrid[at + part].w > 0.0 ? clamp(probeGrid[at + 2 * part].x - MEMORY_KNOWN, 0.0, MEMORY_TURNS - 1.0) : 0.0;
+        gTurns = probeGrid[at + part].w > 0.0 ? clamp(probeGrid[at + 2 * part].x, 0.0, MEMORY_TURNS - 1.0) : 0.0;
     GroupMemoryBarrierWithGroupSync();
     const float turns = gTurns;
     // how far it sees: a texel for each thread, from the rays around its direction
@@ -158,13 +163,22 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     float4 about = float4(chroma, sky, clamp(1.0 - 4.0 * inside, 0.001, 1.0));
     const float4 had = probeGrid[at + part];
+    // A lamp switched, a door opened: the light of the last few turns is another one than before, by more than their own chance.
+    const float4 watched = probeGrid[at + 2 * part];  // y = the light of the last turns, z = how much a turn differs from the average
+    const float before = max(probeGrid[at].x, 0.0), off = light.x - before;
+    float quick = light.x, differs = abs(off), rate = 1.0 / (turns + 1.0);
     if (turns > 0.0)
     {
-        light = lerp(probeGrid[at], light, 1.0 / (turns + 1.0));
-        about = lerp(had, about, 1.0 / (turns + 1.0));
+        quick = lerp(watched.y, light.x, 1.0 / min(turns + 1.0, MEMORY_QUICK));
+        differs = sqrt(lerp(watched.z * watched.z, off * off, 1.0 / min(turns + 1.0, float(MEMORY_CYCLE))));
+        if (turns >= MEMORY_QUICK && abs(quick - before) > 4.0 * differs / sqrt(2.0 * MEMORY_QUICK - 1.0) + 0.1 * before)
+            rate = 1.0 / MEMORY_QUICK;
+        light = lerp(probeGrid[at], light, rate);
+        about = lerp(had, about, rate);
     }
+    const float counted = min(turns, 1.0 / rate - 1.0);
     probeGrid[at] = clamp(light, -60000.0, 60000.0);
     probeGrid[at + part] = clamp(about, -60000.0, 60000.0);
     // (the first turns do not know the light that comes over several surfaces yet: newer ones count more, until it has settled)
-    probeGrid[at + 2 * part] = float4(MEMORY_KNOWN + turns + (turns < 3.0 ? 1.0 : 0.25), 0.0, 0.0, 0.0);
+    probeGrid[at + 2 * part] = float4(counted + (counted < 3.0 ? 1.0 : 0.5), clamp(quick, 0.0, 60000.0), min(differs, 60000.0), 0.0);
 }

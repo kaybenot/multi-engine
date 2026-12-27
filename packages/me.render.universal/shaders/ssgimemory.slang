@@ -25,7 +25,6 @@ void csSsgiMemoryForget(uint3 id : SV_DispatchThreadID)
     {
         // as much as the sun or the sky changed, as few turns are left of what was averaged (me_livememory.slang)
         const int3 at = meMemoryProbeTexel(cell, level, 2);
-        const float turns = grid[at].x;
-        grid[at] = float4(lerp(turns, min(turns, 1.0 / 0.282095), mp.memory.size.w), 0.0, 0.0, 0.0);
+        grid[at] = float4(grid[at].x * (1.0 - mp.memory.size.w), grid[at].yzw);
     }
 }

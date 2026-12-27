@@ -315,12 +315,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     if (sp.memory.shift.w > 0.5 && !complete && baked < 0.99)
         memory = meMemoryAt(sp.memory, memoryProbes, memoryDistances, positionWS, nWS);
 #endif
-    // directions it never saw either are taken to be like those it did, once these are not few (darker, the fewer they are: what
-    // is known of a place first is the sun and the sky)
-    const float memoryShare = saturate(memory.known.x * 0.282095);  // of all directions
-    const float memorySky = saturate(memory.sky / max(memoryShare, 1e-4));  // of the known ones: how many see the sky
-    const float memoryTrust = smoothstep(0.01, 0.08, memoryShare);
-    const float3 memoryLight = float3(max(memory.light.x, 0.0), memory.chroma) * (0.282095 / max(memoryShare, 1e-4)) * lerp(0.35, 1.0, memoryShare);
+    const float memorySky = saturate(memory.sky / max(memory.known, 1e-4));  // how much of the sky the place sees
 
     SsgiSH sh;
     sh.y = 0;
@@ -533,16 +528,14 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
             // the picture cannot answer: the light around the camera, found with rays
             if (!sky && !complete)
             {
-                float4 m = meMemoryFrom(memory, dirWS);
-                m += float4(memoryLight, 1.0) * ((1.0 - m.w) * memoryTrust);
-                m.xyz *= meFrame.exposure.x;
-                const float rest = 1.0 - baked;
+                const float3 m = meMemoryFrom(memory, dirWS) * meFrame.exposure.x;
+                const float rest = 1.0 - baked, known = memory.known * rest;
                 sh.y += m.x * basis * rest;
                 sh.cocg += m.yz * basis.x * rest;
-                visOpen += measure * m.w * memorySky * rest;
-                visClosed += measure * m.w * (1.0 - memorySky) * rest;
-                measure *= 1.0 - m.w * rest;
-                basis *= 1.0 - m.w * rest;
+                visOpen += measure * known * memorySky;
+                visClosed += measure * known * (1.0 - memorySky);
+                measure *= 1.0 - known;
+                basis *= 1.0 - known;
             }
             sky = sky || (!onScreen && endsInSky[side]);
             if (sky || complete)
@@ -634,8 +627,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     // directions that end on a surface without a valid history: the average light of the covered ones with it, or (little known)
     // the fallback toward the normal times the openness
     float3 around = meBaseRadiance(place, nWS) * (complete ? 1.0 : fallbackScale * openness);
-    if (!complete)
-        around = lerp(around, max(meYCoCgToRgb(memoryLight), 0.0) * meFrame.exposure.x, memoryTrust * (1.0 - baked));
+    if (memory.known > 0.0)
+        around = lerp(around, max(meYCoCgToRgb(float3(memory.light.x, memory.chroma)), 0.0) * (0.282095 / memory.known * meFrame.exposure.x), memory.known * (1.0 - baked));
     float3 holeLight = knownWeight > 1e-6 ? lerp(around, knownLight / knownWeight, saturate(knownWeight / (0.1 * SSGI_PI))) : around;
     float3 ycc = meRgbToYCoCg(holeLight);
     sh.y += ycc.x * holeBasis;
