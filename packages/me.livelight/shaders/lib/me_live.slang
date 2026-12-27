@@ -812,7 +812,7 @@ float3 liveSunLight(float3 p, float3 n, float2 u)
 float3 liveHere(float3 p, float3 n, inout LiveRandom random)
 {
     float3 l = liveLampLight(p, n, 16, random);
-    const MEBasePlace place = meBasePlace(meNoBaseLight(), p, n);
+    const MEBasePlace place = meBasePlace(meNoBaseLight(), p, n, false);
     if (place.probes.weight > 0.0)
         l += meProbeIrradiance(place.probes, n);
     if (place.probes.weight > 0.99)

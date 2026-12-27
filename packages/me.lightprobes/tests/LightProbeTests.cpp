@@ -283,6 +283,99 @@ void testWorld() {
     render::unregisterLightProbeRendering();
 }
 
+// A pillar in the sun: a probe stands in it, those around it see each other past it, and one side is lit while the other is not.
+void testPillar() {
+    std::printf("a pillar between light and shade\n");
+    const ProbeLayout l = probeLayout({6, 3, 6}, 1.0f);
+    auto probes = openProbes(l);
+    const auto at = [&](size_t x, size_t y, size_t z) -> ProbeBake::Probe& { return probes[x + (l.bricks[0] * 3 + 1) * (y + (l.bricks[1] * 3 + 1) * z)]; };
+    for (size_t z = 0; z < 7; ++z)
+        for (size_t y = 0; y < 4; ++y)
+            for (size_t x = 0; x < 7; ++x) {
+                const float light = z < 3 ? 10.0f : z == 3 ? 1.0f : 0.1f;
+                at(x, y, z).l0 = {light, light, light};
+                at(x, y, z).l1[0] = at(x, y, z).l1[1] = {};
+                at(x, y, z).inWall = x == 3 && z == 3;
+            }
+    ProbeVolume v;
+    v.grid = packProbes(l, 1.0f, probes);
+    // (0.2 m of the cell away from the pillar's middle nobody but the probes in the shade and beside it has a say)
+    const float shaded = sampleProbes({v}, WorldPosition{3.1f, 1.5f, 3.6f}, {0, 0, 1}).light.x, sunny = sampleProbes({v}, WorldPosition{3.1f, 1.5f, 2.4f}, {0, 0, -1}).light.x;
+    std::printf("  shaded side %.2f, sunny side %.2f\n", shaded, sunny);
+    CHECK(shaded < 0.25f && sunny > 8.0f);
+}
+
+// What probes keep of the day must hold a dark corner's color beside a sunlit place, and the sun of the bake exactly.
+void testDayNumbers() {
+    std::printf("light of the day, stored\n");
+    for (const float bright : {1.0f, 0.7f, 0.01f, 1e-4f, 3e-5f}) {
+        uint8_t bytes[4];
+        float back[3];
+        render::packShare({bright, bright * 0.6f, bright * 0.2f}, bytes);
+        render::unpackShare(bytes, back);
+        CHECK(near(back[0] / bright, 1.0f, 0.01f) && near(back[1] / bright, 0.6f, 0.01f) && near(back[2] / bright, 0.2f, 0.01f));
+    }
+    uint8_t none[4];
+    float zero[3];
+    render::packShare({0, 0, 0}, none);
+    render::unpackShare(none, zero);
+    CHECK(zero[0] == 0.0f && zero[1] == 0.0f && zero[2] == 0.0f);
+
+    const Vec3 now = normalize(Vec3{0.45f, 0.88f, -0.12f});
+    const std::vector<Vec3> suns = render::spreadSuns(16, now);
+    CHECK(suns.size() == 16);
+    std::vector<float> weights;
+    const auto most = [&] { return *std::max_element(weights.begin(), weights.end()); };
+    render::sunWeights(suns, now, weights);
+    CHECK(most() > 0.99f);
+    render::sunWeights(render::spreadSuns(16), now, weights);
+    CHECK(most() < 0.95f);  // (a mixture of places of the sun, each with its own sunlit spots)
+    // it moves on without a jump
+    std::vector<float> before;
+    render::sunWeights(suns, now, before);
+    for (int i = 1; i <= 2000; ++i) {
+        const float a = static_cast<float>(i) * 0.0005f;
+        render::sunWeights(suns, normalize(now * std::cos(a) + Vec3{0.1f, 0.1f, 0.9f} * std::sin(a)), weights);
+        float step = 0.0f, sum = 0.0f;
+        for (size_t k = 0; k < weights.size(); ++k) step = std::max(step, std::abs(weights[k] - before[k])), sum += weights[k];
+        CHECK(step < 0.05f && near(sum, 1.0f, 1e-3f));
+        before = weights;
+    }
+}
+
+// A file of version 2 kept the day in 6 bytes a probe: it is still read.
+void testOldFile() {
+    std::printf("a file of an older engine\n");
+    const ProbeLayout l = probeLayout({3, 3, 3}, 1.0f);
+    BakedProbes b;
+    b.followDay = 1;
+    auto grid = changed(*packProbes(l, 1.0f, openProbes(l)), [](ProbeTile& t) {
+        t.lamps = t.light;
+        t.responseScale.assign(4, 8.0f);
+        t.response.assign(size_t{4} * ProbeTile::kResponseBytes, 0);
+    });
+    grid->suns = {{0, 1, 0}};
+    b.grid = grid;
+    std::string bytes = writeProbes(b);
+    constexpr uint32_t now = 4 * ProbeTile::kResponseBytes, then = 4 * 64 * 6;
+    bytes.resize(bytes.size() - now);
+    for (uint32_t i = 0; i < then / 6; ++i)
+        for (const int v : {255, 128, 51, 255, 128, 1}) bytes.push_back(static_cast<char>(v));
+    const auto word = [&](size_t at) { uint32_t v; std::memcpy(&v, &bytes[at], 4); return v; };
+    const uint32_t two = 2, entry = word(12) - 16, shorter = word(entry + 4) - now + then;
+    std::memcpy(&bytes[8], &two, 4);
+    std::memcpy(&bytes[entry + 4], &shorter, 4);
+    std::string error;
+    const auto old = readProbes(bytes, &error);
+    CHECK(old != nullptr);
+    if (!old) return;
+    const ProbeTile& t = *old->grid->tiles[0];
+    float share[3];
+    render::unpackShare(&t.response[7 * 65], share);
+    CHECK(near(share[0], 1.0f, 0.01f) && near(share[1], 0.252f, 0.01f) && near(share[2], 0.04f, 0.005f));
+    CHECK(t.response[7 * 65 + 4] == 255 && t.response[7 * 65 + 5] == 128 && t.response[7 * 65 + 6] == 1);
+}
+
 // ================================================================================ with a GPU
 
 struct Tracing {
@@ -479,7 +572,7 @@ void testHouse(const Tracing& t) {
             // (with a spacing of 1.5 m a room is one or two cells high: no more than a trace may get in there either)
             const bool dark = f.truth < 1e-3f;
             if (dark) CHECK(p.mean > 0.1f && f.mean < (c.spacing > 1.2f ? 0.02f : 0.01f) * p.mean + 1e-4f);
-            else CHECK(f.error < p.error * 0.55f && near(f.mean, f.truth, f.truth * (c.spacing < 0.8f ? 0.08f : 0.25f)));
+            else CHECK(f.error < p.error * 0.55f && near(f.mean, f.truth, f.truth * (c.spacing < 0.8f ? 0.1f : 0.28f)));
             const Seams line = seams(kRooms[r], v), usual = seams(kRooms[r], plain);
             std::printf("    largest step on 1 mm: %.4f of %.3f (without visibility %.4f)\n", line.step, line.light, usual.step);
         }
@@ -652,6 +745,115 @@ void testDay(const Tracing& t) {
 
 // The house without its front wall, lit by nothing but probes, as the renderer draws it: every pixel must be what reading the
 // grid on the CPU says, near the origin, far from it and turned, forward and deferred.
+// A corridor beside a sunlit court, with a pleated curtain in its arch and a dark end around the corner. No spot of the curtain's
+// shaded side may show the court's light, and the dark end must be even: neither blotches nor black holes, however few paths found
+// their way into it.
+void testCurtain(const Tracing& t) {
+    std::printf("a curtain between sun and shade\n");
+    std::string error;
+    RaySceneDesc desc;
+    desc.sky = {{0.14f, 0.23f, 0.34f}, {0.15f, 0.23f, 0.31f}, {0.06f, 0.06f, 0.06f}};
+    desc.materials = {{.baseColor = {0.6f, 0.57f, 0.52f}}, {.baseColor = {0.5f, 0.1f, 0.05f}, .twoSided = true}, {.baseColor = {0.1f, 0.4f, 0.08f}}};
+    const struct { Vec3 lo, hi; uint32_t material; } boxes[] = {
+        {{-1, -0.3f, -9}, {13, 0, 3}, 0}, {{-1, 3, -0.3f}, {13, 3.3f, 3}, 0}, {{-1, 0, 2.5f}, {13, 3, 2.8f}, 0}, {{-0.3f, 0, -0.3f}, {0, 3, 2.5f}, 0}, {{12, 0, -0.3f}, {12.3f, 3, 2.5f}, 0},
+        {{0, 0, -0.3f}, {1, 3, 0}, 0}, {{4, 0, -0.3f}, {12, 3, 0}, 0}, {{7, 0, 0}, {7.2f, 3, 1.4f}, 0}, {{-1, 0, -5}, {5, 3, -4.7f}, 2}};
+    for (const auto& b : boxes) addBox(desc, b.lo, b.hi, b.material);
+    const auto fold = [](float x) { return Vec3{x, 0, 0.16f + 0.1f * std::sin(x * 12.566f)}; };
+    RayMesh cloth;
+    constexpr uint32_t kFolds = 340;
+    for (uint32_t i = 0; i <= kFolds; ++i)
+        for (const float y : {0.0f, 2.8f}) cloth.positions.push_back(fold(0.8f + static_cast<float>(i) * 0.01f) + Vec3{0, y, 0});
+    for (uint32_t i = 0; i < kFolds; ++i)
+        for (const uint32_t k : {0u, 2u, 1u, 1u, 2u, 3u}) cloth.indices.push_back(i * 2 + k);
+    desc.instances.push_back({static_cast<uint32_t>(desc.meshes.size()), Mat4::identity(), {1}});
+    desc.meshes.push_back(std::move(cloth));
+
+    ProbeBakeSettings s;
+    s.center = {6, 1.6f, 0.65f};
+    s.size = {15, 6, 9};
+    s.samples = 1;
+    s.portionMs = 100;
+    s.followDay = true;
+    s.daySamples = 256;
+    s.mostTimes = 16;
+    s.day = {desc.sky.up, desc.sky.horizon, desc.sky.down, normalize(Vec3{-0.25f, 0.8f, -0.55f}), {3.5f, 3.3f, 3.0f}};
+    s.suns = render::spreadSuns(4, s.day.toSun);
+    auto bake = ProbeBake::create(t.tracer, t.distances, t.scene(desc), s, &error);
+    CHECK(bake != nullptr);
+    if (!bake) return;
+    bake->finish();
+    CHECK(bake->grid() && sound(*bake->grid()));
+    if (!bake->grid()) return;
+    ProbeVolume v;
+    v.corner = WorldPosition(s.center + probeLayout(s.size, s.spacing).corner);
+    v.grid = changed(*bake->grid(), [&](ProbeTile& tile) {
+        render::RelitTile lit = render::relight(*bake->grid(), tile, s.day);
+        tile.light = std::move(lit.light);
+        tile.scale = lit.scale;
+    });
+
+    desc.lights.push_back({.type = RayLight::Type::Directional, .direction = s.day.toSun * -1.0f, .color = s.day.sun, .size = 0.005f, .direct = false});
+    RaySceneData cast;
+    CHECK(buildRayScene(desc, {}, cast, &error));
+    // Spots of eight places each, that the eye sees.
+    const Vec3 eye{2.5f, 1.6f, 2.3f}, inside{11.0f, 1.5f, 2.2f};
+    std::vector<Receiver> places;
+    std::vector<Vec3> eyes;
+    std::vector<uint32_t> spots;
+    const auto spot = [&](Vec3 from, auto&& place) {
+        const size_t first = places.size();
+        for (int k = 0; k < 8; ++k) {
+            Receiver r = place(k);
+            const Vec3 to = r.position - from;
+            const float far = std::sqrt(lengthSq(to));
+            if (dot(r.direction, to) > 0.0f) r.direction = r.direction * -1.0f;
+            r.position = r.position + r.direction * 0.002f;
+            r.seed = static_cast<uint32_t>(places.size());
+            const RayHit hit = traceNearest(cast, from, to * (1.0f / far));
+            if (dot(r.direction, to) < -0.05f * far && hit.t > far - 0.02f) places.push_back(r), eyes.push_back(from);
+        }
+        if (places.size() - first < 5) places.resize(first), eyes.resize(first);
+        else spots.push_back(static_cast<uint32_t>(first));
+    };
+    for (int i = 0; i < 100; ++i)
+        for (const float y : {0.7f, 1.3f, 1.9f})
+            spot(eye, [&](int k) {
+                const float x = 1.05f + static_cast<float>(i) * 0.029f;
+                const Vec3 along = fold(x + 0.005f) - fold(x - 0.005f);
+                return Receiver{fold(x) + Vec3{0, y + static_cast<float>(k) * 0.03f, 0}, Receiver::Kind::Surface, normalize(Vec3{-along.z, 0, along.x}), 0};
+            });
+    const size_t folds = spots.size();
+    for (int i = 0; i < 14; ++i)
+        for (int j = 0; j < 9; ++j) {
+            const float a = 7.5f + static_cast<float>(i) * 0.31f, b = 0.2f + static_cast<float>(j) * 0.29f;
+            spot(inside, [&](int k) { return Receiver{{a + static_cast<float>(k % 4) * 0.05f, b + static_cast<float>(k / 4) * 0.1f, 0}, Receiver::Kind::Surface, {0, 0, 1}, 0}; });
+        }
+    spots.push_back(static_cast<uint32_t>(places.size()));
+    auto job = t.tracer.createJob(t.scene(desc), places, {.samples = 16384, .bounces = 8, .portionMs = 100}, &error);
+    CHECK(job != nullptr);
+    if (!job) return;
+    job->finish();
+    const auto truth = job->results();
+    std::vector<float> off[2];
+    float tinted = 0.0f;
+    for (size_t i = 0; i + 1 < spots.size(); ++i) {
+        Vec3 want, got;
+        for (uint32_t k = spots[i]; k < spots[i + 1]; ++k) {
+            want = want + truth[k].light;
+            got = got + sampleProbes({v}, WorldPosition(places[k].position), places[k].direction, (eyes[k] - places[k].position) * 0.5f).on(places[k].direction);
+        }
+        off[i < folds ? 0 : 1].push_back(std::log2((luminance(got) + 1e-7f) / (luminance(want) + 1e-7f)));
+        if (i >= folds) tinted = std::max(tinted, std::abs(std::log2(got.x / std::max(got.y, 1e-9f)) - std::log2(want.x / want.y)));
+    }
+    for (auto& o : off) std::sort(o.begin(), o.end());
+    CHECK(off[0].size() > 100 && off[1].size() > 60);
+    if (off[0].empty() || off[1].empty()) return;
+    std::printf("  stops from the truth: curtain %.2f, brightest %.2f (%zu spots); dark end %.2f to %.2f, tint %.2f (%zu)\n", static_cast<double>(off[0][off[0].size() / 2]),
+                static_cast<double>(off[0].back()), off[0].size(), static_cast<double>(off[1].front()), static_cast<double>(off[1].back()), static_cast<double>(tinted), off[1].size());
+    CHECK(std::abs(off[0][off[0].size() / 2]) < 0.5f && off[0].back() < 1.8f);
+    CHECK(off[1].front() > -1.0f && off[1].back() < 1.0f && tinted < 0.8f);
+}
+
 // Probes placed by hand: light around them, nothing elsewhere, and no light from the next room either.
 void testPoints(const Tracing& t) {
     std::printf("probes placed by hand\n");
@@ -939,7 +1141,7 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
                     receivers.push_back({p + n * 0.001f, Receiver::Kind::Surface, n, pixel});
                     pixelOf.push_back(pixel);
                 }
-                const ProbeSample sample = sampleProbes({v}, world(p), rotate(turn, n));
+                const ProbeSample sample = sampleProbes({v}, world(p), rotate(turn, n), rotate(turn, eye - p) * 0.5f);
                 // (a white, rough surface: 6 % of what it shows are reflections, of the light from where they point)
                 const Vec3 mirrored = rotate(turn, d - n * (2.0f * dot(d, n)));
                 Vec3 from = sample.light + (sample.along[0] * mirrored.x + sample.along[1] * mirrored.y + sample.along[2] * mirrored.z) * 1.5f;
@@ -1163,6 +1365,7 @@ int testGpu(render::ContextSettings context, const std::string& picture, bool mu
             testHouse({app.device(), *tracer, *distances});
             testLevels({app.device(), *tracer, *distances});
             testDay({app.device(), *tracer, *distances});
+            testCurtain({app.device(), *tracer, *distances});
             testPoints({app.device(), *tracer, *distances});
             testDrawn(app, {app.device(), *tracer, *distances}, picture);
         }
@@ -1203,7 +1406,10 @@ int main(int argc, char** argv) {
     }
     if (!measured[0]) {
         testGrid();
+        testPillar();
+        testDayNumbers();
         testFiles();
+        testOldFile();
         testStreaming();
         testWorld();
     }

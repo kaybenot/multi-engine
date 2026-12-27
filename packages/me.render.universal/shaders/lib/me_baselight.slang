@@ -209,7 +209,8 @@ struct MEBasePlace
     bool mapped;  // its light is in the lightmaps
 #endif
 };
-MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS)
+// `seen`: the camera sees it (not a place that a ray met).
+MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS, bool seen = true)
 {
     MEBasePlace place;
     place.light = b;
@@ -227,7 +228,10 @@ MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS)
         return place;
     }
 #endif
-    place.probes = meProbesAt(positionWS, normalWS);
+    float3 toViewer = 0.0;
+    if (seen)
+        toViewer = meFrame.cameraPos.w > 0.5 ? -meFrame.cameraDir.xyz * 1e3 : (meFrame.cameraPos.xyz - positionWS) * 0.5;
+    place.probes = meProbesAt(positionWS, normalWS, toViewer);
     return place;
 }
 
