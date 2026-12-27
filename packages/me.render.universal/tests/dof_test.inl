@@ -322,6 +322,34 @@ void testDepthOfField(AppWindow& app, const std::string& outPrefix) {
         }
     scene.jitterX = scene.jitterY = 0;
     scene.sunny = 0;
+    // the same strongly blurred, in front of the focus, behind it and in it: smooth, without the large texels it is made of
+    for (const DepthOfFieldMode mode : {DepthOfFieldMode::Gaussian, DepthOfFieldMode::Bokeh})
+        for (const float distance : {2.5f, 5.0f, 9.0f}) {
+            const bool soft = mode == DepthOfFieldMode::Gaussian;
+            const DepthOfFieldSettings d = settings(mode, 24);
+            scene.sunny = distance;
+            scene.leafWidth = 0.8f;
+            const std::string name = std::string(soft ? "gaussian" : "bokeh") + "_large_" + std::to_string(static_cast<int>(distance * 10));
+            const Pixels lens = dofReference(scene, d, soft, 512), result = run(scene, d, name.c_str());
+            writeDofPicture(lens, scene.width, scene.height, outPrefix + "_dof_" + name + "_lens.ppm");
+            // steps: how far a pixel is from the middle of those beside it, beyond what a lens leaves there
+            const auto stepsOf = [&](const Pixels& p) {
+                double sum = 0;
+                size_t n = 0;
+                for (size_t i = 0; i < p.size(); ++i) {
+                    const auto [x, y] = at(i);
+                    if (x < 345 || x > 465 || y < 225 || y > 350) continue;
+                    const auto bend = [&](size_t along) { return linearToSrgb(p[i][1]) * 2 - linearToSrgb(p[i - along][1]) - linearToSrgb(p[i + along][1]); };
+                    sum += 255.0f * (std::abs(bend(1)) + std::abs(bend(960)));
+                    ++n;
+                }
+                return static_cast<float>(sum / static_cast<double>(n));
+            };
+            std::printf(", blur %.1f: %.2f from a lens, roughness %.2f (a lens %.2f)\n", dofRadius(d, distance, 540), dofError(result, lens), stepsOf(result), stepsOf(lens));
+            CHECK(dofError(result, lens) < (distance == 9.0f ? 10.0f : 7.5f));  // (behind the focus 17 when a blurred leaf stayed sharp before the wall)
+            CHECK(stepsOf(result) < stepsOf(lens) + 0.5f);
+        }
+    scene.sunny = 0;
     // an upscaler: the depth buffer is smaller than the picture
     scene.rivets = false;
     scene.depthWidth = 640, scene.depthHeight = 360;

@@ -562,6 +562,45 @@ void testNight(Stage& s) {
     CHECK(level[2] < level[3] * 1.3f && level[2] > level[3] * 0.6f);  // (the accumulation after the patches needs its time too)
 }
 
+// An arcade of dark stone beside a sunlit yard, seen from the shade. How far the eye is open must not change the light: what bounces in
+// from the yard is then far brighter than white, and no accident.
+void testShade(Stage& s) {
+    std::printf("in the shade beside the sun\n");
+    Scene scene;
+    scene.lamp = false;
+    scene.boxes = {{{-12, -1, -6}, {12, 0, 12}}, {{-12, 0, -6.3f}, {12, 4, -6}}, {{-12, 4, -6.3f}, {12, 4.3f, -2}}, {{-12.3f, 0, -6}, {-12, 4, 12}}, {{12, 0, -6}, {12.3f, 4, 12}}};
+    for (int i = 0; i < 9; ++i) {
+        const float x = -11.5f + 2.8f * static_cast<float>(i);
+        scene.boxes.push_back({{x, 0, -2.5f}, {x + 0.6f, 4, -2}});
+    }
+    for (size_t i = 1; i < scene.boxes.size(); ++i) scene.boxes[i].color = {0.08f, 0.08f, 0.08f};  // (dark stone: the eye opens for it)
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({-6.0f, 1.6f, -3.6f}, {3.0f, 1.5f, -6.0f});
+    scene.light(view.lighting);
+    const auto truth = truthOf(s, scene, view, 10, 512);
+    const float usual = view.environment.exposure.fixedEV;
+    float medians[2] = {};
+    const float stops[2] = {2.0f, 6.0f};
+    for (int k = 0; k < 2; ++k) {
+        view.environment.exposure.fixedEV = usual - stops[k];
+        s.gain = std::exp2(stops[k]);
+        for (int f = 0; f < 120; ++f) s.render(view, items, f == 0);
+        const Picture seen = s.read();
+        s.save("shade_" + std::to_string(k), seen);
+        // (only what neither picture cuts off at white)
+        std::vector<std::pair<uint32_t, Vec3>> dim;
+        for (const auto& t : truth)
+            if (luminance(t.second) * s.one * 64.0f < 0.6f) dim.push_back(t);
+        CHECK(dim.size() > truth.size() / 8);
+        medians[k] = compare(dim, seen).median;
+        std::printf("  the eye open by %.0f stops: %.2f of the truth (%zu points)\n", static_cast<double>(stops[k]), static_cast<double>(medians[k]), dim.size());
+    }
+    s.gain = 1.0f;
+    // (the path tracer knows no highlights, and stone this dark gives back a quarter as much again that way)
+    CHECK(medians[0] > 0.95f && medians[0] < 1.4f);
+    CHECK(std::abs(medians[1] / medians[0] - 1.0f) < 0.06f);
+}
+
 // A mirror shows what is behind the camera, lit as it is.
 void testMirror(Stage& s) {
     std::printf("a mirror\n");
@@ -678,6 +717,51 @@ float apart(const std::vector<float>& a, const std::vector<float>& b) {  // on a
         all += b[i];
     }
     return off / std::max(all, 1e-6f);
+}
+
+// A dark room in which the sun shines on one small spot: few rays find it, and each of them is far brighter than all the others. With
+// the camera at rest the light has to stand still: a rare bright ray is no change of the light.
+void testSpot(Stage& s) {
+    std::printf("a dark room with a small spot of sun\n");
+    Scene scene;
+    scene.lamp = scene.sky = false;
+    scene.boxes.erase(scene.boxes.begin() + 3);  // the roof, in pieces around a hole of 25 x 25 cm
+    constexpr Vec3 lo{5.0f, 5.2f, 2.5f}, hi{5.25f, 5.3f, 2.75f};
+    scene.boxes.push_back({{0, lo.y, 0}, {lo.x, hi.y, 6}});
+    scene.boxes.push_back({{hi.x, lo.y, 0}, {8, hi.y, 6}});
+    scene.boxes.push_back({{lo.x, lo.y, 0}, {hi.x, hi.y, lo.z}});
+    scene.boxes.push_back({{lo.x, lo.y, hi.z}, {hi.x, hi.y, 6}});
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({7.6f, 4.1f, 0.6f}, {5.0f, 4.0f, 5.5f});
+    scene.light(view.lighting);
+    view.environment.exposure.fixedEV -= 7.0f;
+    s.gain = 128.0f;
+    for (int f = 0; f < 150; ++f) s.render(view, items, f == 0);
+    std::vector<float> low = blocksOf(s.read()), high = low;
+    for (int f = 0; f < 60; ++f) {
+        s.render(view, items);
+        if (f % 4 != 3) continue;
+        const std::vector<float> now = blocksOf(s.read());
+        for (size_t i = 0; i < now.size(); ++i) low[i] = std::min(low[i], now[i]), high[i] = std::max(high[i], now[i]);
+    }
+    s.save("spot", s.read());
+    std::vector<float> swing;
+    for (size_t i = 0; i < low.size(); ++i) swing.push_back(high[i] / std::max(low[i], 1e-9f) - 1.0f);
+    std::sort(swing.begin(), swing.end());
+    const float typical = swing[swing.size() / 2], tenth = swing[swing.size() * 9 / 10];
+    std::printf("  light %.5f; over a second it goes up and down by %.1f %% in a typical block, by more than %.1f %% in a tenth of them\n", static_cast<double>(Stage::mean(s.read())), 100.0 * static_cast<double>(typical),
+                100.0 * static_cast<double>(tenth));
+    // and it has to be there: what cuts bright rays off takes most of this light
+    const auto truth = truthOf(s, scene, view, 5, 4096);
+    const Picture seen = s.read();
+    double is = 0.0, should = 0.0;
+    for (const auto& [at, light] : truth) {
+        if (luminance(light) * s.one * s.gain > 0.6f) continue;  // (white in the picture)
+        is += static_cast<double>(luminance(seen[at])), should += static_cast<double>(luminance(light));
+    }
+    std::printf("  all of it: %.2f of the truth\n", is / should);
+    s.gain = 1.0f;
+    if (g_way == Way::LiveLight) CHECK(typical < 0.05f && tenth < 0.14f && is > 0.63 * should);
 }
 
 // A lamp that is carried through a room, then switched off and on: the light goes along, without flicker and without a trail.
@@ -865,10 +949,12 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             app.device().waitPipelines();
             const auto wanted = [&](const char* name) { return only.empty() || std::string_view(name).find(only) != std::string_view::npos; };
             if (wanted("rooms")) testRooms(s);
+            if (wanted("spot")) testSpot(s);
             if (wanted("door")) testDoor(s);
             if (wanted("cut")) testCut(s);
             if (wanted("crowded")) testCrowded(s);
             if (wanted("night")) testNight(s);
+            if (wanted("shade")) testShade(s);
             if (wanted("mirror") && g_way != Way::OwnTree) testMirror(s);  // (reflections need the card's own rays)
             if (wanted("sun")) testSun(s);
             if (wanted("moving")) testMoving(s);

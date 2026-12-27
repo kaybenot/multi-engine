@@ -11,6 +11,8 @@
 namespace me::render {
 namespace {
 
+constexpr float kLightJump = 2.0f;     // the sun that many times brighter or darker than a frame ago,
+constexpr float kSunTurned = 0.9998f;  // or this far from where it was (cosine: 1 degree): a jump, not a day that passes
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr float kPi = 3.14159265358979f;
 constexpr uint32_t kTransmittanceW = 256, kTransmittanceH = 64, kMultiSize = 32, kSkyViewW = 192, kSkyViewH = 108;
@@ -437,7 +439,14 @@ bool Sky::record(const Inputs& in) {
     const RGTexture cube = g.importTexture("Sky Cubemap", {kCubeSize, kCubeSize, kHdr, 6, kCubeMips}, cubeState);
     const uint32_t frames = in.quality ? std::max<uint32_t>(in.quality->skyUpdateFrames, 1) : 4;
     uint32_t firstFace = t.nextFace, faceCount = std::max<uint32_t>(1, (6 + frames - 1) / frames);
-    if (!t.cubeValid) firstFace = 0, faceCount = 6;
+    // Another light from one frame to the next (noon turned into night by a menu): all faces now. The old sky in some of them would be
+    // the light in the shade for some frames, a thousand times too bright, and what gathers light over many frames would keep it.
+    const float lux = in.sunIlluminance * (in.sunColor[0] + in.sunColor[1] + in.sunColor[2]) * skyMultiplier;
+    const bool otherLight = t.skyType != type || dot(sun, t.sun) < kSunTurned || std::max(lux, t.sunLux) > kLightJump * std::max(std::min(lux, t.sunLux), 1e-3f);
+    t.skyType = type;
+    t.sun = sun;
+    t.sunLux = lux;
+    if (!t.cubeValid || otherLight) firstFace = 0, faceCount = 6;
     faceCount = std::min(faceCount, 6 - firstFace);
     t.nextFace = (firstFace + faceCount) % 6;
     SkyParams fp = p;

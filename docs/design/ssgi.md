@@ -516,7 +516,7 @@ In the photorealistic demo (deferred, MSAA 2×, no temporal anti-aliasing) the l
 
 **What it costs.** One pass at low resolution with about 13 reads per texel, 16 more reads for a normal in the trace and in the accumulation, and 4 more RGBA16F images of low resolution (High at 1440p: 29 MB). Times on a card: [benchmark](ssgi-benchmark.md).
 
-**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`); every other way to be faster brought the flicker back. A window that is shut keeps 28 % of its light after half a second (27 % before all this), 12 % after a second (20 %) and 6 % after two (17 %). While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (14 %).
+**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`, since §26 the condition for following it at all); every other way to be faster brought the flicker back. A window that is shut keeps 28 % of its light after half a second (27 % before all this), 12 % after a second (20 %) and 6 % after two (17 %). While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (14 %).
 
 ## 24. Transparent surfaces in the shade glowed
 
@@ -558,3 +558,77 @@ Against the path tracer (`ssgi_quality --motion off`, 640 × 360), mean error / 
 Flicker in the first view of the demo, camera still, change of a block of 16 × 16 pixels a frame, median / 90th percentile: High 0.20 / 0.41 % by day and 0.15 / 0.35 % at night, Ultra 0.19 / 0.39 and 0.15 / 0.34 %.
 
 What is lost: light in gaps narrower than four pixels, and a little more softness where two surfaces of very different light meet far away. On an RTX 3070 at 2560 × 1440 High adds 1.3 ms to a frame instead of 4.8, Medium 1.0 instead of 3.3 ([benchmark](ssgi-benchmark.md)).
+
+## 26. Light that is not in the picture
+
+In the photorealistic demo (Intel Sponza) an arcade went dark when the sunlit court left the picture, and lit up for a moment in every gap between two columns. The trace knows only the last picture; for a direction that leaves it, it guessed: the sky as far as the place seemed open, and else a part of the picture's mean light. A guess that is right in one room is 46 % too bright in the next ([§20](#20-compared-with-a-path-tracer-blotches-light-in-dark-rooms-rings-around-lamps)). Leaves and cloth had another fault, worse in motion: one texel of the light at a quarter of the resolution stands for many leaves, and takes its light from another one in every frame.
+
+**What others do.** Unreal's Lumen traces the screen first and continues in a world representation with a radiance cache of probes around the camera; HDRP falls back from the screen to rays or to probe volumes; DDGI keeps irradiance probes with distances that say what a probe can see. All of them have something in the world behind the screen.
+
+**What was built.** Where rays can be traced (package `me.livelight` in the project, [live light](live-light.md): ray tracing units, or its own tree in compute), a grid of probes follows the camera: 16³ probes in each of three levels, 1, 2 and 4 m apart (`shaders/lib/me_lightmemory.slang`, `ScreenSpaceGI::placeMemory`). A cell keeps its texel while the grid moves.
+
+- *Light Memory Rays* (`me.livelight/shaders/lib/me_livememory.slang`): an eighth of the probes a frame, 64 rays each, the mean of the last 32 turns. The directions change from turn to turn and repeat after 32: a probe keeps what each turn found, so in a scene at rest its light does not change at all. (With new directions every time the light of a dark hall wandered for as long as one looked, with the few rays that hit a small sunlit place; with 64 fixed ones it came out 2 stops too dark, as most probes missed it.) When the last four turns differ from what the same rays found a cycle ago (a lamp, a door), the old ones count no more. A hit is lit by the sun and one lamp, each with a shadow ray, by what it emits, and by one of the probes around it that it can see: the bounces. Kept in nits, as harmonics of the first order.
+- Each probe also keeps how far it sees, in a map of 8 × 8 directions (mean and mean of the square, as DDGI does). A place it cannot see does not take its light. Without that the light above a roof came through into the hall under it. A probe far brighter than the usual one of the eight is held back, the more the less it sees of the place: to twice the usual light behind something, to twelve times in the open (usual is the mean of their fourth roots, weighted by what they see). Otherwise a hundredth of the sunlit yard is a white stain in the corner of a dark hall. Where hardly any of the eight can be seen, the guess at the sky is not asked either. The limit is set for each probe: while it was set for their sum, the feet of walls more than 16 m away glowed on the graphics card, because one probe of the 4 m level stood in the sun (end wall of the aisle 10.9 cd/m², now 1.5; the path tracer 1.1).
+- A coarser level fills in only where the finer one has no probe that sees the place: one good probe at the far end of its cell is enough. And it may never be more than four times brighter than what the finer level says. (On the graphics card the corner beside a door still had a white stain: a probe of the second level under the floor, 150 times brighter than all the others, filled in what the one good probe of the first level left open.)
+- The trace asks the picture first. A direction the picture cannot answer takes its light from the eight probes around the pixel, and so do directions that end on a surface without a valid history.
+- **Leaves** (the material type, cloth as well) take the light around them from this grid at full resolution, instead of from the image at a quarter of it. Here too a probe counts as far as it can see the place. Light probes a map has go first.
+- When the sun is suddenly more than 8 times brighter or darker (a menu that turns noon into night), the grid and the accumulated light begin anew. Without that the old light was handed on from bounce to bounce and stayed. Every probe has a turn in each of the first eight frames.
+
+Without rays (no `me.livelight` in the project, Compat tier, WebGPU) and until the ray scene is complete, all is as it was before.
+
+**Tried and dropped**: a grid of voxels that remembers what the camera saw, filled also from the sun's shadow map and a cube of depth around the camera. It needed no rays, but what nobody had seen still had to be guessed: it was 1.7 to 4 stops too bright in the same places, and its light changed with where one had looked. Filters of the image alone took the flicker of leaves from 17 to 10 % and no further.
+
+**Measured** against the path tracer in five places of the demo at noon (320 × 180, blocks of 8 × 8 pixels in the shade; stops, 0 is right; lavapipe):
+
+| place | middle | darkest tenth | brightest tenth |
+|---|---|---|---|
+| arcade | +0.02 | −0.51 | +1.02 |
+| aisle | −0.09 | −0.85 | +1.53 |
+| gallery | +0.27 | −0.24 | +0.86 |
+| tree | +0.32 | −0.83 | +1.66 |
+| dark hall behind the door | +0.32 | −1.96 | +1.53 |
+
+Leaves with a moving camera: the worst tenth changes by 2.7 % a frame, 2.6 % without any GI (16.8 % before).
+
+With the camera at rest and automatic exposure, blocks of 8 × 8 pixels in the dark hall and in the aisle swing by 0.01 stops (typical) in 160 frames, once about 600 frames have passed; until then the bounces are still being added up.
+
+**Limits.** A niche a few meters deep beside a sunlit wall is about one stop too bright: the probes are as far apart as it is wide. Harmonics of the first order do not know a small bright opening from a broad one. Behind a thin wall, where a level's probes are 4 m apart, some light still leaks. The arcade's far wall is so lit in a stripe at its foot (38 cd/m², the path tracer 7). A lamp that is switched takes half a second to be noticed in the grid. Traps: the first turn of a probe must be written, not blended (the new texture held anything, and one NaN stayed for good); a picture read at a high exposure has a floor of its own, which looked like a hall that is too bright.
+
+## 27. A rare bright sample is not a change of the light
+
+In the photorealistic demo all three live methods wavered in dark places with the camera at rest: soft stains, squares and single dots that came and went, worst where a small sunlit spot lights a shaded wall. The three find their light in different ways, but share what follows (`ssgi.slang`: accumulation, filter, stabilization), so the shared part was fed with light of a known kind instead of a method's own:
+
+| input to the shared part | swing of a block of 8 × 8 pixels in a second, stops: typical / a tenth / one in 100 |
+|---|---|
+| the same light everywhere, every frame | 0.01 / 0.03 / 1.16 (a tree against a sunlit wall) |
+| rare bright samples, their mean always the same | 0.51 / 1.27 / 2.21 |
+| the same without the reaction to changes | 0.01 / 0.06 / 0.41 |
+
+So the filter, the stabilization and the upsampling add nothing, and the reaction to changes (§23, point 3) made the stains. It asks whether the short average is further from the long one than the noise allows, and the noise is what was *seen*. A ray that finds the sunlit spot once in a thousand comes to a place that has not seen it yet: its noise is small, the difference is large, and it counted as a lamp switched on. The history was scaled up to four times, counted for less, and the sample came in without the limit for rare bright ones.
+
+**Now** a change counts only as far as the ring of eight places around the texel sees it too (`ssgiRingAgrees`, before only a help for the speed). What the ring does not confirm is no change: the history stays, and the limit for bright samples holds in every case (for a ray per pixel it is twice as wide, see [live light](live-light.md#dark-halls)). Where the light did change the limit rises with the history. One change needs no ring: light eight times brighter than all that was seen lately is gone (noon turned into night, which the ring sees unevenly while the surface cache follows; without this 26 times the night's light were left after 15 frames, now 5).
+
+Red door of the demo, Ray traced Medium, camera at rest, fixed exposure: 0.15 / 0.41 / 1.22 stops before, **0.04 / 0.14 / 0.33** after. In the picture the squares and dots are gone. Screen space Low in the hall: 0.10 / 0.42 / 1.06 before, 0.05 / 0.21 / 0.84 after. Measured on a software renderer.
+
+**What it costs.** Nothing to compute. A light that changes only a small part of the picture, less than the ring is wide, is followed as fast as the history is long: of a carried lamp that is switched off, 17 % is left after a second (13 % before), of a window that is shut 0.0034 instead of 0.0028.
+
+**Not from here.** The surface cache has the same mistake once more in its own patches, whose light the shared part takes for true ([surface cache](surface-cache-gi.md)).
+
+**Test**: `livelight_tests --only spot`, a dark room with a 25 cm hole in its roof. A typical block goes up and down by 3.0 % in a second (7.8 % before), a tenth of them by more than 6.5 % (22.7 %).
+
+## 28. What comes into view does not take the light of the fold beside it
+
+With Ray traced, a strip of the blue curtain in `gi_motion --path columns` was black when it came out from behind a column, and stayed so for a second after the camera stopped. The rays were right from the first frame. The strip was drawn along by the history: a texel that was behind the column a frame ago still touches the curtain with one or two of its four taps, those of the fold beside it, whose light comes from the side and is dark. Their weights were scaled up to a whole, and their 60 frames counted as its own. In the next frame the texel next to it did the same.
+
+**Now** a history found with less than about half of its weight counts for few frames, and the mean of the light around the pixel, which is on the same surface, takes its place. Only where there is enough around it (`taps`, the sum of the weights of the 25 places looked at): a leaf always touches its own history with a part of the taps and has nothing around it that could stand in, so it keeps the history. Without that condition leaves flickered by 17.1 % instead of 13.2 while the camera turned (before §26).
+
+`gi_motion --gi rays`, quality 3, on top of §26, before / after:
+
+| | before | after |
+|---|---|---|
+| columns: cloth, lowest | -1.8 stops | -0.95 |
+| columns: cloth up and down with the camera at rest, a tenth over | 0.49 stops | 0.12 |
+| columns: walls the same | 0.28 stops | 0.15 |
+| turn: flicker of walls / cloth / leaves | 0.27 / 2.5 / 11.3 % | 0.39 / 2.9 / 11.9 % |
+
+Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %, walls the same.

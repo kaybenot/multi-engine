@@ -29,19 +29,24 @@ struct LiveParams {
 };
 static_assert(sizeof(LiveParams) == 31 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
-constexpr uint64_t kPatchBytes = 48;      // LivePatch
+constexpr uint64_t kPatchBytes = 80;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
-constexpr uint64_t kArgumentsBytes = 48;  // the indirect dispatch, its count, how bright the day is, how many patches see their light change (csPatchArguments)
+constexpr uint64_t kArgumentsBytes = 64;  // the indirect dispatch, its count, how bright the day is, how many patches see their light change (csPatchArguments)
+constexpr uint64_t kLookBytes = 80;       // PatchFound: what four rays of a patch found
+constexpr uint32_t kMostLooks = 1u << 16;
 constexpr uint64_t kGuideBytes = 64 * 4;  // LIVE_BINS directions of 8 x 8 pixels
 constexpr float kGuidedShare = 0.5f;      // of the rays
 constexpr float kPatchReach = 3.0f;       // patches: what a pixel sees is made of the patches up to so many of their sizes away
 constexpr uint32_t kSweepParts = 32;      // the whole table in so many frames
 constexpr uint32_t kFramesAwake = 120;    // after something moved: the light between the walls goes a bounce at a time
 constexpr uint32_t kFramesKept = 180;     // a place nobody asks for
+constexpr uint32_t kFramesFresh = 120;    // after a cut: everything is new and may cost more
+constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing looked after it
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
+constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang), an eighth a frame
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
 // What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..3).
@@ -51,9 +56,10 @@ struct PatchQuality {
     float firstRays; // of a patch that was just made
     float steps;     // along the way over the screen for what is smaller than a patch
     uint32_t divisor;
+    float looks;     // most of them a frame, of four rays each: what asks for more waits its turn
     float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 6, 4, 2}, {24, 16, 64, 8, 2, 1.5f}, {16, 24, 64, 12, 2, 1}};
+constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 6, 4, 16000, 2}, {24, 16, 64, 8, 2, 24000, 1.5f}, {16, 24, 64, 12, 2, 40000, 1}};
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -128,7 +134,9 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
     for (uint32_t i = 8; i <= 12; ++i) bind(i, ResourceType::SampledTexture);
     bind(13, ResourceType::Sampler);
     for (uint32_t i = 14; i <= 16; ++i) bind(i, ResourceType::StorageTexture);
-    for (uint32_t i = 17; i <= 20; ++i) bind(i, ResourceType::StorageBuffer);
+    for (uint32_t i = 17; i <= 22; ++i) bind(i, ResourceType::StorageBuffer);
+    bind(23, ResourceType::StorageTexture);
+    bind(24, ResourceType::StorageTexture);
     setLayout_ = device_->createSetLayout(b, "Live light");
     const rhi::ResourceSetLayout sets[3] = {in.frameSetLayout, setLayout_, in.textureTableLayout};
     if (setLayout_) layout_ = device_->createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 3), {}, "Live light"});
@@ -144,9 +152,10 @@ bool LiveLight::init(SceneRenderer& renderer, const ExtensionInit& in, std::stri
 
 bool LiveLight::createPipelines(Pass first, Pass end) {
     static constexpr const char* kEntries[PassCount] = {"csLiveSweep", "csLiveArguments", "csLiveUpdate",     "csLiveTrace", "csLiveReflect", "csLiveSun",
-                                                        "csPatchSweep", "csPatchArguments", "csPatchAsk", "csPatchUpdate", "csPatchFilter", "csPatchGather", "csPatchReflect"};
+                                                        "csPatchSweep", "csPatchArguments", "csPatchAsk", "csPatchPlan", "csPatchShoot", "csPatchUpdate", "csPatchFilter", "csPatchGather", "csPatchReflect",
+                                                        "csLiveMemory"};
     for (int i = first; i < end; ++i) {
-        const std::string name = std::string(i < PatchSweep ? "livelight." : ownTree_ ? "surfacecachetree." : "surfacecache.") + kEntries[i];
+        const std::string name = std::string(i == Memory ? (ownTree_ ? "livememorytree." : "livememory.") : i < PatchSweep ? "livelight." : ownTree_ ? "surfacecachetree." : "surfacecache.") + kEntries[i];
         const std::vector<uint32_t> code = readShader(shaderDirectory_ + name + rhi::shaderFileSuffix(device_->caps()));
         const rhi::ShaderModule module = code.empty() ? rhi::ShaderModule{} : device_->createShader({code, {}}, name.c_str());
         if (!module) return false;
@@ -180,7 +189,7 @@ void LiveLight::shutdown() {
         for (const rhi::ResourceSetPool p : f.pools) device_->destroySetPool(p);
         f = Frame{};
     }
-    for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_}) destroy(*b);
+    for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_, &patchWork_, &patchFound_}) destroy(*b);
     for (Guide& guide : guides_)
         for (Buffer& b : guide.buffers) destroy(b);
     guides_.clear();
@@ -219,8 +228,8 @@ rhi::ResourceSet LiveLight::allocateSet() {
     Frame& f = frames_[frameIndex_];
     for (;; ++f.pool) {
         if (f.pool == f.pools.size()) {
-            const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kPassesPerPool},      {rhi::ResourceType::StorageTexture, kPassesPerPool * 3},
-                                           {rhi::ResourceType::StorageBuffer, kPassesPerPool * 10},  {rhi::ResourceType::SampledTexture, kPassesPerPool * 5},
+            const rhi::PoolSize sizes[] = {{rhi::ResourceType::UniformBuffer, kPassesPerPool},      {rhi::ResourceType::StorageTexture, kPassesPerPool * 5},
+                                           {rhi::ResourceType::StorageBuffer, kPassesPerPool * 12},  {rhi::ResourceType::SampledTexture, kPassesPerPool * 5},
                                            {rhi::ResourceType::Sampler, kPassesPerPool},            {rhi::ResourceType::AccelerationStructure, kPassesPerPool}};
             const std::span<const rhi::PoolSize> all(sizes);
             const rhi::ResourceSetPool pool = device_->createSetPool(kPassesPerPool, ownTree_ ? all.first(all.size() - 1) : all);
@@ -235,7 +244,7 @@ bool LiveLight::prepareCache(uint32_t places, uint32_t updates, bool patches) {
     places = std::bit_ceil(std::max(places, 1024u));
     const uint32_t list = std::min(updates * 2, places);
     if (keys_.buffer && placeCount_ == places && listSize_ == list && withPatches_ == patches) return true;
-    for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_}) destroy(*b);
+    for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_, &patchWork_, &patchFound_}) destroy(*b);
     const auto make = [&](Buffer& b, uint64_t bytes, rhi::BufferUsage usage, const char* name) {
         b.size = bytes;
         b.buffer = device_->createBuffer({bytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst | usage, rhi::Memory::GpuOnly, name});
@@ -248,9 +257,11 @@ bool LiveLight::prepareCache(uint32_t places, uint32_t updates, bool patches) {
     const uint64_t known = patches ? places : 1;
     if (make(keys_, uint64_t{places} * 4, 0, "Live light keys") && make(places_, uint64_t{places} * kPlaceBytes, 0, "Live light places") &&
         make(requests_, (kListStart + uint64_t{list} * 2) * 4, 0, "Live light requests") && make(arguments_, kArgumentsBytes, rhi::buffer_usage::Indirect, "Live light arguments") &&
-        make(patchData_, known * kPatchBytes, 0, "Surface cache patches") && make(patchGuides_, known * kPatchGuideBytes, 0, "Surface cache directions"))
+        make(patchData_, known * kPatchBytes, 0, "Surface cache patches") && make(patchGuides_, known * kPatchGuideBytes, 0, "Surface cache directions") &&
+        make(patchWork_, patches ? (kListStart + uint64_t{list} + kMostLooks) * 4 : 16, 0, "Surface cache work") &&
+        make(patchFound_, patches ? kMostLooks * kLookBytes : kLookBytes, 0, "Surface cache rays"))
         return true;
-    for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_}) destroy(*b);
+    for (Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchGuides_, &patchWork_, &patchFound_}) destroy(*b);
     logError("live light: no video memory for {} places", places);
     return false;
 }
@@ -274,13 +285,20 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
     t.reflections = extras && s.reflections != 0;
     t.sunShadows = extras && s.sunShadows != 0;
     if (!traces_ && gi.surfaceCache) {
-        const Pass end = ownTree_ ? PatchReflect : PassCount;
+        const Pass end = ownTree_ ? PatchReflect : Memory;
         if (!std::exchange(patchPipelines_, true) && !createPipelines(PatchSweep, end)) logError("surface cache: its shaders are missing or do not compile (shaders/surfacecache*.spv)");
         patches_ = pipelinesReady(PatchSweep, end);
     }
     t.light = traces_ || patches_;
+    if (!t.light && gi.screenSpace) {
+        if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("screen-space GI: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
+        t.memory = pipelinesReady(Memory, PassCount);
+        t.memoryReady = scene_.complete();
+    }
     if (!t.any()) return t;
-    if (!prepareCache(q.liveLightPlaces, q.liveLightUpdates, patches_)) return {};
+    // (the probes of screen-space GI ask the cache for nothing: it is only there to be bound)
+    cached_ = t.light || t.reflections || t.sunShadows;
+    if (!prepareCache(cached_ ? q.liveLightPlaces : 1024, cached_ ? q.liveLightUpdates : 64, patches_)) return {};
 
     const float range = patches_ ? env.surfaceCache.range : s.range;
     if (const auto* data = static_cast<const LightData*>(frame.data); data && data->ground) {
@@ -306,6 +324,8 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         t.divisor = q.liveLightQuality == 1 ? 4 : 2;
         t.filterPasses = 4;
         t.maxHistory = 32;
+        // (light after many bounces comes by few rays, each of them bright: with less, a hall that the sun reaches only so had half of it)
+        t.brightSample = 8.0f;
         t.intensity = std::max(s.intensity, 0.0f);
     }
     t.minSmoothness = std::clamp(s.minSmoothness, 0.0f, 1.0f);
@@ -361,7 +381,12 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         clear_ = true;
         if (data && data->ground) data->ground->forget();
     }
+    // Nobody kept it up for a while (another way of lighting was chosen, and is no more): the day may be another one, and doors stand
+    // elsewhere. To begin anew takes less time than to forget. The same when the scene's walls have only just come.
+    if (v->updates && ((updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) || (scene_.complete() && !wasComplete_))) clear_ = true;
+    if (v->updates) wasComplete_ = scene_.complete();
     v->clear = clear_;
+    if (clear_ || in.cut) freshUntil_ = tick_ + kFramesFresh;
     if (v->updates) {
         updated_ = device_->frameNumber();
         ++tick_;
@@ -406,7 +431,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     const uint32_t table[4] = {placeCount_ - 1, listSize_ / 2, tick_, kFramesKept}, counts[4] = {lit, tick_ & 1u, sweepAt_, listSize_};
     std::copy_n(table, 4, p.table);
     std::copy_n(counts, 4, p.counts);
-    set4(p.patches, pq.rays, pq.firstRays, 0, 0);
+    set4(p.patches, pq.rays, pq.firstRays, static_cast<int32_t>(freshUntil_ - tick_) > 0 ? 0.9f * kMostLooks : pq.looks, kMostLooks);
     // (with ambient occlusion on, that darkens what is smaller than a patch, and calmer than a ray per pixel; both would do it twice)
     set4(p.patches2, f.ambientOcclusion ? 0.0f : std::clamp(cache.smallDetail, 0.0f, 1.0f), pq.steps, kGuidedShare, v->updates ? 1 : 0);
 
@@ -426,7 +451,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         return run;
     });
     view_ = v;
-    if (patches_) return v;  // (recordPatches)
+    if (patches_ || !cached_) return v;  // (recordPatches; recordTracedMemory needs no cache)
     g.addPass("Live Light Places", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
         b.sideEffects();
         if (f.reads) f.reads(b);
@@ -520,7 +545,7 @@ void LiveLight::beginCache(rhi::CommandList& cmd, View& v) {
     // (asked here and not when the view was prepared: a view may leave the cache alone, as long as the scene is not there yet)
     if (std::exchange(v.clear, false) && std::exchange(clear_, false)) {
         cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderWrite, rhi::stage::Clear | rhi::stage::Copy, rhi::access::TransferWrite});
-        for (const Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_}) cmd.fillBuffer(b->buffer, 0, b->size, 0);
+        for (const Buffer* b : {&keys_, &places_, &requests_, &arguments_, &patchData_, &patchWork_}) cmd.fillBuffer(b->buffer, 0, b->size, 0);
     }
     computeBarrier(cmd);
 }
@@ -551,7 +576,7 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
             if (!v->updates) return;
             dispatch(c.cmd, *v, PatchArguments, {}, 1, 1);
             computeBarrier(c.cmd);
-            for (const Pass pass : {PatchUpdate, PatchFilter}) {
+            for (const Pass pass : {PatchPlan, PatchShoot, PatchUpdate, PatchFilter}) {
                 dispatch(c.cmd, *v, pass, {}, 0, 0, true);
                 computeBarrier(c.cmd);
             }
@@ -596,13 +621,15 @@ void LiveLight::dispatch(rhi::CommandList& cmd, const View& v, Pass pass, std::s
     writes.push_back(rhi::bufferWrite(7, ResourceType::StorageBuffer, arguments_.buffer));
     writes.push_back(rhi::bufferWrite(19, ResourceType::StorageBuffer, patchData_.buffer));
     writes.push_back(rhi::bufferWrite(20, ResourceType::StorageBuffer, patchGuides_.buffer));
+    writes.push_back(rhi::bufferWrite(21, ResourceType::StorageBuffer, patchWork_.buffer));
+    writes.push_back(rhi::bufferWrite(22, ResourceType::StorageBuffer, patchFound_.buffer));
     writes.push_back(rhi::textureWrite(13, ResourceType::Sampler, {}, rhi::Layout::Undefined, sampler_));
     device_->updateSet(set, writes);
     const rhi::ResourceSet sets[3] = {v.frameSet, set, renderer_->textureTable()};
     const uint32_t offsets[2] = {static_cast<uint32_t>(v.frameOffset), 0};
     cmd.bindPipeline(rhi::BindPoint::Compute, pipelines_[pass]);
     cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(sets, 3), std::span<const uint32_t>(offsets, 2));
-    if (indirect) cmd.dispatchIndirect(arguments_.buffer, 0);
+    if (indirect) cmd.dispatchIndirect(arguments_.buffer, pass == PatchShoot ? 48 : 0);
     else cmd.dispatch(x, y, 1);
 }
 
@@ -659,6 +686,31 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
                                               rhi::bufferWrite(18, ResourceType::StorageBuffer, now)};
             dispatch(c.cmd, *v, Trace, own, groupsX, groupsY);
             computeBarrier(c.cmd);
+        };
+    });
+    return true;
+}
+
+// The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang).
+bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool all) {
+    const std::shared_ptr<View> v = prepareView(in);
+    if (!v || !scene_.complete() || !distances) return false;
+    RenderGraph& g = *in.frame->graph;
+    g.addPass("Light Memory Rays", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        if (in.frame->reads) in.frame->reads(b);
+        b.write(probes, RGUsage::StorageReadWrite);
+        b.write(distances, RGUsage::StorageReadWrite);
+        return [this, v, probes, distances, all](RGContext& c) {
+            if (!v->built) return;
+            const rhi::ResourceWrite own[] = {rhi::textureWrite(23, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General),
+                                              rhi::textureWrite(24, rhi::ResourceType::StorageTexture, c.view(distances), rhi::Layout::General)};
+            const uint32_t frame = v->params.table[2];  // (says whose turn it is)
+            for (uint32_t i = 0; i < (all ? 8u : 1u); ++i) {
+                if (i) computeBarrier(c.cmd);
+                v->params.table[2] = frame + i;
+                dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
+            }
+            v->params.table[2] = frame;
         };
     });
     return true;

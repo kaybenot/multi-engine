@@ -414,6 +414,63 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
 // A bump that faces sideways on a wall seen from the front reflects toward the viewer only what is behind the wall: nothing. (Woven
 // cloth under an open sky had single pixels as bright as the sky, which flickered when the camera turned.) Flat surfaces seen at a
 // grazing angle keep their reflection.
+// Noon turned into night by a menu: the light of the sky in the shade is the night's in the very next frame, not a sixth of it after the
+// other (what gathers light over many frames, such as screen-space GI, would keep the day's for seconds).
+void testSkyAfterJump(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("the sky's light after noon became night\n");
+    const uint32_t W = 160, H = 90;
+    SceneView view;
+    view.fovY = 0.5f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.cameraPosition = {0, 2, 8};
+    view.view = lookAt(view.cameraPosition, {0, 2, 0}, {0, 1, 0});
+    view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
+    view.environment.physicalSky.aerialPerspective = 0.0f;
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 4.0f;
+    view.environment.bloom.intensity = 0.0f;
+    const QualityLevel qualityBefore = scene.quality();
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    scene.setQuality(quality);
+    CHECK(quality.skyUpdateFrames > 1);
+    auto sun = [&](float lux) {
+        view.lighting.sunIntensity = lux;
+        view.lighting.sunDirection = normalize(Vec3{0.2f, 1.0f, -0.6f});  // behind the wall the camera looks at
+    };
+    // the wall in its own shade, in the first frame at night
+    auto night = [&](int daysBefore) {
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        const std::vector<DrawItem> items = {box({0, 2, -0.3f}, {20, 20, 0.3f}, 0.8f, 0.8f, 0.8f)};
+        for (int f = 0; f <= daysBefore; ++f) {
+            sun(f < daysBefore ? 100000.0f : 100.0f);
+            view.cut = f == 0;
+            view.deltaTime = 1.0f / 60.0f;
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        }
+        const Image img = readback(app.device(), scene.colorImage(), W, H);
+        img.writePpm(outPrefix + (daysBefore ? "_night_after_noon.ppm" : "_night.ppm"));
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+        double sum = 0;
+        for (uint32_t y = H / 2 - 10; y < H / 2 + 10; ++y)
+            for (uint32_t x = W / 2 - 10; x < W / 2 + 10; ++x) sum += std::pow(img.rgba[(size_t{y} * W + x) * 4 + 1] / 255.0, 2.2) / 400.0;
+        return sum;
+    };
+    const double fresh = night(0), after = night(5);
+    std::printf("  a wall in the shade: at night %.4f, in the first frame after noon %.4f\n", fresh, after);
+    CHECK(fresh > 0.002);
+    CHECK(fresh < 0.7);
+    CHECK(std::abs(after - fresh) < 0.1 * fresh);
+    scene.setQuality(qualityBefore);
+}
+
 void testReflectionsOfBumps(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("reflections of the surroundings on bumps\n");
     using namespace me::shadergraph;

@@ -13,6 +13,7 @@
 #include "me_shadows.slang"
 #include "me_screen.slang"
 #include "me_lightpatterns.slang"
+#include "me_lightmemory.slang"
 #include "me_surface_types.slang"
 
 struct MESurface
@@ -156,6 +157,10 @@ float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 // with the distance. The first half of its slices: rgb = the average light over all directions x known, a = known (0..1); the
 // second half: the side it comes from (luminance, xyz), a = how open it is to the sky (0..1), both x known.
 [[vk::binding(38, 0)]] Texture3D<float4> meGiVolume;
+#if !ME_TIER_COMPAT
+[[vk::binding(39, 0)]] Texture3D<float4> meMemoryLight;  // the memory of light's probes (me_lightmemory.slang), for leaves
+[[vk::binding(40, 0)]] Texture3D<float4> meMemoryDistances;  // and how far they see
+#endif
 static const uint ME_GI_VOLUME_SLICES = 32;       // = kVolumeSlices in ScreenSpaceGI.cpp
 static const float ME_GI_VOLUME_NEAR = 0.25;      // the view depth (m) of the first slice's middle
 static const float ME_GI_VOLUME_PER_DOUBLE = 2.8; // slices per doubling of the depth: the last one's is about 540 m
@@ -697,6 +702,60 @@ MEAirLight meAirLight(float3 positionWS)
     return air;
 }
 
+// Leaves (the material type) get their light from what is known about the place in the world, light probes and screen-space GI's memory
+// of light, not from its picture: that has one texel for many leaves, and in motion every frame another leaf, or the wall behind them.
+#if ME_SURFACE_TYPE == ME_SURFACE_LEAVES && !ME_TIER_COMPAT && !(defined(ME_TRANSPARENT) && ME_TRANSPARENT)
+#define ME_LEAF_LIGHT 1
+#else
+#define ME_LEAF_LIGHT 0
+#endif
+#if ME_LEAF_LIGHT
+struct MELeafLight
+{
+    float known;       // 0..1: how far this replaces the picture's light
+    float3 diffuse;    // / pi, pre-exposed
+    float4 sh;         // the same as harmonics (as meSsgiSample's)
+    float2 cocg;
+    float visibility;
+};
+MELeafLight meLeafLight(MEBasePlace place, float3 positionWS, float3 normalWS)
+{
+    MELeafLight leaf;
+    leaf.known = 0.0;
+    leaf.diffuse = 0.0;
+    leaf.sh = 0.0;
+    leaf.cocg = 0.0;
+    leaf.visibility = 1.0;
+    if (meFrame.lightMemory.w <= 0.0 || meBaseComplete(place.light))
+        return leaf;
+    const float rest = 1.0 - place.probes.weight;
+    if (rest > 0.001)
+    {
+        const MEMemorySample m = meMemoryAt(meFrame.lightMemoryCorner, meFrame.lightMemory.w, meMemoryLight, meMemoryDistances, positionWS + meFrame.lightMemory.xyz, 0.0);
+        const float share = saturate(m.known);
+        const float trust = share * rest;
+        const float scale = rest * meFrame.ssgi.y;
+        const float3 average = max(meYCoCgToRgb(float3(m.light.x, m.chroma)), 0.0) * (0.282095 * scale);
+        const float3 color = average / max(meLuminance(average), 1e-9) * (0.488603 * 2.0 / 3.0 * scale);
+        place.probes.l0 += average;
+        place.probes.l1x += color * m.light.y;
+        place.probes.l1y += color * m.light.z;
+        place.probes.l1z += color * m.light.w;
+        place.probes.weight += trust;
+    }
+    leaf.known = place.probes.weight;
+    if (leaf.known <= 0.001)
+        return leaf;
+    const float scale = meFrame.exposure.x / leaf.known;
+    leaf.diffuse = meProbeIrradiance(place.probes, normalWS) * scale;
+    const float3 ycc = meRgbToYCoCg(place.probes.l0) * (scale / 0.282095);
+    leaf.sh = float4(ycc.x, float3(meLuminance(place.probes.l1x), meLuminance(place.probes.l1y), meLuminance(place.probes.l1z)) * (scale * 1.5 / 0.488603));
+    leaf.cocg = ycc.yz;
+    leaf.visibility = saturate(meLuminance(place.probes.l0) * scale / max(meLuminance(meAmbientAverage()), 1e-9));
+    return leaf;
+}
+#endif
+
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when
 // none matches (a thin object only the full resolution sees), the texel of the nearest depth.
@@ -841,6 +900,11 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
         float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS, surface) * meFrame.ssgi.y;
         if (complete || !found)  // (complete: the map holds only what moving objects add)
             indirect += meBaseIrradiance(light, positionWS, normalWS) * visibility;
+#if ME_LEAF_LIGHT
+        const MELeafLight leaf = meLeafLight(meBasePlace(light, positionWS, normalWS), positionWS, normalWS);
+        indirect = lerp(indirect, leaf.diffuse, leaf.known);
+        visibility = lerp(visibility, leaf.visibility, leaf.known);
+#endif
         return indirect;
     }
 #endif
@@ -1070,6 +1134,13 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
         // (over a complete base light the map holds only what moving objects add; the light itself is this sharp)
         if (complete || !found)
             indirect += meBaseIrradiance(place, b.n) * visibility;
+#if ME_LEAF_LIGHT
+        const MELeafLight leaf = meLeafLight(place, positionWS, b.n);
+        indirect = lerp(indirect, leaf.diffuse, leaf.known);
+        sh = lerp(sh, leaf.sh, leaf.known);
+        cocgVis = lerp(cocgVis, float3(leaf.cocg, leaf.visibility), leaf.known);
+        visibility = saturate(cocgVis.z);
+#endif
         environment = meSsgiEnvironment(place, complete, positionWS, b.n, b.NdotV, r, b.perceptual, sh, cocgVis.xy, visibility);
 #if ME_SURFACE_TYPE == ME_SURFACE_COAT
         coatEnvironment = meSsgiEnvironment(place, complete, positionWS, s.type.geometricNormal, b.type.coatNdotV, coatR, b.type.coatPerceptual, sh, cocgVis.xy, visibility);
