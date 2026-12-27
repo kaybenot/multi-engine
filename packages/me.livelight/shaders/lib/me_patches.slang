@@ -501,6 +501,8 @@ void csPatchFilter(uint3 id : SV_DispatchThreadID)
                 continue;
             const LivePatch q = livePatches[other];
             const float3 up = liveUnpackNormal(livePlaces[other].normal);
+            if (!liveSees(m, place, livePlaces[other].anchor - lp.shift.xyz, up))
+                continue;  // (each has to see the other: directions between the eight it looked in can miss a wall)
             const PatchLight l = patchRead(q);
             const float facing = saturate(dot(up, n));
             const float off = abs(dot(livePlaces[other].anchor - m.anchor, n)) / m.size;

@@ -29,7 +29,7 @@ struct LiveParams
     uint4 table;       // x = places - 1 (a power of two), y = places a frame may update, z = frame, w = frames a place is kept
     uint4 counts;      // x = lamps, y = which request list this frame writes (0, 1), z = first place csLiveSweep looks at, w = room in a list
     // the surface cache (LIVE_PATCHES)
-    float4 patches;    // x = rays of a patch per frame, y = of one that was just made, z = patches a pixel looks at, w = how far around it, in their sizes
+    float4 patches;    // x = rays of a patch per frame, y = of one that was just made
     float4 patches2;   // x = how much things smaller than a patch shade (0..1), y = samples for that, z = share of the guided rays, w = 1: the asked patches are this frame's work
     // the scene's own tree (LIVE_TREE)
     uint4 tree;        // xy = address of its nodes, zw = of the instances (LiveTreeInstance)
@@ -733,7 +733,7 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n)
     const float3x3 basis = liveBasis(up);
     const float2 along = float2(dot(basis[0], d), dot(basis[1], d));
     const float way = length(along) / known.size;
-    return way < 0.005 || way < 0.95 * liveFree(livePatches[place].walls, along);
+    return way < 0.005 || way < 0.95 * min(liveFree(livePatches[place].walls, along), LIVE_FAR_WALL);
 }
 #else
 static const float LIVE_ABOVE = 0.1;  // of the size
@@ -823,7 +823,8 @@ LiveLight liveHere(float3 p, float3 n, inout LiveRandom random)
 // building needs a hundred thousand places, each asks for more of them, and none gets its rays in time.
 #if LIVE_PATCHES
 static const uint LIVE_FINER = 0;
-static const float LIVE_COARSE = 8.0;  // of the smallest size (the sun is asked for at every hit: a sunlit spot is smaller than this)
+static const float LIVE_COARSE = 4.0;  // of the smallest size (the sun is asked for at every hit: a sunlit spot is smaller than this). Twice that
+                                        // let light through thin walls: a cell of 2 m reaches far into the next room
 #else
 static const uint LIVE_FINER = 2;  // where walls run through a cell, places of half and of a quarter its size
 static const float LIVE_COARSE = 4.0;
