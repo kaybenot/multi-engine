@@ -62,8 +62,8 @@ public:
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
-    // The light in the air in front of the camera, for transparent surfaces (shaders/ssgivolume.slang): one pass after
-    // record() and the opaque objects, for views that draw some. False: not made (they take the light they take without GI).
+    // The light in the air in front of the camera, for the fog and transparent surfaces (shaders/ssgivolume.slang): one pass
+    // after record() and the opaque objects, for views that have some. False: not made (they take the light they take without GI).
     struct VolumeInputs {
         RenderGraph* graph = nullptr;
         uint32_t target = 0;

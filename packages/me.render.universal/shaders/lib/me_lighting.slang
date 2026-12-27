@@ -154,7 +154,7 @@ bool meSsgiIsComplete(float visibility) { return visibility > 0.5 * ME_SSGI_COMP
 float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 // The same light in the air, for transparent surfaces (shaders/ssgivolume.slang): cells over the screen, in slices that grow
 // with the distance. The first half of its slices: rgb = the average light over all directions x known, a = known (0..1); the
-// second half: the side it comes from (luminance, xyz) x known.
+// second half: the side it comes from (luminance, xyz), a = how open it is to the sky (0..1), both x known.
 [[vk::binding(38, 0)]] Texture3D<float4> meGiVolume;
 static const uint ME_GI_VOLUME_SLICES = 32;       // = kVolumeSlices in ScreenSpaceGI.cpp
 static const float ME_GI_VOLUME_NEAR = 0.25;      // the view depth (m) of the first slice's middle
@@ -616,21 +616,35 @@ void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 li
 // ------------------------------------------------------------------------------ indirect diffuse light
 bool meSsgiEnabled() { return meFrame.ssgi.x > 0.5; }
 
-// What a live GI method knows about the light at a place in the air (the grid made for transparent surfaces), for what baked
-// light and light probes do not know about it.
-#if defined(ME_TRANSPARENT) && ME_TRANSPARENT && !ME_TIER_COMPAT
+// What a live GI method knows about the light at a place in the air (the grid of shaders/ssgivolume.slang), for what baked light
+// and light probes do not know about it: transparent surfaces, and the fog (ME_AIR_LIGHT 1).
+#ifndef ME_AIR_LIGHT
+#if defined(ME_TRANSPARENT) && ME_TRANSPARENT
+#define ME_AIR_LIGHT 1
+#else
+#define ME_AIR_LIGHT 0
+#endif
+#endif
+#if ME_AIR_LIGHT && !ME_TIER_COMPAT
+bool meHasGiVolume() { return meFrame.ssgi.x > 1.5; }
+// Where the grid holds a place's average light over all directions x known (pre-exposed; a = known, 0..1); the side it comes from is
+// half the grid further.
+float3 meGiVolumeCoord(float3 positionWS)
+{
+    const float4 clip = meWorldToClip(positionWS);
+    const float slices = float(ME_GI_VOLUME_SLICES);
+    const float slice = clamp(log2(max(clip.w, 1e-3) / ME_GI_VOLUME_NEAR) * ME_GI_VOLUME_PER_DOUBLE + 0.5, 0.5, slices - 0.5);
+    return float3(clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5, slice / (2.0 * slices));
+}
 void meAddGiVolume(inout MEBasePlace place, float3 positionWS)
 {
-    if (meFrame.ssgi.x < 1.5 || place.probes.weight > 0.999)
+    if (!meHasGiVolume() || place.probes.weight > 0.999)
         return;
 #if ME_OBJECT_LIGHT
     if (meHasLightRecord(place.light))
         return;
 #endif
-    const float4 clip = meWorldToClip(positionWS);
-    const float slices = float(ME_GI_VOLUME_SLICES);
-    const float slice = clamp(log2(max(clip.w, 1e-3) / ME_GI_VOLUME_NEAR) * ME_GI_VOLUME_PER_DOUBLE + 0.5, 0.5, slices - 0.5);
-    const float3 uvw = float3(clip.xy / max(clip.w, 1e-6) * 0.5 + 0.5, slice / (2.0 * slices));
+    const float3 uvw = meGiVolumeCoord(positionWS);
     const float4 even = meGiVolume.SampleLevel(meSkySampler, uvw, 0);
     const float3 lean = meGiVolume.SampleLevel(meSkySampler, uvw + float3(0, 0, 0.5), 0).xyz;
     const float share = (1.0 - place.probes.weight) * meFrame.exposure.y;  // (probes are in nits)
@@ -642,8 +656,46 @@ void meAddGiVolume(inout MEBasePlace place, float3 positionWS)
     place.probes.weight += (1.0 - place.probes.weight) * even.a;
 }
 #else
+bool meHasGiVolume() { return false; }
 void meAddGiVolume(inout MEBasePlace place, float3 positionWS) {}
 #endif
+
+// The light in the air at a place, from its surroundings: light probes first, then what a live GI method found on the surfaces near
+// it, then the sky.
+struct MEAirLight
+{
+    float3 average;  // over every direction (pre-exposed)
+    float open;      // 0..1: how much of the sky's light gets there (1 where nothing knows the place)
+};
+MEAirLight meAirLight(float3 positionWS)
+{
+    const float3 sky = meAmbientAverage();
+    const float bright = max(meLuminance(sky), 1e-9);
+    const MEProbeSample s = meProbesAt(positionWS, 0.0);
+    MEAirLight air;
+    air.average = s.l0 * meFrame.exposure.x;
+    air.open = min(meLuminance(air.average) / bright, s.weight);
+    float rest = 1.0 - s.weight;
+#if ME_AIR_LIGHT && !ME_TIER_COMPAT
+    if (rest > 0.001 && meHasGiVolume())
+    {
+        const float3 uvw = meGiVolumeCoord(positionWS);
+        const float4 even = meGiVolume.SampleLevel(meSkySampler, uvw, 0);
+        if (even.a > 0.001)
+        {
+            // What the surfaces near it receive tells how open the place is. (Not how they look: air beside a dark house in a field
+            // is as bright as anywhere in the field, the house is only a small part of what is around it.)
+            const float open = saturate(meGiVolume.SampleLevel(meSkySampler, uvw + float3(0, 0, 0.5), 0).a / even.a);
+            air.average += rest * lerp(even.rgb, sky * even.a, open * open);
+            air.open += rest * even.a * open;
+            rest *= 1.0 - even.a;
+        }
+    }
+#endif
+    air.average += sky * rest;
+    air.open += rest;
+    return air;
+}
 
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when

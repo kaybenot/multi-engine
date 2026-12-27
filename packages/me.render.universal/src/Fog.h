@@ -46,20 +46,21 @@ public:
         float preExposure = 1.0f;
         float time = 0.0f;
         bool reset = false;  // a jump of the camera or the render origin: the last frame's fog is of another place
+        RGTexture depth;     // of the opaque objects: light is only taken from air the camera sees (none: from everywhere)
         const std::vector<SceneFogVolume>* volumes = nullptr;
         // read when the passes execute (the frame set is written after the passes are declared)
         const rhi::ResourceSet* frameSet = nullptr;
         const size_t* frameOffset = nullptr;
-        std::function<void(RGBuilder&)> reads;  // what the inject pass reads through the frame set (shadow maps, sky)
+        std::function<void(RGBuilder&)> reads;  // what the inject pass reads through the frame set (shadow maps, sky, GI volume)
     };
     // The fog's frame data (16 floats: fog0..fog3 of MEFrame) and, when volumetric, the passes that
     // fill the froxel volume. False when there is no fog (disabled, or no post-processing).
     bool record(const Inputs& in);
     const float* frameData() const { return frameData_; }
 
-    // The fog on the camera color (after the opaque pass and the sky).
+    // The fog on the camera color (after the opaque pass and the sky). `reads`: what the pass reads through the frame set.
     void recordApply(RenderGraph& graph, uint32_t frameIndex, RGTexture color, RGTexture depth, const rhi::ResourceSet* frameSet,
-                     const size_t* frameOffset);
+                     const size_t* frameOffset, const std::function<void(RGBuilder&)>& reads);
 
     // This frame's integrated volume (frame set binding 14): the placeholder when there is none.
     rhi::TextureView volumeView(uint32_t target) const;
@@ -98,7 +99,7 @@ private:
     void beginFrame(uint32_t frameIndex);
     rhi::ResourceSet allocateSet(uint32_t frameIndex);
     void writeSet(rhi::ResourceSet set, rhi::Buffer uniform, uint64_t offset, rhi::TextureView storage, rhi::TextureView sampled, rhi::Layout sampledLayout,
-                  rhi::Buffer volumes);
+                  rhi::Buffer volumes, rhi::TextureView depth = {});
     rhi::Pipeline applyPipeline(rhi::Format color);
 
     rhi::Device* ctx_ = nullptr;
