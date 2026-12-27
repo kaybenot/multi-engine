@@ -595,6 +595,11 @@ VkResult Presenter::present(VulkanContext& context, VkQueue queue, const VkPrese
     s.done = ++value_;
     queue_->Signal(fence_.Get(), s.done);
     if (FAILED(r)) return lost("Direct3D 12 does not present", r);
+    if (FgPresentStatus status; frames_ > 0 && !failed(lib.xefgSwapChainGetLastPresentStatus(context_, &status)) && status.framesPresented > 0) {
+        FrameGeneration::instance().shown(status.framesPresented);
+        if (failed(status.result) && status.result != reported_) logWarn("XeSS Frame Generation: no new frame: {}", fgResultText(status.result));
+        reported_ = status.result;
+    }
     return VK_SUCCESS;
 }
 
