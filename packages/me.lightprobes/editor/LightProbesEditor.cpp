@@ -55,7 +55,7 @@ constexpr const char* kExtension = ".lightprobes";
 struct BakeQuality {
     int samples = 4096, bounces = 8;
     float tolerance = 5.0f;                // percent the light between probes may be off by
-    int sunDirections = 16, daySamples = 128;  // for volumes that follow the day
+    int sunDirections = 16, daySamples = 512;  // for volumes that follow the day
     float portionMs = 8.0f;
 };
 
@@ -727,6 +727,7 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                      .integer("entity", "The entity with the LightProbeVolume (default: all of the scene's volumes)")
                      .integer("samples", "Paths of light per probe (default: as in its last bake, at first 4096)")
                      .integer("bounces", "Surfaces light visits at most (default: as in its last bake, at first 8)")
+                     .integer("daySamples", "With followDay: paths per probe for each of the sky's three colors and each place of the sun; what decides how calm the light of such a volume is (default: as in its last bake, at first 512)")
                      .number("tolerance", "Percent the light between probes may be off by before they stand closer (default: as in its last bake, at first 5)"),
         .timeoutSeconds = 3600,
         .handler =
@@ -745,6 +746,7 @@ void LightProbesEditor::registerTools(ToolRegistry& tools) {
                     BakeQuality& q = qualityOf(world.get<LightProbeVolume>(e)->data);
                     q.samples = static_cast<int>(std::clamp<int64_t>(args.integer("samples", q.samples), 1, INT32_MAX));
                     q.bounces = static_cast<int>(std::clamp<int64_t>(args.integer("bounces", q.bounces), 1, INT32_MAX));
+                    q.daySamples = static_cast<int>(std::clamp<int64_t>(args.integer("daySamples", q.daySamples), 1, INT32_MAX));
                     q.tolerance = static_cast<float>(std::clamp(args.number("tolerance", static_cast<double>(q.tolerance)), 0.1, 100.0));
                 }
                 enqueue(which);

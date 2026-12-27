@@ -39,8 +39,8 @@ While the game runs, only the light around the camera is in memory. The rest of 
 With **Follow the Day** the bake also keeps what every probe gets of the sky and of a sun in 16 places of it (**Sun Directions**). As the sky and the sun change in the game, the light of the probes is worked out anew: a room gets orange when the sun is low in front of its window, and dark at night. Lamps keep their baked light.
 
 - Set the sun's **Mode** to *Mixed*. Its direct light and shadows stay live, and the probes add what surfaces reflect of it. With *Live* they follow only the sky.
-- The bake takes about five times as long, and the light about twice the memory.
-- **Day Samples** (128) are the paths of light for the sky's colors and each place of the sun.
+- The bake takes several times as long, and the light about twice the memory.
+- **Day Samples** (512) are the paths of light for the sky's colors and each place of the sun. In a dark room beside a bright yard too few of them leave colored blotches: raise these then, **Samples** only covers the lamps.
 
 ## Probes placed by hand
 
