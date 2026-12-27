@@ -322,6 +322,23 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
 #endif
     const float gridKnown = memory.known * (1.0 - baked);
     const float memoryCell = sp.memory.size.x * clamp(depth / (sp.memory.size.x * 7.0), 1.0, 4.0);  // from probe to probe about here
+    // Leaves, folds of cloth, a grille: the texel shows another of them in every frame of a movement, and what the picture has around each is
+    // another light every time. The grid has one for the place, whatever the material.
+    float ragged = 0.0;
+    if (gridKnown > 0.0)
+    {
+        const int apart = max(int(round(sp.full.x / sp.low.x)), 1);
+        for (int i = 0; i < 8; ++i)
+        {
+            const int k = i + (i > 3 ? 1 : 0);
+            const int2 q = clamp(fp + (int2(k % 3, k / 3) - 1) * apart, int2(0, 0), int2(sp.full.xy) - 1);
+            const float d = tex0.Load(int3(q, 0)).r;
+            if (!meScreenIsSky(d) && abs(d - depth) < 0.15 * depth)
+                ragged += step(0.012 * depth, abs(dot(N, meScreenViewPosition((float2(q) + 0.5) * sp.full.zw, d, sp.uvToView) - P)));
+        }
+        ragged = smoothstep(3.0, 6.0, ragged);  // (3: the texels beyond a straight edge or corner of a wall)
+    }
+    const float2 toGrid = lerp(SSGI_TO_GRID, float2(0.1, 0.4), ragged);
     const float memorySky = saturate(memory.sky / max(memory.known, 1e-4));  // how much of the sky the place sees
 
     SsgiSH sh;
@@ -488,7 +505,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                     // with this frame (its light is not known yet). The picture shows another part of the surroundings after every turn:
                     // as long as all of it was asked, the light of a wall was another one each time, and followed late, in steps.
                     const float4 basis = float4(SSGI_Y0, SSGI_Y1 * dirWS);
-                    const float far = smoothstep(SSGI_TO_GRID.x, SSGI_TO_GRID.y, len / memoryCell);
+                    const float far = smoothstep(toGrid.x, toGrid.y, len / memoryCell);
                     const float fromGrid = weight * gridKnown * lerp(1.0, far, valid);
                     if (fromGrid > 0.0)
                     {
