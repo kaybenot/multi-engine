@@ -78,7 +78,13 @@ struct LivePatch
     uint2 spare;
     uint2 shown;       // what pixels see: the same light smoothed with the patches beside it and over a few frames (csPatchFilter)
     uint shownChroma;
-    uint shownMore;    // share of the sky, 1 / the share of its own light in it (0: not smoothed yet)
+    uint shownMore;    // share of the sky, 1 (0: not smoothed yet)
+    uint2 rare;        // light above what a frame may add to `light`, harmonics as there: rare bright rays, averaged as long
+    uint rareChroma;
+    uint wideKnown;    // 1: the next ones are known
+    uint2 wide;        // the same spread over the patches far around, from patch to patch (csPatchFilter)
+    uint wideChroma;
+    uint rareFrames;  // averaged in rare
 };
 static const float LIVE_SMALL = 1.0 / 16.0;  // (the sun on white is 40000 nits: near the end of a half)
 
@@ -637,6 +643,22 @@ uint livePackNormal(float3 n)
 }
 float3 liveUnpackNormal(uint p) { return meOctDecode(float2(p & 0xFFFFu, p >> 16) / 65535.0); }
 
+float2 liveHalfs(uint v) { return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v }; }
+// What rare bright rays bring to a place, as the light of LivePlace: spread over the patches around, calm (LivePatch.wide).
+float3 liveWide(uint place, uint normal)
+{
+#if LIVE_PATCHES
+    const LivePatch p = livePatches[place];
+    if (p.wideKnown == 0)
+        return 0.0;
+    const float4 y = float4(liveHalfs(p.wide.x), liveHalfs(p.wide.y)) / LIVE_SMALL;
+    const float l0 = max(y.x * 0.282095, 0.0), l = max(l0 + 0.325735 * dot(y.yzw, liveUnpackNormal(normal)), 0.0);
+    return max(meYCoCgToRgb(float3(l, liveHalfs(p.wideChroma) * (0.282095 / LIVE_SMALL * l / max(l0, 1e-6)))), 0.0);
+#else
+    return 0.0;
+#endif
+}
+
 // Something moved or was switched around here lately. anchor: in the cache's space
 bool liveAwake(float3 anchor)
 {
@@ -859,7 +881,7 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
             if (liveSees(known, place, p, n))
             {
                 liveAsk(place, false);
-                return known.light;
+                return known.light + liveWide(place, known.normal);
             }
             // all are others': the last one is taken over when nobody asked for it lately
             if (side == LIVE_SIDES - 1)
@@ -893,7 +915,7 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
         const LivePlace known = livePlaces[near];
         if (known.count < 2.0 || dot(liveUnpackNormal(known.normal), n) < 0.7 || !liveSees(known, near, p, n))
             continue;
-        l = known.light;
+        l = known.light + liveWide(near, known.normal);
         count = min(known.count, 4.0);
     }
     if (count == 0.0)
