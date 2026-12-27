@@ -1177,6 +1177,8 @@
     "Stop all": "Zatrzymaj wszystko",
     "Streaming (the map is split into cells)": "Streaming (mapa podzielona na komórki)",
     "Streaming overlay (Game view)": "Nakładka streamingu (widok Gry)",
+    "Frame time graphs (Game view)": "Wykresy czasu klatek (widok Gry)",
+    "Where the time of each frame goes on the CPU and the GPU, and how even the movement is. The frames are the editor's, with its windows; a game build shows its own with F3, pressed twice.": "Na co idzie czas każdej klatki na procesorze i karcie graficznej oraz jak równy jest ruch. To klatki edytora razem z jego oknami; zbudowana gra pokazuje swoje pod F3, wciśniętym dwa razy.",
     "Suggestion": "Wskazówka",
     "Sun direction step": "Krok kierunku słońca",
     "Sun size": "Rozmiar słońca",

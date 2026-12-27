@@ -33,6 +33,7 @@
 #include "me/core/Input.h"
 #include "me/core/InputControls.h"
 #include "me/core/Log.h"
+#include "me/core/FrameReport.h"
 #include "me/core/Performance.h"
 #include "me/core/PortableMath.h"
 #include "me/net/BitStream.h"
@@ -6143,6 +6144,72 @@ static void testFuturePackageMetric() {
     CHECK(!c.frames.empty() && c.counter(c.frames.back(), static_cast<uint32_t>(n)) >= 10);
 }
 
+static void testFrameReport() {
+    const auto near = [](float a, double b) { return std::abs(a - b) < 1e-3; };
+    // a value that comes late goes to its own frame, the others keep theirs
+    const perf::MetricId late = perf::metric("Test: late", perf::Unit::Milliseconds, perf::Kind::Value, "Tests");
+    const uint64_t first = perf::frames();
+    for (int i = 0; i < 6; ++i) {
+        if (i >= 2) perf::setPast(late, first + static_cast<uint64_t>(i) - 2, 10.0 + i - 2);  // two frames later, as the GPU's times
+        perf::frame();
+    }
+    for (uint32_t i = 0; i < 4; ++i) CHECK(perf::valueAt(late, first + i) == 10.0f + static_cast<float>(i));
+    CHECK(perf::value(late) == 13.0f);                   // the last one known
+    CHECK(perf::valueAt(late, perf::frames()) == 0.0f);  // the frame now running has none
+    perf::setPast(late, first + 5000, 99.0);             // a frame that never was: only the value from now on
+    CHECK(perf::valueAt(late, first + 3) == 13.0f && perf::current(late) == 99.0);
+    CHECK(first == 0 || perf::valueAt(late, first - 1) == 0.0f);  // before the metric existed
+
+    // the statistics of real frames in parts: they make up the frame
+    for (int i = 0; i < 10; ++i) {
+        busyWait(1.0);
+        perf::add(perf::Stat::CpuRender, 0.25);
+        perf::add(perf::Stat::WaitGpu, 0.5);
+        perf::frame();
+    }
+    perf::FrameParts parts[5];
+    CHECK(perf::frameParts(parts) == 5);
+    for (int i = 0; i < 5; ++i) {
+        const uint64_t f = perf::frames() - 3 - 5 + static_cast<uint64_t>(i);
+        CHECK(near(parts[i].draw, 0.25) && near(parts[i].waitGpu, 0.5) && near(parts[i].frame(), perf::valueAt(perf::Stat::FrameTime, f)));
+    }
+
+    // what limits the frame rate
+    const auto of = [](float game, float waitGpu, float waitDisplay, float waitLimit, float gpu, float idle) {
+        perf::FrameParts p;
+        p.game = game;
+        p.waitGpu = waitGpu;
+        p.waitDisplay = waitDisplay;
+        p.waitLimit = waitLimit;
+        p.gpuScene = gpu;
+        p.gpuIdle = idle;
+        const perf::FrameParts same[3] = {p, p, p};
+        return perf::frameReport(same);
+    };
+    using Limit = perf::FrameLimit;
+    CHECK(of(1.5f, 15, 0, 0, 16.3f, 0.2f).limit == Limit::Gpu);
+    CHECK(of(16, 0, 0, 0, 5, 11).limit == Limit::Cpu);
+    CHECK(of(1, 0, 15, 0, 5, 11).limit == Limit::Display);
+    CHECK(of(1, 0, 0, 15, 5, 11).limit == Limit::FrameRate);
+    CHECK(of(1, 15, 0, 0, 0, 0).limit == Limit::Gpu);  // without GPU times (WebGPU): from the wait
+    const perf::FrameReport lost = of(1.2f, 17.8f, 0, 0, 16.6f, 2.4f);
+    CHECK(lost.limit == Limit::Neither && near(lost.frameMs, 19) && perf::frameLimitText(lost).find("2.4 ms") != std::string::npos);
+    CHECK(perf::frameReport({}).limit == Limit::Unknown && perf::frameLimitText({}).empty());
+
+    // frames in turns of 5 and 15 ms: the average hides it, the report does not
+    perf::FrameParts turns[10];
+    for (int i = 0; i < 10; ++i) {
+        turns[i].game = i % 2 ? 15.0f : 5.0f;
+        turns[i].motionError = i % 2 ? 4.0f : -4.0f;
+        turns[i].present = i % 2 ? 20.0f : 4.0f;  // the pictures come in pairs
+    }
+    const perf::FrameReport uneven = perf::frameReport(turns);
+    CHECK(near(uneven.frameMs, 10) && near(uneven.unevenMs, 10) && near(uneven.longestMs, 15) && near(uneven.motionMs, 4) && near(uneven.motionMostMs, 4));
+    CHECK(near(uneven.average.present, 12) && near(uneven.presentUnevenMs, 16));
+    // a card that is busy nearly all the time is the limit, whatever the main thread waited for
+    CHECK(of(1, 0, 15, 0, 15, 1).limit == Limit::Gpu);
+}
+
 static void testPerformance() {
     namespace fs = std::filesystem;
     // built-in statistics have their fixed ids and names
@@ -9497,6 +9564,7 @@ int main(int argc, char** argv) {
         {"profiler", testProfiler},
         {"profiler details", testProfilerDetails},
         {"performance", testPerformance},
+        {"frame report", testFrameReport},
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
         {"package manifest license", testPackageManifestLicense},

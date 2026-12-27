@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <utility>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -610,6 +611,19 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         vkCreateSemaphore(device_, &sci, nullptr, &f.imageAcquired);
     }
     frameIndex_ = kFramesInFlight - 1;  // the first beginFrame() moves to slot 0
+    {
+        uint32_t families = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(gpu_, &families, nullptr);
+        std::vector<VkQueueFamilyProperties> family(families);
+        vkGetPhysicalDeviceQueueFamilyProperties(gpu_, &families, family.data());
+        if (const uint32_t bits = family[queueFamily_].timestampValidBits; bits != 0) {
+            stampMask_ = bits >= 64 ? UINT64_MAX : (uint64_t{1} << bits) - 1;
+            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = kFramesInFlight * kFrameStamps;
+            if (vkCreateQueryPool(device_, &qi, nullptr, &frameStamps_) != VK_SUCCESS) frameStamps_ = VK_NULL_HANDLE;  // no GPU times then
+        }
+    }
 
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
@@ -947,6 +961,55 @@ double VulkanContext::waitForFrame() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// The time after everything recorded so far. AllCommands also for the first one: it then waits for the frame before, so
+// what that frame still draws does not count as this one's work.
+void VulkanContext::stampFrame(VkCommandBuffer cmd, const FrameData& f, uint32_t stamp) {
+    if (!frameStamps_) return;
+    const uint32_t first = static_cast<uint32_t>(&f - frames_) * kFrameStamps;
+    if (stamp == 0) vkCmdResetQueryPool(cmd, frameStamps_, first, kFrameStamps);
+    // the third one comes after the wait for the window's image, which holds back the color output only
+    const bool target = stamp == 2;
+    if (useSync2_)
+        vkCmdWriteTimestamp2(cmd, target ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frameStamps_, first + stamp);
+    else
+        vkCmdWriteTimestamp(cmd, target ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frameStamps_, first + stamp);
+}
+
+// The times of the frame that used this slot before; its fence was waited for.
+void VulkanContext::readFrameStamps(FrameData& f) {
+    frameTimes_.gpuFrame = UINT64_MAX;
+    const uint64_t frame = std::exchange(f.timed, UINT64_MAX);
+    if (frame == UINT64_MAX || !frameStamps_) return;
+    uint64_t t[kFrameStamps] = {};
+    const uint32_t slot = static_cast<uint32_t>(&f - frames_);
+    if (vkGetQueryPoolResults(device_, frameStamps_, slot * kFrameStamps, kFrameStamps, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+    const auto ms = [&](uint64_t from, uint64_t to) {  // (either sign; the counter may start over)
+        const uint64_t d = (to - from) & stampMask_;
+        const bool back = d > stampMask_ / 2;
+        return (back ? -static_cast<double>((from - to) & stampMask_) : static_cast<double>(d)) * caps_.timestampPeriodNs * 1e-6;
+    };
+    const bool follows = lastEndFrame_ != UINT64_MAX && lastEndFrame_ + 1 == frame;
+    frameTimes_.gpuFrame = frame;
+    frameTimes_.gpuTargetMs = std::max(ms(t[2], t[3]), 0.0);
+    frameTimes_.gpuMs = std::max(ms(t[0], t[1]), 0.0) + frameTimes_.gpuTargetMs;
+    frameTimes_.gpuIntervalMs = follows ? std::max(ms(lastEnd_, t[3]), 0.0) : 0.0;
+    lastEnd_ = t[3];
+    lastEndFrame_ = frame;
+    // the clocks drift apart by some millionths, so a pair of them is good for a few seconds
+    if (clockSampleIn_-- <= 0) {
+        clockSampleIn_ = 240;
+        uint64_t gpuNs = 0;
+        int64_t cpuNs = 0;
+        gpuClockKnown_ = calibrateTimestamps(gpuNs, cpuNs);
+        if (gpuClockKnown_) gpuClockOffset_ = cpuNs - static_cast<int64_t>(gpuNs);
+    }
+    frameTimes_.gpuQueueMs = -1;
+    if (gpuClockKnown_ && submitTimes_[slot] != 0) {
+        const int64_t began = static_cast<int64_t>(static_cast<double>(t[0]) * caps_.timestampPeriodNs) + gpuClockOffset_;
+        frameTimes_.gpuQueueMs = std::max(static_cast<double>(began - submitTimes_[slot]) * 1e-6, 0.0);
+    }
+}
+
 bool VulkanContext::beginFrame(Frame& out) {
     if (offscreen_ && !ensureOffscreenTarget()) return false;
     if (!offscreen_ && (swapchainDirty_ || !swapchain_)) {
@@ -967,6 +1030,7 @@ bool VulkanContext::beginFrame(Frame& out) {
         }
         frameTimes_.waitGpuMs = ms(t0);
     }
+    readFrameStamps(f);
     frameIndex_ = slot;
     // Everything deferred before this slot's last frame was submitted is now safe to destroy.
     auto deletions = std::move(f.deletions);
@@ -1071,13 +1135,17 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     const auto translateStart = std::chrono::steady_clock::now();
     {
         ME_PROFILE_SCOPE("Translate commands (Vulkan)");
+        stampFrame(f.cmd, f, 0);
         record(f.cmd, f.commands);
+        stampFrame(f.cmd, f, 1);
         vkEndCommandBuffer(f.cmd);
         vkBeginCommandBuffer(f.targetCmd, &bi);
         swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        stampFrame(f.targetCmd, f, 2);
         drawTarget(f.targetCmd);
+        f.timed = frameStamps_ ? frameNumber_ : UINT64_MAX;
     }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
@@ -1089,6 +1157,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                          VK_ACCESS_2_TRANSFER_READ_BIT);
+        stampFrame(f.targetCmd, f, 3);
         vkEndCommandBuffer(f.targetCmd);
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};  // nothing acquired, nothing presented: no semaphores
         const VkCommandBuffer commands[] = {f.cmd, f.targetCmd};
@@ -1111,6 +1180,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     }
     swapchainBarrier(useSync2_, f.targetCmd, frame.swapchainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
+    stampFrame(f.targetCmd, f, 3);
     vkEndCommandBuffer(f.targetCmd);
 
     // Two batches of one submission: a semaphore holds back everything in its batch, so the frame's commands go first
@@ -1457,6 +1527,8 @@ void VulkanContext::shutdown() {
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);
         }
+        if (frameStamps_) vkDestroyQueryPool(device_, frameStamps_, nullptr);
+        frameStamps_ = VK_NULL_HANDLE;
         for (size_t i = async_.size(); i-- > 0;) retire(i);
         for (VkFence f : freeFences_) vkDestroyFence(device_, f, nullptr);
         freeFences_.clear();
