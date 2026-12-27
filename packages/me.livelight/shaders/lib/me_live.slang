@@ -713,6 +713,11 @@ bool liveAwake(float3 anchor)
 void liveAsk(uint place, bool urgent, bool now = false)
 {
     uint before;
+#if LIVE_PATCHES
+    // (hundreds of pixels ask for the same one: most only have to look)
+    if (livePlaces[place].asked == lp.table.z + (now ? 0u : 1u) && livePlaces[place].used == lp.table.z)
+        return;
+#endif
     InterlockedExchange(livePlaces[place].used, lp.table.z, before);
 #if LIVE_PATCHES
     // now: for this frame's update, to which the last frame's rays asked some already

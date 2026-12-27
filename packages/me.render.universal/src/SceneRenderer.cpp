@@ -1521,6 +1521,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.preExposure = preExposure_;
             si.pyramidMips = effects_->depthPyramidMips(current_);
             si.reset = cameraCut;
+            si.origin = view.renderOrigin;
+            si.camera = view.cameraPosition;
+            si.lighting = &view.lighting;
             si.debug = shadowDebug_ == ShadowDebugView::SsgiAccumulated ? 1u : shadowDebug_ == ShadowDebugView::SsgiRaw ? 2u : 0u;
             si.frameSet = &build_.frameSet;
             si.frameOffset = &build_.frameOffset;
@@ -1529,6 +1532,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 si.traced = &traced;
                 si.trace = [&](RGTexture a, RGTexture b) { return build_.tracer->recordTracedLight(rays, a, b); };
             }
+            if (rays.frame && traced.memory)
+                si.traceMemory = [&](RGTexture probes, RGTexture distances, bool all) { return build_.tracer->recordTracedMemory(rays, probes, distances, all); };
+            si.memoryReady = traced.memoryReady;
             ssgi_->record(si);
         }
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
@@ -1582,6 +1588,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             b.read(ssgi_->lightTexture());
             b.read(ssgi_->chromaTexture());
             b.read(ssgi_->normalTexture());
+            if (ssgi_->memoryTexture()) {
+                b.read(ssgi_->memoryTexture());
+                b.read(ssgi_->memoryDistances());
+            }
         }
     };
     graph_.endGroup();  // Depth and Screen Effects
@@ -2125,6 +2135,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = effects_->shadowsTraced() ? 2.0f : 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
             std::memcpy(fd.ssgi, ssgi_->frameData(), sizeof(fd.ssgi));
+            std::memcpy(fd.lightMemory, ssgi_->memoryData(), sizeof(fd.lightMemory));
             // its visibility instead of GTAO's (light found with rays: that is the share of the sky, not what is close: GTAO's or none)
             if (!build_.traced.light) fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
@@ -2377,7 +2388,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             using rhi::ResourceType;
             const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
             const Sky::Bindings sb = sky_->bindings(surroundings);
-            const rhi::ResourceWrite writes[31] = {
+            const rhi::ResourceWrite writes[33] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2402,6 +2413,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::textureWrite(38, ResourceType::SampledTexture, ssgi_->volumeView(current_)),
+                rhi::textureWrite(39, ResourceType::SampledTexture, ssgi_->memoryView(current_)),
+                rhi::textureWrite(40, ResourceType::SampledTexture, ssgi_->memoryDistancesView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oMaterials, materialBytes),  // the materials' and the entities' values
                 rhi::textureWrite(26, ResourceType::SampledTexture, probes_->table()),
                 rhi::textureWrite(27, ResourceType::SampledTexture, probes_->light()),

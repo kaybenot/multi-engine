@@ -146,7 +146,8 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
 {
     float3 p0 = meScreenViewPosition((float2(pixel) + 0.5) * full.zw, depth, uvToView);
     float3 plane = meScreenDepthNormal(pyramid, pixel, p0, uvToView, full);
-    float3 sum = 0;
+    float3 sum = 0, near = 0;
+    float onPlane = 0.0, count = 0.0;
     for (int i = 0; i < 16; ++i)
     {
         int2 q = pixel + int2(round((float2(i & 3, i >> 2) - 1.5) * spacing));
@@ -156,9 +157,21 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
         if (n.a < 0.5)
             continue;
         float3 pq = meScreenViewPosition((float2(q) + 0.5) * full.zw, pyramid.Load(int3(q, 0)).r, uvToView);
-        sum += normalize(n.xyz * 2.0 - 1.0) * exp(-abs(dot(plane, pq - p0)) / max(depth, 1e-3) * 200.0);
+        float3 facing = normalize(n.xyz * 2.0 - 1.0);
+        float w = exp(-abs(dot(plane, pq - p0)) / max(depth, 1e-3) * 200.0);
+        sum += facing * w;
+        float close = saturate(1.0 - abs(pq.z - p0.z) / max(depth, 1e-3) * 10.0);
+        near += facing * close;
+        onPlane += w * close;
+        count += close;
     }
-    return dot(sum, sum) > 1e-4 ? normalize(sum) : normalize(mul(invView, float4(plane, 0.0)).xyz);
+    float3 own = dot(sum, sum) > 1e-4 ? normalize(sum) : normalize(mul(invView, float4(plane, 0.0)).xyz);
+    // Leaves: hardly anything around the pixel lies in one plane. The mean of all of them then stands for the texel, whichever leaf it
+    // meets: the next frame it is another one, and the light was collected anew for that one's normal (a tree that glittered).
+    float ragged = 1.0 - smoothstep(0.3, 0.6, onPlane / max(count, 1.0));
+    if (ragged <= 0.0 || dot(near, near) < 1e-4)
+        return own;
+    return normalize(lerp(own, normalize(near), ragged) + own * 1e-3);
 }
 
 // ------------------------------------------------------------------------------ YCoCg

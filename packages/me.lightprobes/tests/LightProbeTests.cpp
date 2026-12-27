@@ -736,6 +736,12 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
     auto levels = ProbeBake::create(t.tracer, t.distances, scene, wide, &error);
     CHECK(levels != nullptr);
     levels->finish();
+    RaySceneDesc live = desc;  // the same with a sun that is not in the probes, only what surfaces reflect of it, and no lamp
+    live.lights.resize(1);
+    live.lights[0].direct = false;
+    auto bounced = ProbeBake::create(t.tracer, t.distances, t.scene(live), s, &error);
+    CHECK(bounced != nullptr);
+    bounced->finish();
     BakedProbes kept;
     kept.grid = levels->grid();
     const std::filesystem::path file = std::filesystem::temp_directory_path() / ("lightprobes_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".lightprobes");
@@ -851,6 +857,70 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             for (size_t i = 0; i < lit.size(); i += 4) less += lit[i] > close[i] + 8;
             CHECK(less > lit.size() / 40);
             view.lighting.probes[0].range = 0.0f;
+        }
+        if (c.yaw == 0.0f && !c.levels) {
+            // Screen-space GI beside probes that hold what a game's have, the sky and what surfaces reflect of a sun that shines live: it takes
+            // what the picture shows from the picture and the rest from them, so the light stays what it is with the probes alone, at rest
+            // and at the end of a turn that brought the house into the picture.
+            render::SceneView sunny = view;
+            sunny.lighting.probes[0].grid = bounced->grid();
+            sunny.lighting.sunDirection = desc.lights[0].direction * -1.0f;
+            const Vec3 sun = desc.lights[0].color;
+            sunny.lighting.sunColor[0] = sun.x, sunny.lighting.sunColor[1] = sun.y, sunny.lighting.sunColor[2] = sun.z;
+            sunny.lighting.sunIntensity = 10000.0f;
+            sunny.lighting.sunCastShadows = true;
+            renderer.setShadowSettings(ShadowSettings{});
+            sunny.environment.exposure.fixedEV = 13.0f;
+            const auto beside = [&](bool ssgi, int frames, float turned) {
+                render::SceneView moving = sunny;
+                moving.environment.ssgi.enabled = ssgi ? 1 : 0;
+                const auto target = renderer.createTarget();
+                renderer.setTarget(target);
+                renderer.ensureTarget(W, H);
+                renderer.setQuality(quality);
+                renderer.setRenderPath(c.path);
+                for (int f = 0; f < frames; ++f) {
+                    const float yaw = turned * (1.0f - static_cast<float>(f) / static_cast<float>(frames - 1));
+                    moving.view = lookAt(eye, eye + Vec3{std::sin(yaw), 0, -std::cos(yaw)}, {0, 1, 0});
+                    moving.cut = f == 0;
+                    app.device().immediate([&](rhi::CommandList& cmd) { renderer.render(cmd, 0, moving, items); });
+                }
+                auto pixels = rhi::readTexture(app.device(), renderer.colorImage(), W, H);
+                app.device().waitIdle();
+                renderer.setTarget(0);
+                renderer.destroyTarget(target);
+                return pixels;
+            };
+            // the room with the window, seen from the front: the light on its surfaces, and what the path tracer finds there
+            std::vector<Receiver> places;
+            for (uint32_t y = H * 54 / 100; y < H * 88 / 100; y += H / 90)
+                for (uint32_t x = W * 20 / 100; x < W * 48 / 100; x += W / 160) {
+                    const float ty = std::tan(view.fovY * 0.5f);
+                    const Vec3 d = normalize(Vec3{((static_cast<float>(x) + 0.5f) / static_cast<float>(W) * 2 - 1) * ty * aspect, (1 - (static_cast<float>(y) + 0.5f) / static_cast<float>(H) * 2) * ty, -1});
+                    const RayHit hit = traceNearest(seen, eye, d);
+                    const Vec3 p = eye + d * hit.t;
+                    if (hit.t < 0.0f || p.x < 0.11f || p.x > 3.99f || p.y > 2.59f || p.z > 5.8f) continue;
+                    const Vec3 n = p.z < 0.11f ? Vec3{0, 0, 1} : p.y < 0.06f ? Vec3{0, 1, 0} : p.x < 0.11f ? Vec3{1, 0, 0} : p.x > 3.98f ? Vec3{-1, 0, 0} : Vec3{0, -1, 0};
+                    places.push_back({p + n * 0.001f, Receiver::Kind::Surface, n, y * W + x});
+                }
+            RaySceneDesc whole = live;
+            whole.lights[0].direct = true;
+            auto job = t.tracer.createJob(t.scene(whole), places, {.samples = 256, .bounces = 6, .portionMs = 100}, &error);
+            job->finish();
+            double truth = 0.0;
+            for (const TraceResult& r : job->results()) truth += r.light.y / static_cast<double>(places.size());
+            const auto light = [&](const std::vector<uint8_t>& rgba) {  // (one stop darker than the white picture)
+                double sum = 0.0;
+                for (const Receiver& r : places) sum += 2.0 * srgbToLinear(static_cast<float>(rgba[size_t{r.seed} * 4 + 1]) / 255.0f) / srgbToLinear(static_cast<float>(white[size_t{r.seed} * 4 + 1]) / 255.0f);
+                return sum / static_cast<double>(places.size());
+            };
+            const auto without = beside(false, 2, 0.0f), rest = beside(true, 40, 0.0f), turned = beside(true, 24, 1.4f);
+            save("sun", without);
+            save("sun_ssgi", rest);
+            save("sun_ssgi_turned", turned);
+            std::printf("  %-18s the sunny room at %zu places: truth %.4f, probes %.4f, with screen-space GI %.4f, after a turn %.4f\n", c.name, places.size(), truth, light(without), light(rest),
+                        light(turned));
+            CHECK(places.size() > 500 && std::abs(light(rest) / truth - 1.0) < 0.2 && std::abs(light(turned) / truth - 1.0) < 0.2);
         }
         if (c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
             save("probes", lit);
