@@ -940,18 +940,25 @@ float4 meReflectionsResolve(float2 uv, float roughness)
     return float4(min(color, 60000.0), confidence);
 }
 
-// The plane of the triangle a pixel shows, toward the viewer (v: the way to it). Fragment stage only.
+// The plane of the triangle a pixel shows, toward the viewer (v: the way to it). 0 where no triangle is known: a graph may light
+// a surface in the vertex stage too, which has no derivatives.
 float3 meFacetNormal(float3 positionWS, float3 v)
 {
-    float3 plane = cross(ddx(positionWS), ddy(positionWS));
-    plane *= rsqrt(max(dot(plane, plane), 1e-30));
-    return dot(plane, v) < 0.0 ? -plane : plane;
+    __stage_switch
+    {
+    case fragment:
+        float3 plane = cross(ddx(positionWS), ddy(positionWS));
+        plane *= rsqrt(max(dot(plane, plane), 1e-30));
+        return dot(plane, v) < 0.0 ? -plane : plane;
+    default:
+        return 0.0;
+    }
 }
 
 // How much of the surroundings a bump of the normal map reflects toward the viewer: nothing where the reflection direction
 // goes into the surface. Seen from the front, a thread that faces sideways would else show what is behind the cloth, at a
 // grazing angle, where every surface is a mirror: single pixels as bright as the sky. The small margin keeps the triangles
-// of smooth, curved shapes out of it.
+// of smooth, curved shapes out of it. (No facet: everything.)
 float meReflectionHorizon(float3 facet, float3 r)
 {
     float open = saturate(1.0 + 1.5 * min(dot(facet, r) + 0.15, 0.0));
