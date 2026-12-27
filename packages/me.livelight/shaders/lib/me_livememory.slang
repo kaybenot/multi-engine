@@ -13,7 +13,7 @@ static const uint MEMORY_RAYS = 64;
 static const uint MEMORY_CYCLE = 32;    // turns after which a probe's rays are the same again. The light it shows is the mean of a whole
                                         // cycle, which does not change while nothing in the scene does
 static const float MEMORY_TURNS = 256.0;  // counted at most: how far a probe sees is averaged over as many
-static const uint MEMORY_CHANGED = 3;     // turns in a row that must find another light than a cycle ago, before it is taken for a change
+static const float MEMORY_CHANGED = 2.0;  // turns in a row that find another light than a cycle ago: then it is measured anew
 struct MemoryRay
 {
     float3 light;  // YCoCg, nits
@@ -89,27 +89,6 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
         return 0.0;
     }
     return 0.0;
-}
-
-// Do the probes beside one see the light change the same way? Their turns in a row (below 0: less light), of those that can tell.
-bool memoryAgrees(int3 cell, int level, bool more)
-{
-    const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz)), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
-    float same = 0.0, asked = 0.0;
-    for (int i = 0; i < 6; ++i)
-    {
-        int3 beside = cell;
-        beside[i >> 1] += (i & 1) != 0 ? 1 : -1;
-        if (any(beside < corner) || any(beside >= corner + ME_MEMORY_PROBES))
-            continue;
-        const int3 at = meMemoryProbeTexel(beside, level, 0);
-        if (probeGrid[at + part].w < 0.1 || probeGrid[at + 2 * part].x < float(MEMORY_CYCLE))
-            continue;
-        const float changed = probeGrid[at + 2 * part].y;
-        asked += 1.0;
-        same += (more ? changed : -changed) >= 2.0 ? 1.0 : 0.0;
-    }
-    return same >= 0.6 * asked;
 }
 
 [shader("compute")]
@@ -208,47 +187,19 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     about = clamp(about, -60000.0, 60000.0);
     probeDistances[memoryKept(cell, level, turn, 0)] = light;
     probeDistances[memoryKept(cell, level, turn, 1)] = about;
-    // A lamp switched, a door opened: every turn finds more light than the same rays did a cycle ago, or every turn finds less. What was
-    // found before the change is then brought to what it would be now. One turn that finds other light is no change: a leaf in the wind
-    // lets a ray through to the sun or not. Nor are three in a row of one probe alone, which a whole tree in the wind brings about every few
-    // seconds: a lamp changes the light of those beside it as well. (Once the mean was thrown away for that. The few turns after it are a poor guess where one ray
-    // in hundreds brings most of the light, as in a dark hall: a wall lit up in an instant, long after the camera had stopped.)
-    float counted = turns + 1.0, changed = 0.0;
+    // A lamp switched, a door opened: turn after turn finds more light than the same rays did a cycle ago, or less. The probe then has a turn
+    // in every frame, as a new one, until all of its cycle has seen the light as it is now. What it shows is never anything else than what
+    // its rays found. (Once the mean was thrown away: a few turns are a poor guess where one ray in hundreds brings most of the light, and a
+    // wall lit up in an instant. Then the older turns were scaled by the change: compared with the next ones, they were a change again, and
+    // the light of a hall pulsed for ever, once in a cycle.)
+    float counted = turns + 1.0, changed = 0.0, had = min(met + 1.0, cycle);
     if (turns >= cycle && abs(light.x - ago) > 0.2 * max(light.x, ago))
+        changed = light.x > ago ? max(watched, 0.0) + 1.0 : min(watched, 0.0) - 1.0;
+    if (abs(changed) >= MEMORY_CHANGED && met >= cycle)
     {
-        const bool more = light.x > ago;
-        changed = more ? max(watched, 0.0) + 1.0 : min(watched, 0.0) - 1.0;
-        const uint since = min(uint(abs(changed)), MEMORY_CYCLE);
-        if (since >= MEMORY_CHANGED && memoryAgrees(cell, level, more))
-        {
-            counted = min(counted, 1.5 * cycle);  // (how far it sees follows faster as well)
-            // from next to nothing no factor leads to the light of a lamp: what the turns since the change found stands in
-            const bool anew = ago < 0.25 * light.x;
-            float4 newer = 0.0, newerAbout = 0.0;
-            for (uint n = 0; n < since && anew; ++n)
-            {
-                const uint k = (turn + MEMORY_CYCLE - n) % MEMORY_CYCLE;
-                newer += (k == turn ? light : probeDistances[memoryKept(cell, level, k, 0)]) / float(since);
-                newerAbout += (k == turn ? about : probeDistances[memoryKept(cell, level, k, 1)]) / float(since);
-            }
-            const float scale = lerp(1.0, light.x / max(ago, 1e-6), 0.5);
-            for (uint o = since; o < MEMORY_CYCLE; ++o)
-            {
-                const uint k = (turn + MEMORY_CYCLE - o) % MEMORY_CYCLE;
-                const int3 keptLight = memoryKept(cell, level, k, 0), keptAbout = memoryKept(cell, level, k, 1);
-                if (anew)
-                {
-                    probeDistances[keptLight] = newer;
-                    probeDistances[keptAbout] = newerAbout;
-                }
-                else
-                {
-                    const float4 before = probeDistances[keptAbout];
-                    probeDistances[keptLight] = probeDistances[keptLight] * scale;
-                    probeDistances[keptAbout] = float4(before.xy * scale, before.zw);
-                }
-            }
-        }
+        had = 0.0;
+        changed = 0.0;
+        counted = min(counted, 1.5 * cycle);  // (how far it sees follows faster as well)
     }
     if (counted > cycle)
     {
@@ -259,9 +210,8 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
             light += probeDistances[memoryKept(cell, level, k, 0)] / cycle;
             about += probeDistances[memoryKept(cell, level, k, 1)] / cycle;
         }
-        // Towards it bit by bit. The first whole cycle, or a change three turns have seen, can lie far from what was shown: in one step a
-        // wall lights up at once, long after what caused it.
-        const float rate = changed != 0.0 ? 0.35 : 0.2;
+        // Towards it bit by bit: the first whole cycle can lie far from what was shown, and in one step a wall would light up at once.
+        const float rate = 0.2;
         light = lerp(shown, light, rate);
         about = lerp(shownAbout, about, rate);
     }
@@ -274,5 +224,5 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     probeGrid[at] = light;
     probeGrid[at + part] = about;
-    probeGrid[at + 2 * part] = float4(min(counted, MEMORY_TURNS), changed, min(met + 1.0, cycle), float((turn + 1u) % MEMORY_CYCLE));
+    probeGrid[at + 2 * part] = float4(min(counted, MEMORY_TURNS), changed, had, float((turn + 1u) % MEMORY_CYCLE));
 }
