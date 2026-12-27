@@ -655,6 +655,10 @@ double AppWindow::waitForFrame() {
     return ms;
 }
 
+bool AppWindow::holdSubmits(bool on) { return backend_ && backend_->holdSubmits(on); }
+
+WindowBackend::Held AppWindow::held() const { return backend_ ? backend_->held() : WindowBackend::Held{}; }
+
 // The GPU's times of an earlier frame, written to that frame of the statistics.
 void AppWindow::takeGpuTimes() {
     static const perf::MetricId queue = perf::metric("GPU queue", perf::Unit::Milliseconds, perf::Kind::Value, "Frame");

@@ -237,6 +237,9 @@ int main(int argc, char** argv) {
     if (!options.background) window.show();  // the background: hidden until a tool asks (editor_window)
     std::string title;
     FrameLimiter limiter;
+#ifdef _WIN32
+    window.holdSubmits(true);  // even pictures, as in the game client
+#endif
 
     while (window.pollEvents([&](const SDL_Event& event) {
         app.onSdlEvent(event);  // the Game view's input, "Listen" for input bindings

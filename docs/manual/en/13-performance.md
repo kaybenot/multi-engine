@@ -45,6 +45,8 @@ Game builds: a client records with **F9** into `Profiles/client-*.meprof`, a ded
 
 **Input delay.** When the graphics card is the limit, a game client first waits until the card has caught up and only then reads the mouse, the keys and the gamepads, so that a picture shows input that is as new as possible. The time from reading the input until the card has finished the picture made from it is the metric *Input to picture* (`--benchmark`, Profiler); it has a value only while the card is the limit. `--low-latency 0` on the command line reads the input before the wait instead, to compare. With frame generation its library does the waiting.
 
+On Windows a frame is also handed to the graphics card only when the card is done with the one before: otherwise the driver may show two pictures at once and then none for two frames, which looks like half the frame rate although the frame times are even. `--low-latency 2` leaves that out, and with `--low-latency-key` **F8** goes through the modes 0 to 3 while the game runs.
+
 **F3** in a game build opens the client's debug overlay: the game's name, where it plays, the FPS (with [frame generation](upscaling.md) the drawn and the shown ones), and what draws it ([graphics hardware](graphics-hardware.md)). Otherwise the build shows none of it; Project Settings → Player → *Name and FPS in builds* keeps the line with the name and the FPS in the corner all the time.
 
 **F3 again** adds graphs of the frames and says what the frame rate is limited by. A third press hides everything. In the editor: Play Settings → *Frame time graphs (Game view)*; the frames are then the editor's.
