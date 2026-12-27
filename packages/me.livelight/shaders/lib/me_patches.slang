@@ -21,7 +21,14 @@ struct PatchLight
     float open;    // share of the sky
 };
 // Two halfs in a word. GLSL's instructions: the language's own functions would ask the graphics card for 16-bit numbers.
-uint patchHalfs(float2 v) { return spirv_asm { result: $$uint = OpExtInst glsl450 PackHalf2x16 $v }; }
+// (never infinite nor not a number: the filter and the bounces of light would carry a single one to every patch, for good. The bits are
+// asked, because a compiler may take it for granted that there are none.)
+uint patchHalfs(float2 v)
+{
+    const bool2 broken = (asuint(v) & 0x7F800000u) == 0x7F800000u;
+    const float2 kept = clamp(select(broken, float2(0.0), v), -65504.0, 65504.0);
+    return spirv_asm { result: $$uint = OpExtInst glsl450 PackHalf2x16 $kept };
+}
 float2 patchFloats(uint v) { return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v }; }
 PatchLight patchRead(LivePatch p)
 {
@@ -639,7 +646,9 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
         const float limit = free ? 1.0 : min(LIVE_RAREST * shown / over, 1.0), own = free ? 1.0 : min(LIVE_RARE_COLOR * shown / over, limit);
         rare.y = now.y * ((1.0 - part) * limit);
         const PatchLight here = patchShown(patch);
-        rare.cocg = now.cocg * ((1.0 - part) * own) + here.cocg * ((limit - own) * over / max(here.y.x, 1e-9));
+        // (light too faint to see has no color to speak of: over nearly nothing it would grow without end)
+        const float2 color = here.y.x > least ? clamp(here.cocg / here.y.x, -2.0, 2.0) : 0.0;
+        rare.cocg = now.cocg * ((1.0 - part) * own) + color * ((limit - own) * over);
         now.y *= part;
         now.cocg *= part;
         light *= part;  // (the rest comes with liveWide)
