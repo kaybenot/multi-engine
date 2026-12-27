@@ -78,7 +78,15 @@ def called(gi, q): return GI[gi] + ('' if gi in (0, 1) else ' ' + Q[q])
 
 # ---- results
 def slug(s): return ''.join(c if c.isalnum() else '-' for c in s.lower()).strip('-')
+_log = 0
+def refused():
+    """Settings the game did not take since the last case (its log says so): what was measured then is something else."""
+    global _log
+    with open(os.path.join(OUT, 'game.log'), errors='replace') as f: f.seek(_log); new = f.read(); _log = f.tell()
+    return sorted({l.strip()[:160] for l in new.splitlines() if 'not possible here' in l or 'no such setting' in l or 'write it as name=number' in l or "light profile has no '" in l})
 def note(kind, name, limit, ok, values, pictures=(), control=False):
+    no = refused()
+    if no: print('INVALID', kind, '|', name, '| not accepted by the game:', no, flush=True); results.append(dict(kind=kind, name=name, limit=limit, ok=None, invalid=no, values=values, pictures=[], minute=round((time.time() - T0) / 60, 1))); return
     results.append(dict(kind=kind, name=name, limit=limit, ok=None if control else bool(ok), values=values, pictures=[os.path.basename(x) for x in pictures], minute=round((time.time() - T0) / 60, 1)))
     print(('control' if control else 'pass   ' if ok else 'FAIL   '), kind, '|', name, '|', values, flush=True)
     json.dump(results, open(os.path.join(OUT, 'results.json'), 'w'), indent=1)
@@ -239,4 +247,4 @@ start()
 if A.places and A.sets in ('all', 'motion'): sys.exit('motion needs a demo with --pose-log')
 for s in SETS if A.sets == 'all' else A.sets.split(','):
     SETS[s]()
-bad = [r for r in results if r['ok'] is False]; print(f"{len(bad)} of {sum(r['ok'] is not None for r in results)} checks FAIL", flush=True)
+bad = [r for r in results if r['ok'] is False]; print('invalid:', [r['name'] for r in results if r.get('invalid')]); print(f"{len(bad)} of {sum(r['ok'] is not None for r in results)} checks FAIL", flush=True)
