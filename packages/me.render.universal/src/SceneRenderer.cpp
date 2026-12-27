@@ -1569,7 +1569,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
-                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced));
+                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal);
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
@@ -2182,7 +2182,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const uint32_t kernel = ss.pcfKernel;
         fd.shadowMain[0] = static_cast<float>(cascades.size());
         fd.shadowMain[1] = std::clamp(l.sunShadowStrength, 0.0f, 1.0f);
-        fd.shadowMain[2] = ss.filter == ShadowFilter::PCSS ? 1.0f : 0.0f;
+        fd.shadowMain[2] = ss.filter == ShadowFilter::PCSS ? 1.0f + (temporal ? static_cast<float>(target.frame % 64) : 0.0f) : 0.0f;
         fd.shadowMain[3] = static_cast<float>(kernel);
         const float shadowEnd = cascades.empty() ? 0.0f : cascades.back().splitFar;
         fd.shadowFade[0] = shadowEnd;

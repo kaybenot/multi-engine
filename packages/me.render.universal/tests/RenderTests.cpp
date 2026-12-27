@@ -2161,6 +2161,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCameraEffects(app, scene, outPrefix);
         }
         if (g_upscalingOnly) testUpscaling(app, scene, outPrefix);
+        if (g_upscalingOnly) testUpscalerNoise(app, scene, outPrefix);
         if (g_hdrOnly) testHdr(app, scene, outPrefix);
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
