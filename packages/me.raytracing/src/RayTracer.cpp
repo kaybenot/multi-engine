@@ -269,6 +269,7 @@ bool RayScene::createStructures(const RaySceneData& data, std::string* error) {
         if (i >= 1u << 24) return fail("more than 16.7 million instances");  // what the hardware's records can count
         records[i].customIndex = i;
         records[i].flags = acceleration_instance::DisableCulling | ((in.flags & 1u) ? acceleration_instance::ForceNonOpaque : acceleration_instance::ForceOpaque);
+        records[i].mask = (in.flags & 2u) ? 1u : 3u;  // (ME_RT_CASTERS)
         records[i].structure = device_.accelerationStructureAddress(meshes_[data.instanceMesh[i]].structure);
     }
     const uint64_t recordBytes = std::max<uint64_t>(records.size(), 1) * sizeof(AccelerationInstance);
