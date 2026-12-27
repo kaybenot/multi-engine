@@ -861,7 +861,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histWatch.xy = max(histWatch.xy, 0.0);
             known = histLength;
             // Fireflies: a raw sample far above what the history knows (more than 8 sigma of its own noise plus four
-            // times its mean) is cut down to that, unless the light changed. (Half its mean, as it once was, kept dark places dark:
+            // times its mean) is cut down to that; where the light changed, the limit rises with it. (Half its mean, as it once was, kept dark places dark:
             // where a small lamp is rarely hit, every hit was cut to next to nothing.) (When the sun is partly hidden, auto exposure
             // brightens the image and the few sunlit patches left become very bright samples that rarely hit: single
             // bright pixels.)
@@ -885,28 +885,32 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             histWatch.z = min(histWatch.z, 16.0 * shortMean * shortMean);  // (nor is the noise of the day that of the night)
             float off = mean - histWatch.x;
             float spread = lerp(histWatch.z, off * off, 1.0 / max(histLength + 1.0, watchFrames));
-            bool changed = false;
             if (histLength >= 4.0)
             {
-                // The same difference in a wide ring around the pixel: noise is another one everywhere, a lamp switched off or a window
-                // shut makes all of it darker. Then the light is followed closely.
-                float agree = ssgiRingAgrees(id.xy);
+                // A change is one only as far as a wide ring around the pixel sees the same difference: a lamp switched off or a window
+                // shut makes all of it darker, a rare bright sample only what shares it. The noise alone cannot tell them apart, as it
+                // knows nothing of a sample that comes once in a thousand: a small sunlit spot found from the shade brightened everything
+                // around it at once, and such stains came and went with the camera at rest. What the ring does not confirm is followed
+                // as fast as the history is long. (A light many times brighter than all that was seen lately is gone, whatever the ring
+                // says: noon turned into night, which the ring sees unevenly.)
+                float agree = max(ssgiRingAgrees(id.xy), saturate(histWatch.y / max(8.0 * lately, 1e-9) - 1.0));
                 float tolerance = (sp.temporal.z * sqrt(histWatch.z / (2.0 * watchFrames - 1.0)) + 0.02 * abs(histWatch.y)) * lerp(1.0, 0.3, agree) + 1e-5;
                 float apart = abs(shortMean - histWatch.y);
-                changed = apart > tolerance;
-                if (changed)
+                if (agree > 0.0 && apart > tolerance)
                 {
                     // the history is brought to within the noise of what the light is now, its pattern kept, and counts for less
-                    float keep = tolerance / apart;
+                    float keep = lerp(1.0, tolerance / apart, agree);
                     shortMean = lerp(shortMean, mean, 0.6 * agree);
                     float scale = clamp(shortMean / max(histWatch.y, 1e-6), 0.0, 4.0);
                     if (scale > 1.0)  // (a pixel may be far brighter than its surroundings, but does not become so by this)
                         scale = clamp(4.0 * shortMean / max(histA.x, 1e-6), 1.0, scale);
+                    scale = lerp(1.0, scale, agree);
                     histA *= scale;
                     histB.xy *= scale;
                     histMoment *= scale * scale;
                     histWatch.y *= scale;
                     histLength = max(histLength * keep, 4.0);
+                    cap *= max(scale, 1.0);
                 }
             }
             if (known < 4.0)
@@ -916,7 +920,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
                 rawA = lerp(meanA, rawA, known / 4.0);
                 rawB.xyz = lerp(meanB, rawB.xyz, known / 4.0);
             }
-            else if (!changed && rawA.x > cap)
+            else if (rawA.x > cap)
             {
                 float scale = cap / rawA.x;
                 rawA *= scale;

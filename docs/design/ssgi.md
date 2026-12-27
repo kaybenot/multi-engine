@@ -516,7 +516,7 @@ In the photorealistic demo (deferred, MSAA 2×, no temporal anti-aliasing) the l
 
 **What it costs.** One pass at low resolution with about 13 reads per texel, 16 more reads for a normal in the trace and in the accumulation, and 4 more RGBA16F images of low resolution (High at 1440p: 29 MB). Times on a card: [benchmark](ssgi-benchmark.md).
 
-**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`); every other way to be faster brought the flicker back. A window that is shut keeps 28 % of its light after half a second (27 % before all this), 12 % after a second (20 %) and 6 % after two (17 %). While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (14 %).
+**Light that changes.** A calm picture and a quick one pull in opposite directions. A change is followed quickly only where most of eight places around a texel see it too (`ssgiRingAgrees`, since §26 the condition for following it at all); every other way to be faster brought the flicker back. A window that is shut keeps 28 % of its light after half a second (27 % before all this), 12 % after a second (20 %) and 6 % after two (17 %). While the camera turns towards a sunlit patch the room is 43 % darker than once it has settled (14 %).
 
 ## 24. Transparent surfaces in the shade glowed
 
@@ -590,3 +590,25 @@ Without rays (no `me.livelight` in the project, Compat tier, WebGPU) and until t
 Leaves with a moving camera: the worst tenth changes by 2.7 % a frame, 2.6 % without any GI (16.8 % before).
 
 **Limits.** Harmonics of the first order do not know a small bright opening from a broad one. Behind a thin wall, where a level's probes are 4 m apart, some light still leaks. A lamp that is switched takes about a second to fade in the grid. Traps: the first turn of a probe must be written, not blended (the new texture held anything, and one NaN stayed for good); a picture read at a high exposure has a floor of its own, which looked like a hall that is too bright.
+
+## 27. A rare bright sample is not a change of the light
+
+In the photorealistic demo all three live methods wavered in dark places with the camera at rest: soft stains, squares and single dots that came and went, worst where a small sunlit spot lights a shaded wall. The three find their light in different ways, but share what follows (`ssgi.slang`: accumulation, filter, stabilization), so the shared part was fed with light of a known kind instead of a method's own:
+
+| input to the shared part | swing of a block of 8 × 8 pixels in a second, stops: typical / a tenth / one in 100 |
+|---|---|
+| the same light everywhere, every frame | 0.01 / 0.03 / 1.16 (a tree against a sunlit wall) |
+| rare bright samples, their mean always the same | 0.51 / 1.27 / 2.21 |
+| the same without the reaction to changes | 0.01 / 0.06 / 0.41 |
+
+So the filter, the stabilization and the upsampling add nothing, and the reaction to changes (§23, point 3) made the stains. It asks whether the short average is further from the long one than the noise allows, and the noise is what was *seen*. A ray that finds the sunlit spot once in a thousand comes to a place that has not seen it yet: its noise is small, the difference is large, and it counted as a lamp switched on. The history was scaled up to four times, counted for less, and the sample came in without the limit for rare bright ones.
+
+**Now** a change counts only as far as the ring of eight places around the texel sees it too (`ssgiRingAgrees`, before only a help for the speed). What the ring does not confirm is no change: the history stays, and the limit for bright samples holds in every case. Where the light did change the limit rises with the history. One change needs no ring: light eight times brighter than all that was seen lately is gone (noon turned into night, which the ring sees unevenly while the surface cache follows; without this 26 times the night's light were left after 15 frames, now 5).
+
+Red door of the demo, Ray traced Medium, camera at rest, fixed exposure: 0.15 / 0.41 / 1.22 stops before, **0.04 / 0.14 / 0.33** after. In the picture the squares and dots are gone. Screen space Low in the hall: 0.10 / 0.42 / 1.06 before, 0.05 / 0.21 / 0.84 after. Measured on a software renderer.
+
+**What it costs.** Nothing to compute. A light that changes only a small part of the picture, less than the ring is wide, is followed as fast as the history is long: of a carried lamp that is switched off, 17 % is left after a second (13 % before), of a window that is shut 0.0034 instead of 0.0028.
+
+**Not from here.** The surface cache has the same mistake once more in its own patches, whose light the shared part takes for true ([surface cache](surface-cache-gi.md)).
+
+**Test**: `livelight_tests --only spot`, a dark room with a 25 cm hole in its roof. A typical block goes up and down by 3.0 % in a second (7.8 % before), a tenth of them by more than 6.5 % (22.7 %).
