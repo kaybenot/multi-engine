@@ -12,6 +12,8 @@ namespace {
 
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
 constexpr uint32_t kSetsPerPool = 16;
+constexpr float kLightJump = 4.0f;  // the sun this many times brighter or darker in one frame: the last frame's fog is not kept
+constexpr float kNoLight = 0.01f;   // lux: below it the sun counts as out
 
 // Must match FogParams in shaders/lib/me_fog_params.slang.
 struct FogParams {
@@ -362,7 +364,9 @@ bool Fog::record(const Inputs& in) {
     p.grid[1] = static_cast<float>(gy);
     p.grid[2] = static_cast<float>(slices);
     p.grid[3] = halton(jitterIndex, 2) - 0.5f;
-    const bool history = !in.reset && t.historyValid && f.temporalBlend > 0.0f && t.prevPreExposure > 0.0f;
+    const float sunLight = std::max(in.sunLight, kNoLight);
+    const bool lightJumped = sunLight > t.prevSunLight * kLightJump || sunLight * kLightJump < t.prevSunLight;
+    const bool history = !in.reset && !lightJumped && t.historyValid && f.temporalBlend > 0.0f && t.prevPreExposure > 0.0f;
     const Mat4& prev = history ? t.prevViewProj : in.viewProj;
     std::memcpy(p.prevViewProj, &prev.m[0][0], sizeof(p.prevViewProj));
     p.prevCamera[0] = t.prevCamera.x;
@@ -464,6 +468,7 @@ bool Fog::record(const Inputs& in) {
     t.prevForward = in.cameraForward;
     t.prevOrthographic = in.orthographic;
     t.prevPreExposure = in.preExposure;
+    t.prevSunLight = sunLight;
     return true;
 }
 

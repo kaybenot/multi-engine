@@ -26,7 +26,7 @@ The engine has the same two sources: light probes, and the grid that a live GI m
 
 **No sun through walls.** A cell of the grid near a wall reached through it, and the sunlight outside showed as stripes on the inside. The fog's passes now run after the opaque objects and know the depth: light is only taken from places the camera sees. A cell that is all behind a surface takes the place in front of it, because cells are blended.
 
-**Edges of beams.** The sun's shadow is taken at four places of a cell, others every frame, and the history is read at the cell's middle, not at the place that moves.
+**Edges of beams.** The sun's shadow is taken at four places of a cell, others every frame, and the history is read at the cell's middle, not at the place that moves. When the sun changes by more than four times in one frame (day to night, a cut), the history is dropped: it would show the beams of a sun that is gone.
 
 ## Measured (software renderer, the test's scenes)
 

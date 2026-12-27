@@ -124,6 +124,13 @@ void testFogLight(AppWindow& app, SceneRenderer& scene, const std::string& outPr
     const int still = flicker(Clear);
     CHECK(flicker(Simple) <= still + 1);
     CHECK(flicker(Volumetric) <= still + 4);
+    // the sun goes out in one frame: its beam does not stay in the air
+    const float day = view.lighting.sunIntensity;
+    view.lighting.sunIntensity = day * 0.001f;
+    const Image dark = more(1);
+    std::printf("  the frame after the sun went out: %.4f where the beam was\n", light(dark, beam));
+    CHECK(light(dark, beam) < 0.1f * light(volumetric, beam));
+    view.lighting.sunIntensity = day;
 
     // in the open: what is far fades into the sky's color, and global illumination does not change that
     view.lighting.sunDirection = normalize(Vec3{0.5f, 0.7f, 0.3f});

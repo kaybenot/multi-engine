@@ -1660,6 +1660,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         fi.orthographic = view.orthographic;
         fi.viewProj = viewProjNoJitter;
         fi.preExposure = preExposure_;
+        fi.sunLight = view.lighting.sunIntensity;
         fi.time = view.time;
         fi.reset = cameraCut;
         if (build_.depthStarted) fi.depth = build_.depth;

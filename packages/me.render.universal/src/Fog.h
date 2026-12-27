@@ -44,6 +44,7 @@ public:
         bool orthographic = false;
         Mat4 viewProj;                   // without jitter (next frame's reprojection)
         float preExposure = 1.0f;
+        float sunLight = 0.0f;  // lux: when it jumps (day to night), the last frame's fog holds light that is gone
         float time = 0.0f;
         bool reset = false;  // a jump of the camera or the render origin: the last frame's fog is of another place
         RGTexture depth;     // of the opaque objects: light is only taken from air the camera sees (none: from everywhere)
@@ -83,6 +84,7 @@ private:
         Vec3 prevCamera, prevForward;
         bool prevOrthographic = false;
         float prevPreExposure = 0.0f;
+        float prevSunLight = 0.0f;
         uint32_t frame = 0;
     };
     struct FrameResources {
