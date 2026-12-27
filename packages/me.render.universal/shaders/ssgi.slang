@@ -313,7 +313,10 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     MEMemorySample memory = meMemoryNone();
 #if !ME_TIER_COMPAT
     if (sp.memory.shift.w > 0.5 && !complete && baked < 0.99)
-        memory = meMemoryAt(sp.memory, memoryProbes, memoryDistances, positionWS, nWS);
+    {
+        const float4 corners[3] = {float4(sp.memory.corner[0]), float4(sp.memory.corner[1]), float4(sp.memory.corner[2])};
+        memory = meMemoryAt(corners, sp.memory.size.x, memoryProbes, memoryDistances, positionWS + sp.memory.shift.xyz, nWS);
+    }
 #endif
     const float memorySky = saturate(memory.sky / max(memory.known, 1e-4));  // how much of the sky the place sees
 

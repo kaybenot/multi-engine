@@ -38,7 +38,7 @@ struct SsgiVolumeParams {
 // distances on a side; from probe to probe in the first level, m.
 constexpr int32_t kMemoryLevels = 3, kMemoryProbes = 16, kMemoryOcta = 8;
 constexpr float kMemorySpacing = 1.0f;
-constexpr uint32_t kMemoryStart = 3;     // frames after it began in which every probe has a turn: a place just reached is lit at once
+constexpr uint32_t kMemoryStart = 8;     // frames after it began in which every probe has a turn: a place just reached is lit at once
 constexpr float kMemoryReach = 4096.0f;  // m from its zero: farther away it begins anew (its cells stay exact)
 
 // Must match MELightMemory.
@@ -254,6 +254,11 @@ rhi::TextureView ScreenSpaceGI::normalView(uint32_t target) const {
 rhi::TextureView ScreenSpaceGI::volumeView(uint32_t target) const {
     auto it = targets_.find(target);
     return frameVolume_ && it != targets_.end() ? it->second.volume.view : noVolume_.view;
+}
+
+rhi::TextureView ScreenSpaceGI::memoryDistancesView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return frameDistances_ && it != targets_.end() ? it->second.distances.view : noVolume_.view;
 }
 
 rhi::TextureView ScreenSpaceGI::memoryView(uint32_t target) const {
@@ -572,7 +577,8 @@ bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, vo
     }
     constexpr uint32_t probes = kMemoryProbes, levels = kMemoryLevels;
     if (!ensure(t.probes, "Light Memory Probes", probes, probes, kHdr, rhi::VisualizeHint::None, 1, probes * levels * 3)) return false;
-    if (!ensure(t.distances, "Light Memory Distances", probes * kMemoryOcta, probes * kMemoryOcta, kHdr, rhi::VisualizeHint::None, 1, probes * levels)) return false;
+    if (!ensure(t.distances, "Light Memory Distances", probes * kMemoryOcta, probes * kMemoryOcta, kHdr, rhi::VisualizeHint::None, 1,
+                probes * levels * 2)) return false;  // (the second half: what the turns of a probe found, csLiveMemory's own)
     LightMemory p{};
     bool clear = reset || !m.placed || !t.probes.valid || !t.distances.valid;
     Vec3 shift = in.origin - m.origin;

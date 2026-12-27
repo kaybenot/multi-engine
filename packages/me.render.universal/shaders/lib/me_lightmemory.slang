@@ -28,7 +28,7 @@ int3 meMemoryProbeTexel(int3 cell, int level, int part)
     return int3(cell.xy & (ME_MEMORY_PROBES - 1), (cell.z & (ME_MEMORY_PROBES - 1)) + ME_MEMORY_PROBES * (level + ME_MEMORY_LEVELS * part));
 }
 
-// The texels of a probe's distances (filled by rays): how far it sees in each direction, octahedral; mean and mean of the square, m.
+// The texels of a probe's distances: how far it sees in each direction, octahedral; mean and mean of the square, m.
 int3 meMemoryDistanceTexel(int3 cell, int level, int2 texel)
 {
     const int3 at = meMemoryProbeTexel(cell, level, 0);
@@ -87,69 +87,29 @@ float meMemorySeen(Texture3D<float4> distances, int level, int3 cell, float3 fro
     return p * p * p;
 }
 
-// Around a place in the air, or a leaf (grid space): the eight probes next to it. `corners`: each level's first probe, `size`: from
-// probe to probe in the first level.
-MEMemorySample meMemoryInAir(float4 corners[3], float size, Texture3D<float4> probes, float3 position)
+// The light around a place (grid space): the eight probes next to it, those behind its surface, behind a wall and in walls hardly counted.
+// normal: of the surface; 0 for a leaf or a cloth, which is lit from all around. `corners`: each level's first probe, `spacing`: from probe
+// to probe in the first level.
+MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> probes, Texture3D<float4> distances, float3 position, float3 normal)
 {
+    const bool surface = dot(normal, normal) > 0.25;
     MEMemorySample sum = meMemoryNone();
-    float left = 1.0;
+    float left = 1.0, outside = 1.0;  // what a coarser level still has to give; how far the place is out of all of them
     for (int level = 0; level < ME_MEMORY_LEVELS && left > 0.01; ++level)
     {
-        const float3 p = position / (size * float(1 << level)) - 0.5;
+        const float size = spacing * float(1 << level), off = 0.25 * size;
+        const float3 p = (position + normal * off) / size - 0.5;
         const float3 first = corners[level].xyz;
-        const float3 inside = min(p - first, first + float(ME_MEMORY_PROBES - 1) - p);
-        const float share = left * saturate(min(inside.x, min(inside.y, inside.z)));
-        if (share <= 0.0)
-            continue;
-        const int3 base = int3(floor(p));
-        const float3 f = p - float3(base);
-        MEMemorySample m = meMemoryNone();
-        float weights = 0.0;
-        for (int i = 0; i < 8; ++i)
-        {
-            const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
-            const float4 chroma = probes.Load(int4(meMemoryProbeTexel(base + o, level, 1), 0));
-            const float3 t = select(o == 1, f, 1.0 - f);
-            const float w = t.x * t.y * t.z * chroma.w;
-            if (w <= 0.0)
-                continue;
-            m.light += w * probes.Load(int4(meMemoryProbeTexel(base + o, level, 0), 0));
-            m.chroma += w * chroma.xy;
-            m.sky += w * chroma.z;
-            weights += w;
-        }
-        const float sure = saturate(weights * 8.0);
-        if (sure < 1e-3)
-            continue;
-        const float k = share * sure / weights;
-        sum.light += k * m.light;
-        sum.known += share * sure;
-        sum.chroma += k * m.chroma;
-        sum.sky += k * m.sky;
-        left -= share * sure;
-    }
-    return sum;
-}
-
-// Around a surface (render space): the eight probes next to it, those behind it, behind a wall and in walls hardly counted.
-MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<float4> distances, float3 position, float3 normal)
-{
-    MEMemorySample sum = meMemoryNone();
-    float left = 1.0;  // what a coarser level still has to give
-    for (int level = 0; level < ME_MEMORY_LEVELS && left > 0.01; ++level)
-    {
-        const float size = lm.size.x * float(1 << level), off = 0.25 * size;
-        const float3 p = (position + lm.shift.xyz + normal * off) / size - 0.5;
-        const float3 first = float3(lm.corner[level].xyz);
         // inside the level, fading over its last cell
         const float3 inside = min(p - first, first + float(ME_MEMORY_PROBES - 1) - p);
-        const float share = left * saturate(min(inside.x, min(inside.y, inside.z)));
-        if (share <= 0.0)
+        const float here = saturate(min(inside.x, min(inside.y, inside.z)));
+        if (here <= 0.0)
             continue;
+        outside *= 1.0 - here;
         const int3 base = int3(floor(p));
         const float3 f = p - float3(base);
         MEMemorySample m = meMemoryNone();
-        float weights = 0.0;
+        float weights = 0.0, roots = 0.0;
         for (int i = 0; i < 8; ++i)
         {
             const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
@@ -159,25 +119,36 @@ MEMemorySample meMemoryAt(MELightMemory lm, Texture3D<float4> probes, Texture3D<
                 continue;
             const float3 t = select(o == 1, f, 1.0 - f);
             const float3 toProbe = (float3(o) - f) * size + normal * off;
-            const float front = saturate(dot(toProbe, normal) / off);  // (0: behind the surface)
+            const float front = surface ? saturate(dot(toProbe, normal) / off) : 1.0;  // (0: behind the surface)
             // (from a little way off the surface, which the probe hardly tells from the surface itself)
             const float open = meMemorySeen(distances, level, cell, normal * (0.5 * off) - toProbe);
             const float w = (t.x * t.y * t.z + 1e-4) * chroma.w * (front * front + 1e-3) * (open + 1e-4);
-            m.light += w * probes.Load(int4(meMemoryProbeTexel(cell, level, 0), 0));
+            const float4 light = probes.Load(int4(meMemoryProbeTexel(cell, level, 0), 0));
+            m.light += w * light;
             m.chroma += w * chroma.xy;
             m.sky += w * chroma.z;
+            roots += w * sqrt(max(light.x, 0.0));
             weights += w;
         }
-        // (nothing but probes behind walls: better none)
-        const float sure = saturate(weights * 100.0);
-        if (sure < 1e-3)
+        if (weights <= 0.0)
             continue;
-        const float k = share * sure / weights;
-        sum.light += k * m.light;
-        sum.known += share * sure;
-        sum.chroma += k * m.chroma;
+        const float sure = saturate(weights * 20.0);  // (little: all of them are behind something, or nearly)
+        const float k = left * here * max(sure, 1e-6) / weights;
+        // The day outside is ten thousand times brighter than a dark hall: a hundredth of it that comes past a corner is a white stain. A
+        // probe far brighter than the others around the place must be seen well.
+        // (Measured by the mean of their roots, which neither one bright nor one dark probe decides alone.)
+        const float usual = roots / weights, dim = min(1.0, lerp(4.0, 64.0, sure) * usual * usual * weights / max(m.light.x, 1e-9));
+        sum.light += k * dim * m.light;
+        sum.chroma += k * dim * m.chroma;
         sum.sky += k * m.sky;
-        left -= share * sure;
+        sum.known += k * weights;
+        left -= left * here * sure;
     }
+    // (inside the grid the probes answer, however few of them see the place: what else could be said there is a guess at the sky)
+    const float scale = sum.known > 0.0 ? (1.0 - outside) / sum.known : 0.0;
+    sum.light *= scale;
+    sum.chroma *= scale;
+    sum.sky *= scale;
+    sum.known *= scale;
     return sum;
 }

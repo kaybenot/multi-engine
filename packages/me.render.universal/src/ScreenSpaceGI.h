@@ -92,7 +92,9 @@ public:
     RGTexture volumeTexture() const { return frameVolume_; }
     // The probes of the memory of light, which leaves are lit from (binding 39), and where they are (MEFrame::lightMemory, lightMemoryCorner).
     rhi::TextureView memoryView(uint32_t target) const;
+    rhi::TextureView memoryDistancesView(uint32_t target) const;  // binding 40
     RGTexture memoryTexture() const { return frameMemory_; }
+    RGTexture memoryDistances() const { return frameDistances_; }
     const float* memoryData() const { return memoryData_; }
     RGTexture lightTexture() const { return frameLight_; }
     RGTexture chromaTexture() const { return frameChroma_; }

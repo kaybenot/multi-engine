@@ -159,6 +159,7 @@ float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 [[vk::binding(38, 0)]] Texture3D<float4> meGiVolume;
 #if !ME_TIER_COMPAT
 [[vk::binding(39, 0)]] Texture3D<float4> meMemoryLight;  // the memory of light's probes (me_lightmemory.slang), for leaves
+[[vk::binding(40, 0)]] Texture3D<float4> meMemoryDistances;  // and how far they see
 #endif
 static const uint ME_GI_VOLUME_SLICES = 32;       // = kVolumeSlices in ScreenSpaceGI.cpp
 static const float ME_GI_VOLUME_NEAR = 0.25;      // the view depth (m) of the first slice's middle
@@ -730,10 +731,10 @@ MELeafLight meLeafLight(MEBasePlace place, float3 positionWS, float3 normalWS)
     const float rest = 1.0 - place.probes.weight;
     if (rest > 0.001)
     {
-        const MEMemorySample m = meMemoryInAir(meFrame.lightMemoryCorner, meFrame.lightMemory.w, meMemoryLight, positionWS + meFrame.lightMemory.xyz);
+        const MEMemorySample m = meMemoryAt(meFrame.lightMemoryCorner, meFrame.lightMemory.w, meMemoryLight, meMemoryDistances, positionWS + meFrame.lightMemory.xyz, 0.0);
         const float share = saturate(m.known);
-        const float trust = smoothstep(0.02, 0.15, share) * rest;
-        const float scale = trust * meFrame.ssgi.y / max(share, 1e-3) * lerp(0.35, 1.0, share);
+        const float trust = share * rest;
+        const float scale = rest * meFrame.ssgi.y;
         const float3 average = max(meYCoCgToRgb(float3(m.light.x, m.chroma)), 0.0) * (0.282095 * scale);
         const float3 color = average / max(meLuminance(average), 1e-9) * (0.488603 * 2.0 / 3.0 * scale);
         place.probes.l0 += average;
