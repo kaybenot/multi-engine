@@ -649,6 +649,12 @@ void AppWindow::beginUi() {
     ImGui::NewFrame();
 }
 
+double AppWindow::waitForFrame() {
+    const double ms = backend_ ? backend_->waitForFrame() : 0;
+    perf::add(perf::Stat::WaitGpu, ms);
+    return ms;
+}
+
 void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>& renderScene) {
     ImGui::Render();
     FrameGeneration::instance().marker(FrameMarker::SimulationEnd, device().frameNumber());

@@ -28,6 +28,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/EngineVersion.h"
 #include "me/core/FrameLimiter.h"
+#include "me/core/FramePacer.h"
 #include "me/core/Hash.h"
 #include "me/core/Input.h"
 #include "me/core/InputControls.h"
@@ -9153,6 +9154,37 @@ static void testDisplayPrefs() {
     CHECK(frameRateLimit() == 0);
 }
 
+// The pacer against a made-up GPU: a frame's GPU time swings around `gpu`, the CPU needs `cpu` from the input to the submit.
+static void testFramePacer() {
+    constexpr int64_t kMs = 1'000'000;
+    struct Result { double frame = 0, delay = 0; };  // the average frame time and input to picture, ms
+    auto run = [](bool paced, int64_t gpu, int64_t cpu, int64_t swing) {
+        FramePacer pacer;
+        constexpr int kFrames = 4000, kWarm = 400;
+        int64_t now = 0, gpuFree = 0, end[2] = {}, input = 0, from = 0;
+        double sum = 0;
+        for (int i = 0; i < kFrames; ++i) {
+            const int64_t blocked = std::max<int64_t>(end[i % 2] - now, 0);
+            now += blocked;
+            if (paced) now += pacer.delay(blocked);
+            if (i == kWarm) from = now;
+            input = now;
+            now += cpu;
+            gpuFree = std::max(gpuFree, now) + gpu + (i * 7919 % 201 - 100) * swing / 100;
+            end[i % 2] = gpuFree;
+            if (i >= kWarm) sum += static_cast<double>(gpuFree - input) * 1e-6;
+        }
+        return Result{static_cast<double>(now - from) * 1e-6 / (kFrames - kWarm), sum / (kFrames - kWarm)};
+    };
+    for (const int64_t gpu : {4 * kMs, 14 * kMs, 33 * kMs}) {
+        const Result plain = run(false, gpu, kMs, kMs), paced = run(true, gpu, kMs, kMs);
+        CHECK(paced.frame < plain.frame * 1.02);                                // no frames are lost
+        CHECK(paced.delay < plain.delay - static_cast<double>(gpu) * 1e-6 + 4.5);  // about a whole GPU frame less
+    }
+    const Result slowCpu = run(true, 5 * kMs, 12 * kMs, kMs);  // the CPU is the limit: nothing sleeps
+    CHECK(slowCpu.frame < 12.05);
+}
+
 // The frame rate limit's arithmetic, on a made-up clock.
 static void testFrameLimiter() {
     constexpr int64_t kMs = 1'000'000;
@@ -9499,6 +9531,7 @@ int main(int argc, char** argv) {
         {"input controls", testInputControls},
         {"display settings in the player's prefs", testDisplayPrefs},
         {"the frame rate limit", testFrameLimiter},
+        {"the frame pacer", testFramePacer},
         {"system schedule (phases, order)", testSystemSchedule},
         {"portable math (the same bits on every platform)", testPortableMath},
         {"world storage (sparse pages, handles, views)", testWorldStorage},

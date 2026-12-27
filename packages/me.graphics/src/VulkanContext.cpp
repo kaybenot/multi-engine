@@ -937,6 +937,16 @@ bool VulkanContext::rebuildSwapchain() {
     return true;
 }
 
+double VulkanContext::waitForFrame() {
+    ME_PROFILE_WAIT("Wait for GPU");  // the frame that used the next slot (kFramesInFlight ago)
+    const auto t0 = std::chrono::steady_clock::now();
+    if (const VkResult w = vkWaitForFences(device_, 1, &frames_[(frameIndex_ + 1) % kFramesInFlight].inFlight, VK_TRUE, UINT64_MAX); w != VK_SUCCESS) {
+        logError("Vulkan: waiting for a frame failed: {}", resultName(w));
+        checkLost(w, "waiting for a frame");
+    }
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 bool VulkanContext::beginFrame(Frame& out) {
     if (offscreen_ && !ensureOffscreenTarget()) return false;
     if (!offscreen_ && (swapchainDirty_ || !swapchain_)) {

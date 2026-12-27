@@ -285,6 +285,7 @@ int main(int argc, char** argv) {
             ME_PROFILE_WAIT("Frame limit");
             app.waitForWork(plan.minFrameMs);  // a tool call coming in ends the wait
         }
+        window.waitForFrame();  // before the input is read, not after it
         const int32_t fpsLimit = frameRateLimit();  // the game's, in play mode (0 otherwise)
         const int64_t waitStart = static_cast<int64_t>(SDL_GetTicksNS());
         if (const int64_t wait = limiter.remaining(waitStart, fpsLimit); wait > 0) {

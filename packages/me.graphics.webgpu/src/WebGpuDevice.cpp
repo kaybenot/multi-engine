@@ -2070,6 +2070,18 @@ void WebGpuDevice::setVsync(bool on) {
     surfaceDirty_ = true;
 }
 
+double WebGpuDevice::waitForFrame() {
+    FrameData& f = frames_[frameIndex_];
+    if (!kCanWait || !f.submitted) return 0;
+    ME_PROFILE_WAIT("Wait for GPU");  // the frame that used this slot (kFramesInFlight ago)
+    const auto t0 = std::chrono::steady_clock::now();
+    waitSubmit(f.done);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    finishSubmit(f.submit);
+    f.submitted = false;
+    return ms;
+}
+
 bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) {
     using Clock = std::chrono::steady_clock;
     FrameData& f = frames_[frameIndex_];
