@@ -25,7 +25,7 @@ struct LiveParams
     float4 cache;      // x = size of the smallest places (m), y = distance up to which they are used (m), z = frames a place averages, w = lamps looked at
     float4 shift;      // xyz = render space -> the cache's space; w = pixel size at 1 m
     float4 reflect_;   // x = min smoothness, y = 1 screen-space reflections are there, zw = 1 / size of the reflections
-    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row
+    float4 sun;        // x = the sun's half angle (radians), y = share of the rays that go where light came from in the last frame, z = groups of pixels in a row, w = the surface cache: one of so many pixels along each axis asks for its patch in a frame
     uint4 table;       // x = places - 1 (a power of two), y = places a frame may update, z = frame, w = frames a place is kept
     uint4 counts;      // x = lamps, y = which request list this frame writes (0, 1), z = first place csLiveSweep looks at, w = room in a list
     // the surface cache (LIVE_PATCHES)

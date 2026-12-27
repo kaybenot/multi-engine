@@ -247,9 +247,12 @@ bool patchAsksToo(uint2 local, int2 step, AskedHere mine, float near)
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csPatchAsk(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID)
+void csPatchAsk(uint3 thread : SV_DispatchThreadID, uint3 local : SV_GroupThreadID)
 {
-    // (Every pixel: with one out of 16, what a moving camera uncovers had no patches in time and showed up to twice too bright.)
+    // (Every pixel, or one of four on the lowest quality: with one out of 16, what a moving camera uncovers had no patches in time and
+    // showed up to twice too bright.)
+    const uint every = uint(lp.sun.w);
+    const uint3 id = uint3(thread.xy * every + uint2(lp.table.z & 1u, (lp.table.z >> 1) & 1u) * (every - 1u), 0);
     AskedHere mine;
     mine.cell = 0;
     mine.what = LIVE_NONE;

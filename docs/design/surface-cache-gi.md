@@ -294,3 +294,9 @@ Kamil's last complaint: where a move uncovers places the cache knows nothing abo
 - The color of rare light counts for a third at first and fully after 12 updates.
 
 Now it is 6 and 3, and what is left changes smoothly.
+
+## 17. Very Low, and numbers of its own
+
+Kamil asked for a way to have the effect very cheaply. *Very Low* (patches of 48 pixels, 8 rays, at most 32,000 rays a frame, one of four pixels asks for its patch in a frame) comes before *Low*, so the other qualities are 2 to 4 now. In the cloud, after the turn of section 16, its worst color error is 8, less than *Medium* had before that section. Times on the RTX 3070 are still to be measured.
+
+A quality level, and a game for its player, can also set the numbers one by one: patch size, rays of a patch, rays of a frame, resolution. The way a quality is made of them stays the engine's.

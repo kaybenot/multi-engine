@@ -167,9 +167,15 @@ struct QualityLevel {
     /// 1 low (a ray per pixel of a quarter resolution), 2 medium (half resolution), 3 high (four rays where the last picture
     /// did not show the surface yet).
     uint32_t liveLightQuality = 2;
-    /// The surface cache (when the map turns it on: docs/design/surface-cache-gi.md): 0 off, 1 low (patches of about 32 pixels of a 1080p picture,
-    /// 4 rays each per frame), 2 medium (24 pixels, 8 rays), 3 high (16 pixels, 16 rays).
-    uint32_t surfaceCacheQuality = 2;
+    /// The surface cache (when the map turns it on: docs/design/surface-cache-gi.md): 0 off, 1 very low (patches of about 48 pixels of a 1080p picture,
+    /// 8 rays each per frame, pixels at a quarter of the resolution), 2 low (32 pixels, 12 rays, a quarter), 3 medium (24 pixels, 16 rays, half), 4 high
+    /// (16 pixels, 24 rays, half).
+    uint32_t surfaceCacheQuality = 3;
+    // Numbers of the surface cache in place of its quality's, 0 = the quality's:
+    uint32_t surfaceCachePatchPixels = 0;     ///< how many pixels of a 1080p picture a patch covers along a side: larger ones are fewer and softer
+    uint32_t surfaceCacheRays = 0;            ///< of a patch and frame: fewer settle more slowly
+    uint32_t surfaceCacheFrameRays = 0;       ///< of all patches together in a frame, at most: what asks for more waits its turn
+    uint32_t surfaceCacheResolution = 0;      ///< pixels look the light up at 1 / so much of the resolution: 1, 2, 4 or 8
     /// The way this level lights maps that have global illumination (GlobalIllumination; 0: the map's own choice).
     uint32_t giMethod = 0;
     // live light and the surface cache:
@@ -309,13 +315,14 @@ struct ShadowOverrides {
     float sunDirectionStep = -1.0f;
     int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..4 low..ultra (C#: GraphicsSettings.ScreenSpaceGI)
     int liveLightQuality = -1; ///< live light from ray tracing: 0 off, 1..3 low..high (C#: GraphicsSettings.LiveLight)
-    int surfaceCacheQuality = -1; ///< the surface cache: 0 off, 1..3 low..high (C#: GraphicsSettings.SurfaceCache)
+    int surfaceCacheQuality = -1; ///< the surface cache: 0 off, 1..4 very low..high (C#: GraphicsSettings.SurfaceCache)
     int giMethod = -1;         ///< GlobalIllumination, 0: the map's (C#: GraphicsSettings.GlobalIllumination)
     int antiAliasing = -1;     ///< AntiAliasing (C#: GraphicsSettings.AntiAliasing)
     int renderPath = -1;       ///< RenderPath (C#: GraphicsSettings.RenderPath)
     int ambientOcclusion = -1; ///< 0 / 1 (C#: GraphicsSettings.AmbientOcclusion)
     int depthOfField = -1;     ///< 0 / 1 (C#: GraphicsSettings.DepthOfField)
     int motionBlur = -1;       ///< 0 / 1 (C#: GraphicsSettings.MotionBlur)
+    int surfaceCachePatchPixels = -1, surfaceCacheRays = -1, surfaceCacheFrameRays = -1, surfaceCacheResolution = -1;  ///< as in QualityLevel
 };
 ShadowOverrides& shadowOverrides();
 

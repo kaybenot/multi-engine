@@ -29,7 +29,7 @@ The quality level also says how many places in the world keep their light, how m
 ## Surface cache
 
 1. In the map's environment add **Surface Cache GI** and turn on **Enabled**.
-2. Quality per quality level: **Project Settings > Quality > Surface cache**. *Low* on the lower levels, *Medium* on High, *High* on Ultra.
+2. Quality per quality level: **Project Settings > Quality > Surface cache**. *Very low* on Low, *Low* on Medium, *Medium* on High, *High* on Ultra. Its patch size, rays and resolution can also be set one by one ([the numbers](shadows-and-gi.md#surface-cache-gi)).
 
 | Setting | |
 |---|---|
