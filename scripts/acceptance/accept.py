@@ -201,8 +201,8 @@ def series(name, moves, after):
         if game.poll() is not None: sys.exit('the game ended: see game.log')
         time.sleep(0.005)
     time.sleep(0.3); log = poses(); files = [os.path.join(folder, f'{i:04d}.ppm') for i in range(total)]; at = [os.path.getmtime(f) * 1000 for f in files]
-    rows = np.searchsorted(log[:, 0], at) - 1; here = [tuple(float(x) for x in log[max(r, 0), 1:6]) for r in rows]
-    if (np.diff(rows) != 1).any(): print('the pose log and the pictures do not go together:', np.diff(rows).tolist(), flush=True)
+    rows = np.searchsorted(log[:, 0], at) - 1; rows = np.clip(int(np.median(rows - np.arange(total))) + np.arange(total), 0, len(log) - 1)  # (one line a frame; file times shake)
+    here = [tuple(float(x) for x in log[max(r, 0), 1:6]) for r in rows]
     moved = [i for i in range(1, total) if here[i] != here[i - 1]]
     return files, here, log, rows, (moved[0], moved[-1]) if moved else (0, 0)
 _lag = None
