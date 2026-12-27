@@ -215,7 +215,7 @@ def live():
         for gi, q in [(0, 0)] + cases:
             name = f'{called(gi, q)}, {way}'
             if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
-            fov = begin[5]; do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(8)
+            fov = begin[5]; do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(40 if gi == 3 else 10)  # (the cache takes its time after a switch)
             files, here, log, rows, (first, last) = series(name, moves, 90); load = lambda f: Image.open(f).convert('RGB')
             def settled(p, seconds=3): do(pose((*p, fov))); wait(seconds); return shot()[0]
             if _lag is None:  # how many frames the picture is behind the pose log: once, by going there
