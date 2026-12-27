@@ -18,12 +18,12 @@ BeforeShadows        | Shadows      (cascades of the sun, atlas of local lights)
 AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial perspective)
                      | Cloud Shadows, Cloud Ambient, Clouds
                      | Water Spectrum, Water Waves, Water Slopes
-                     | Fog Inject, Fog Integrate (volumetric fog)
 BeforeOpaque         | Depth Prepass, GTAO, SSR, SSGI (when on; with the render path Deferred the G-Buffer comes before GTAO)
                      | Deferred: G-Buffer (unless drawn above), Deferred Lighting  (package me.render.deferred)
                      | Opaque       (clears the camera targets unless a feature drew first)
                      | MSAA: Far Depth, Sky + Clouds into the background, Resolve
-                     | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater
+                     | Sky, Clouds (apply), Water, GI Volume, Fog Inject + Integrate (volumetric fog)
+                     | Aerial Perspective (apply), Fog / Underwater
 AfterOpaque          | Grid         (editor only)
 BeforeTransparent    | Transparent  (back to front)
 AfterTransparent
@@ -140,11 +140,13 @@ Water surfaces of package [me.water](package:me.water) (oceans, lakes, rivers) a
 
 The **Fog** volume effect is an exponential height fog: full density (*Mean Free Path*: the distance that hides ~63%) below *Base Height*, thinning above it, nothing beyond *Max Distance*. Its color is the blurred sky in each direction (times *Tint*) or a constant color in nits. It is computed analytically along every view ray, so it costs one full-screen pass (**Fog**, after the sky and the aerial perspective); transparent materials apply it themselves (`meApplyFog`).
 
+The fog takes the light of the place it is in (`meAirLight`): from light probes, else from what a live GI method found on the surfaces near it (**GI Volume**), else from the sky. Rooms and arcades stay clear, while the air outside glows. Without probes and GI nothing knows that a room is one (`docs/design/fog.md`).
+
 With **Volumetric** on (and the quality level allowing it) the first *Volumetric Distance* meters are a grid of froxels - screen tiles of 8 or 16 pixels x 32–128 depth slices, more of them near the camera:
 
 | Pass | What it does |
 |---|---|
-| Fog Inject | Every froxel: the fog's density (height fog, *Noise* drifting with the wind, **LocalFogVolume** boxes) and the light it scatters towards the camera - the sun with its shadow map (light shafts), the ambient light or sky, the clustered point / spot / area lights with their shadows - with a Henyey-Greenstein phase (*Anisotropy*). Blended with last frame's froxels (reprojected; *Temporal Blend*), each frame at a different depth offset. |
+| Fog Inject | Every froxel: the fog's density (height fog, *Noise* drifting with the wind, **LocalFogVolume** boxes) and the light it scatters towards the camera - the sun with its shadow map (light shafts), the light of the surroundings, the clustered point / spot / area lights with their shadows - with a Henyey-Greenstein phase (*Anisotropy*). Blended with last frame's froxels (reprojected; *Temporal Blend*), each frame at other places in the cells. Only places in front of what the camera sees give light, so the sun outside does not get through walls. |
 | Fog Integrate | Every column of froxels from the camera: in-scattered light and transmittance (energy-conserving integration). |
 
 Beyond the grid the analytic fog continues. The passes use the scene's frame set (set 0, compute too) and a set of their own (set 1); the integrated volume is frame set binding 14 (`me_fog.slang`). **LocalFogVolume** (Entity → Volume → Local Fog Volume) adds a box of fog with its own color, density, soft edges and noise; it needs the global fog on and volumetric.
@@ -189,7 +191,7 @@ The `ScreenSpaceGI` module (`src/ScreenSpaceGI.*`, `shaders/ssgi.slang`; shared 
 | SSGI Filter | joint bilateral à-trous 3×3 (plane distance, normal, luminance against its noise: 4 σ from the temporal variance or, for a young history, from the filter's taps; at least the taps' average), 4 steps (Low: 3) |
 | SSGI Stabilize | the filtered light kept within its noise of last frame's (up to 32 frames): no flicker without temporal anti-aliasing |
 | Color History | after the opaque objects and the sky (before water, air, fog, transparent surfaces): the next frame's light source, with mips and the depth in alpha |
-| GI Volume | only when something transparent is drawn, for every live method: the light of the surfaces spread over 40 × 24 × 32 cells in front of the camera, which transparent materials and lit particles take like light probes (Full tier) |
+| GI Volume | when there is fog or something transparent, for every live method: the light of the surfaces spread over 40 × 24 × 32 cells in front of the camera, which transparent materials, lit particles and the fog take like light probes (Full tier) |
 
 Materials read it through `meIndirectDiffuse(positionWS, normalWS)` (`me_lighting.slang`): a bilateral upsampling of 4 low-resolution texels (depth and normal) and the harmonics evaluated for the material's normal; `meShadeLit` uses it instead of `meAmbient × AO`, with specular occlusion from its visibility. The Shader Graph / VFX Graph node **Indirect Light**. Debug views: `SceneRenderer::setShadowDebugView(SsgiLight | SsgiAccumulated | SsgiRaw | SsgiVisibility | SsgiHistory)`.
 

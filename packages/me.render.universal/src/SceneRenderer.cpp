@@ -1279,33 +1279,6 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         readSky(b);
         if (cloudsRecorded && clouds_->shadowTexture()) b.read(clouds_->shadowTexture());
     };
-    // --- fog: its frame data, the volumetric froxels (lit by the shadow maps, the sky and the lights)
-    const bool fogRecorded = fog_ && !capture_.active && [&] {
-        Fog::Inputs fi;
-        fi.graph = &graph_;
-        fi.target = current_;
-        fi.frameIndex = frameIndex;
-        fi.env = &view.environment;
-        fi.quality = &quality_;
-        fi.width = width_;
-        fi.height = height_;
-        fi.cameraPosition = view.cameraPosition;
-        const Mat4 invView = inverse(view.view);
-        fi.cameraForward = normalize(Vec3{-invView.m[2][0], -invView.m[2][1], -invView.m[2][2]});
-        fi.orthographic = view.orthographic;
-        fi.viewProj = viewProjNoJitter;
-        fi.preExposure = preExposure_;
-        fi.time = view.time;
-        fi.reset = cameraCut;
-        fi.volumes = &view.lighting.fogVolumes;
-        fi.frameSet = &build_.frameSet;
-        fi.frameOffset = &build_.frameOffset;
-        fi.reads = [readShadows, readEnvironment](RGBuilder& b) {
-            readShadows(b);
-            readEnvironment(b);
-        };
-        return fog_->record(fi);
-    }();
     // --- extensions' compute passes of this frame (the waves; drawn after the opaque objects and the sky)
     extensionFrame.reads = [readShadows, readEnvironment](RGBuilder& b) {
         readShadows(b);
@@ -1688,9 +1661,62 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
     graph_.endGroup();  // Opaque
     graph_.beginGroup("Atmosphere");
+    // The light a live GI method found, in the air in front of the camera (docs/design/ssgi.md, section 24): for the fog and for what is
+    // transparent. Made once, when the first of them asks.
+    bool giVolumeRecorded = false;
+    auto recordGiVolume = [&] {
+        if (giVolumeRecorded || !opaquePicture || !wantSSGI) return;
+        giVolumeRecorded = true;
+        ScreenSpaceGI::VolumeInputs vi;
+        vi.graph = &graph_;
+        vi.target = current_;
+        vi.frameIndex = frameIndex;
+        vi.picture = opaquePicture;
+        vi.pictureMips = effects_->colorHistoryMips(current_);
+        vi.invProj = inverse(projection);
+        vi.frameSet = &build_.frameSet;
+        vi.frameOffset = &build_.frameOffset;
+        vi.reads = readEnvironment;
+        ssgi_->recordVolume(vi);
+    };
+    auto readGiVolume = [this](RGBuilder& b) {
+        if (ssgi_ && ssgi_->volumeTexture()) b.read(ssgi_->volumeTexture());
+    };
+    if (fog_ && !capture_.active && view.environment.fog.enabled) recordGiVolume();
+    // --- fog: its frame data, the volumetric froxels (lit by the shadow maps, the lights and what is around: the sky,
+    // light probes, or the GI's light in the air, which is why it comes after the opaque objects)
+    const bool fogRecorded = fog_ && !capture_.active && [&] {
+        Fog::Inputs fi;
+        fi.graph = &graph_;
+        fi.target = current_;
+        fi.frameIndex = frameIndex;
+        fi.env = &view.environment;
+        fi.quality = &quality_;
+        fi.width = width_;
+        fi.height = height_;
+        fi.cameraPosition = view.cameraPosition;
+        const Mat4 invView = inverse(view.view);
+        fi.cameraForward = normalize(Vec3{-invView.m[2][0], -invView.m[2][1], -invView.m[2][2]});
+        fi.orthographic = view.orthographic;
+        fi.viewProj = viewProjNoJitter;
+        fi.preExposure = preExposure_;
+        fi.sunLight = view.lighting.sunIntensity;
+        fi.time = view.time;
+        fi.reset = cameraCut;
+        if (build_.depthStarted) fi.depth = build_.depth;
+        fi.volumes = &view.lighting.fogVolumes;
+        fi.frameSet = &build_.frameSet;
+        fi.frameOffset = &build_.frameOffset;
+        fi.reads = [readShadows, readEnvironment, readGiVolume](RGBuilder& b) {
+            readShadows(b);
+            readEnvironment(b);
+            readGiVolume(b);
+        };
+        return fog_->record(fi);
+    }();
     // the air in front of everything (not under water: the water is in front instead)
     if (skyRecorded && !underwater) sky_->recordAerialPerspective(graph_, frameIndex, build_.color, build_.depth);
-    if (fogRecorded && !underwater) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset);
+    if (fogRecorded && !underwater) fog_->recordApply(graph_, frameIndex, build_.color, build_.depth, &build_.frameSet, &build_.frameOffset, readGiVolume);
     if (underwater)
         for (ExtensionSlot& s : extensions_)
             if (s.active && s.extension->cameraInside()) s.extension->recordCameraInside(graph_, build_.color, build_.depth);
@@ -1747,20 +1773,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     collectExtensionTransparent();
     if (opaqueCount < sorted_.size() || !extensionTransparent_.empty()) {
         orderTransparent();
-        // what is transparent has no light of the GI on it: that of the surfaces around it (docs/design/ssgi.md, section 24)
-        if (opaquePicture && wantSSGI) {
-            ScreenSpaceGI::VolumeInputs vi;
-            vi.graph = &graph_;
-            vi.target = current_;
-            vi.frameIndex = frameIndex;
-            vi.picture = opaquePicture;
-            vi.pictureMips = effects_->colorHistoryMips(current_);
-            vi.invProj = inverse(projection);
-            vi.frameSet = &build_.frameSet;
-            vi.frameOffset = &build_.frameOffset;
-            vi.reads = readEnvironment;
-            ssgi_->recordVolume(vi);
-        }
+        recordGiVolume();  // (what is transparent has no light of the GI on it)
         // glass shows what is behind it: the pass is split where the picture so far is copied for it (material-types.md)
         // (not in a probe's small pictures: there it shows the surroundings alone)
         const std::vector<size_t> copies = capture_.active || !effects_ ? std::vector<size_t>{} : glassCopies(quality_.refractionLayers, Frustum::fromViewProj(viewProjNoJitter, true));
@@ -1771,7 +1784,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 b.setDepth(build_.depth, cameraDepthLoad(), kFarDepth, true);
                 readShadows(b);
                 readEnvironment(b);
-                if (ssgi_ && ssgi_->volumeTexture()) b.read(ssgi_->volumeTexture());
+                readGiVolume(b);
                 if (behind) b.read(behind);
                 if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
                 for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
