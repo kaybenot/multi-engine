@@ -978,10 +978,17 @@ float3 meSsgiEnvironment(MEBasePlace place, bool complete, float3 positionWS, fl
         return surroundings * (1.0 - visibility) + meBaseReflection(place, positionWS, n, r, perceptual) * open;
     // reflection probes in front of both, not brighter than the light the GI found around here. Only darker: in directions
     // that are not on screen the GI guesses the sky, which would make a room's reflections glow
-    float4 probes = meReflectionProbes(positionWS, n, r, perceptual, meLuminance(meSsgiIrradiance(sh, cocg, r)) * meFrame.ssgi.y, 1.0);
+    const float found = meLuminance(meSsgiIrradiance(sh, cocg, r)) * meFrame.ssgi.y;
+    float4 probes = meReflectionProbes(positionWS, n, r, perceptual, found, 1.0);
     float3 environment = probes.rgb;
     if (probes.a < 0.996)
+    {
+        // the sky too, on rough surfaces: under a roof that is not on screen nothing else says that it is covered, and the threads
+        // of a cloth in the shade shone one by one. (0.7: what the GI takes of the sky where it can only guess, ssgi.slang)
+        const float seen = saturate(found / max(0.7 * meLuminance(meAmbient(r)), 1e-6));
+        open = min(open, lerp(1.0, seen, saturate(2.0 * perceptual)));
         environment += (surroundings * (1.0 - visibility) + meBaseSkyReflection(place, r, perceptual) * open) * (1.0 - probes.a);
+    }
     return environment;
 }
 
