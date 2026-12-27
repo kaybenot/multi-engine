@@ -680,7 +680,8 @@ int main(int argc, char** argv) {
                 for (const uint32_t q : {1u, 2u, 3u, 4u}) {
                     if (quality != "all" && quality != std::to_string(q)) continue;
                     level.ssgiQuality = q;
-                    level.surfaceCacheQuality = level.liveLightQuality = std::min(q, 3u);
+                    level.surfaceCacheQuality = q;
+                    level.liveLightQuality = std::min(q, 3u);
                     renderer.setQuality(level);
                     for (const Scene& scene : scenes())
                         if (only.empty() || scene.name.find(only) != std::string::npos) measure(s, scene, q, motion);

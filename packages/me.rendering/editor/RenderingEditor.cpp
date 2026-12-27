@@ -511,6 +511,7 @@ public:
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
         static const char* kGi[] = {"The map's choice", "Baked only", "Screen space", "Surface cache", "Ray traced"};
         static const char* kSsgi[] = {"Off", "Low", "Medium", "High", "Ultra"};
+        static const char* kSurfaceCache[] = {"Off", "Very low", "Low", "Medium", "High"};
         int remove = -1;
         for (size_t i = 0; i < rs.qualityLevels.size(); ++i) {
             QualityLevel& q = rs.qualityLevels[i];
@@ -582,9 +583,28 @@ public:
                 combo("Screen space GI", l.ssgiQuality, kSsgi, 5,
                       "Light bounced off what is on screen (when the map turns it on; replaces ambient occlusion): Low, Medium and High a quarter "
                       "of the resolution with more and more samples, Ultra half of it (about three times the time of High).");
-                combo("Surface cache", l.surfaceCacheQuality, kSsgi, 4,
-                      "Light from the surroundings kept on patches of the surfaces in view (when the map turns it on): Low patches of about 32 pixels of a 1080p picture "
-                      "and 4 rays each per frame, Medium 24 pixels and 8 rays, High 16 pixels and 16 rays.");
+                combo("Surface cache", l.surfaceCacheQuality, kSurfaceCache, 5,
+                      "Light from the surroundings kept on patches of the surfaces in view (when the map turns it on): Very low patches of about 48 pixels of a "
+                      "1080p picture, for little time, Low 32 pixels, Medium 24, High 16, each with more rays.");
+                if (l.surfaceCacheQuality > 0) {
+                    const auto number = [&](const char* id, uint32_t& value, int usual, int most) {
+                        int v = static_cast<int>(value);
+                        if (!ui::sliderInt(id, &v, 0, usual, "%d", 0, most)) return;
+                        value = static_cast<uint32_t>(v);
+                        changed = true;
+                    };
+                    ui::propertyRow(tr("Surface cache patch size"), tr("How many pixels of a 1080p picture a patch covers along a side: larger ones are fewer, cost less and give softer light. 0: as the quality has it."));
+                    number("##cache0", l.surfaceCachePatchPixels, 128, 2048);
+                    ui::propertyRow(tr("Surface cache rays"), tr("Rays of a patch per frame: fewer cost less and settle more slowly. 0: as the quality has it."));
+                    number("##cache1", l.surfaceCacheRays, 64, 252);
+                    ui::propertyRow(tr("Surface cache rays per frame"), tr("The most rays all patches shoot in a frame: the upper end of the cost while the camera moves. 0: as the quality has it."));
+                    number("##cache2", l.surfaceCacheFrameRays, 262144, 262144);
+                    uint32_t resolution = l.surfaceCacheResolution ? static_cast<uint32_t>(std::bit_width(std::min(l.surfaceCacheResolution, 8u))) : 0;
+                    const uint32_t had = resolution;
+                    static const char* kResolution[] = {"As the quality", "Full", "Half", "Quarter", "Eighth"};
+                    combo("Surface cache resolution", resolution, kResolution, 5, "The resolution at which pixels look the light up: lower costs less and blurs small things.");
+                    if (resolution != had) l.surfaceCacheResolution = resolution ? 1u << (resolution - 1) : 0;
+                }
                 combo("Live light", l.liveLightQuality, kSsgi, 4,
                       "Light from the surroundings found with rays (when the map turns it on and the graphics card has ray tracing): Low a ray per "
                       "pixel of a quarter of the resolution, Medium of half of it, High more of them where something comes into view.");

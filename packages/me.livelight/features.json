@@ -6,12 +6,12 @@
       "area": "Graphics",
       "what": "Bounced light kept on patches of the surfaces in view: calm, also from what is off screen, no bake.",
       "when": "Rooms, doors, a day cycle, generated worlds.",
-      "cost": "GPU at 1440p: Low 1, Medium 2.5, High 3 ms with ray tracing hardware, more without.",
+      "cost": "RTX 3070 at 1440p, a detailed hall: Low 3 to 3.5, Medium 5, High 5 to 6 ms. Very Low and the settings below cost less.",
       "effects": ["surfaceCache"],
       "on": {"quality.surfaceCacheQuality": {"not": 0}},
       "gpu": "surfaceCache",
-      "playerOption": ["GraphicsSettings.SurfaceCache"],
-      "settings": ["quality.surfaceCacheQuality", "quality.liveLightPlaces"],
+      "playerOption": ["GraphicsSettings.SurfaceCache", "GraphicsSettings.SurfaceCachePatchPixels", "GraphicsSettings.SurfaceCacheRays", "GraphicsSettings.SurfaceCacheFrameRays", "GraphicsSettings.SurfaceCacheResolution"],
+      "settings": ["quality.surfaceCacheQuality", "quality.surfaceCachePatchPixels", "quality.surfaceCacheRays", "quality.surfaceCacheFrameRays", "quality.surfaceCacheResolution", "quality.liveLightPlaces"],
       "docs": ["manual/12-shadows-and-gi", "packages/me.livelight/index"]
     },
     {

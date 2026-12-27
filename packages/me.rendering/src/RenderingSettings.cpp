@@ -244,7 +244,11 @@ QualityLevel withQualityOverrides(const QualityLevel& level) {
     if (shadowOverrides().motionBlur >= 0) q.motionBlur = shadowOverrides().motionBlur != 0;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 4);
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
-    if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 3);
+    if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), 4);
+    if (shadowOverrides().surfaceCachePatchPixels >= 0) q.surfaceCachePatchPixels = static_cast<uint32_t>(shadowOverrides().surfaceCachePatchPixels);
+    if (shadowOverrides().surfaceCacheRays >= 0) q.surfaceCacheRays = static_cast<uint32_t>(shadowOverrides().surfaceCacheRays);
+    if (shadowOverrides().surfaceCacheFrameRays >= 0) q.surfaceCacheFrameRays = static_cast<uint32_t>(shadowOverrides().surfaceCacheFrameRays);
+    if (shadowOverrides().surfaceCacheResolution >= 0) q.surfaceCacheResolution = static_cast<uint32_t>(shadowOverrides().surfaceCacheResolution);
     if (shadowOverrides().giMethod >= 0) q.giMethod = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().giMethod), kGiMethods - 1);
     if (const int aa = shadowOverrides().antiAliasing; aa >= 0 && aa <= static_cast<int>(AntiAliasing::MSAA8)) q.antiAliasing = static_cast<AntiAliasing>(aa);
     const UpscalingOverrides& u = upscalingOverrides();
@@ -304,6 +308,10 @@ json QualityLevel::write() const {
             {"ssgiQuality", ssgiQuality},
             {"liveLightQuality", liveLightQuality},
             {"surfaceCacheQuality", surfaceCacheQuality},
+            {"surfaceCachePatchPixels", surfaceCachePatchPixels},
+            {"surfaceCacheRays", surfaceCacheRays},
+            {"surfaceCacheFrameRays", surfaceCacheFrameRays},
+            {"surfaceCacheResolution", surfaceCacheResolution},
             {"giMethod", kGiMethodNames[std::min(giMethod, kGiMethods - 1)]},
             {"liveLightPlaces", liveLightPlaces},
             {"liveLightUpdates", liveLightUpdates},
@@ -358,7 +366,11 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "liveLightQuality", liveLightQuality);
     liveLightQuality = std::min<uint32_t>(liveLightQuality, 3);
     jsonRead(j, "surfaceCacheQuality", surfaceCacheQuality);
-    surfaceCacheQuality = std::min<uint32_t>(surfaceCacheQuality, 3);
+    surfaceCacheQuality = std::min<uint32_t>(surfaceCacheQuality, 4);
+    jsonRead(j, "surfaceCachePatchPixels", surfaceCachePatchPixels);
+    jsonRead(j, "surfaceCacheRays", surfaceCacheRays);
+    jsonRead(j, "surfaceCacheFrameRays", surfaceCacheFrameRays);
+    jsonRead(j, "surfaceCacheResolution", surfaceCacheResolution);
     std::string gi = kGiMethodNames[std::min(giMethod, kGiMethods - 1)];
     jsonRead(j, "giMethod", gi);
     for (uint32_t i = 0; i < kGiMethods; ++i)
@@ -439,7 +451,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.contactShadowSteps = 8;
     medium.ssgiQuality = 2;
     medium.liveLightQuality = 1;
-    medium.surfaceCacheQuality = 1;
+    medium.surfaceCacheQuality = 2;
     medium.liveLightUpdates = 8u << 10;
     medium.liveLightCharacters = 16;
     medium.maxDecals = 256;
@@ -461,7 +473,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.contactShadowSteps = 16;
     ultra.lodPixelError = 0.5f;
     ultra.liveLightQuality = 3;
-    ultra.surfaceCacheQuality = 3;
+    ultra.surfaceCacheQuality = 4;
     ultra.liveLightPlaces = 1u << 19;
     ultra.liveLightUpdates = 32u << 10;
     ultra.liveLightCharacters = 64;

@@ -1027,7 +1027,8 @@ int main(int argc, char** argv) {
             QualityLevel level;
             level.antiAliasing = aa;
             level.ssgiQuality = quality;
-            level.surfaceCacheQuality = level.liveLightQuality = std::min(quality, 3u);
+            level.surfaceCacheQuality = quality;
+            level.liveLightQuality = std::min(quality, 3u);
             renderer.setQuality(level);
             if (!calibrate(s)) std::printf("the picture cannot be read as light\n");
             else {
