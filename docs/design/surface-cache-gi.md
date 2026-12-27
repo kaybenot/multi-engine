@@ -238,6 +238,10 @@ With section 12 the spots were still there. On an RTX 3070, in Sponza by the red
 
 A patch's record grew from 48 to 80 bytes: 260 bytes with place, guide and key.
 
+- **A start is a start.** When the surface cache was not in use for five seconds, its ray scene had let the meshes go. Chosen again, it gathered light at once, before the walls were back, and the long averages kept that for minutes: the dark arcade began 7.6 times too bright. Now the scene counts as incomplete whenever half of it is missing, and a cache nobody looked after for 120 frames begins anew.
+
+On an RTX 3070 at 2560 x 1440, with the door and a dark aisle of Sponza at rest and in pictures brightened eight times, the coloured spots that came and went are gone at all three levels. The settled light is within 0.12 stops of the path tracer's in the middle (0.55 too dark before). That was measured before the last item above.
+
 In the cloud, at the same place (320 x 180, software renderer, picture brightened four times, from the 60th frame after a cut on):
 
 | part of the picture off by 4 L* or more, worst | *Low* | *Medium* |
