@@ -117,10 +117,8 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         else
         {
             const float3 p = s.position + s.face * (0.002 + 0.0005 * h.t);
-            LiveLight l;
-            l.sun = liveSunReaches(p, s.normal, random.next2());
-            l.light = liveLampLight(p, s.normal, uint(lp.cache.w), random) + memoryBounced(p, s.normal, random);
-            const float3 light = s.color * liveTotal(l, p, s.normal) * lp.history.w + s.emission * meFrame.exposure.y;
+            const float3 arrives = liveSunLight(p, s.normal, random.next2()) + liveLampLight(p, s.normal, uint(lp.cache.w), random) + memoryBounced(p, s.normal, random);
+            const float3 light = s.color * arrives * lp.history.w + s.emission * meFrame.exposure.y;
             ray.light = meRgbToYCoCg(select(isfinite(light), min(light, 60000.0), 0.0));
         }
     }
