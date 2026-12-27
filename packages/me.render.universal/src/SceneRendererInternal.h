@@ -86,7 +86,7 @@ struct FrameData {
     float clusterDepth[4];  // slice = log(depth) * x + y; z = lights in total
     // shadows (me_shadows.slang)
     float shadowCaster[4];  // shadow pass: x = 0 camera / 1 cascade / 2 local light, y = depth bias (texels), w = texel size
-    float shadowMain[4];    // x = cascades, y = strength, z = filter (0 PCF, 1 PCSS), w = PCF kernel
+    float shadowMain[4];    // x = cascades, y = strength, z = filter (0 PCF, 1 PCSS; + the frame, 0..63, when frames are averaged), w = PCF kernel
     float shadowFade[4];    // x = shadow distance, y = 1 / fade length, z = tan(sun angle / 2), w = cascade resolution
     float shadowAtlas[4];   // x = normal bias (texels), y = atlas size, z = 1 / atlas size, w = local PCF kernel
     float cascadeSplits[4];

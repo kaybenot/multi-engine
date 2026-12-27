@@ -26,6 +26,7 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 - `SceneRenderer` asks `Upscalers::choose` with the level's name. `prepare` makes what the sizes need; when it fails the view falls back to TAA and is not asked again until something changes. The pass *Upscale* takes TAA's place (before motion blur, depth of field, bloom and tonemapping): the later passes run at full size.
 - **Conventions** of `TemporalFrame`: jitter = how far the picture's content moves, in pixels right and down (the three SDKs agree on it); motion = now minus before in uv, all three want the way back, hence the negative scales; depth reversed; color linear HDR with the exposure in it.
 - Jitter length `8 · ratio²` and a mip bias of `log2(scale) − 1` (XeSS: `log2(scale)`). Samplers exist per bias.
+- **Noise in the picture must be another one in every frame.** An upscaler keeps what stays where it is on the screen, because that is what the scene's own detail looks like. The engine's TAA hides such noise (it clips the history to the 3 × 3 pixels around), so it went unseen for a while: ambient occlusion turned its noise by 0.06 a frame, and the soft edge of the sun's shadow (PCSS), screen-space reflections and the water's never changed it. With DLSS and FSR they were small diagonal stripes, also at Native. Now they turn by about the golden ratio a frame wherever frames are averaged, and stay still where they are not. AO starts from a 4 × 4 tile that its blur removes completely, so there is hardly any noise left in a single frame either. The one exception is the last step to 8 or 10 bits, after the upscaler: its dither stays still for frame generation.
 - `recordVulkan` puts a library's commands into a command list; the renderer binds everything again after it.
 
 ## 4. The device and the swapchain
@@ -45,6 +46,7 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 ## 6. Tests
 
 - `render_tests --gpu <out> --upscaling-only --validation`: stand-ins for an upscaler and a frame generator, on lavapipe: images, sizes, layouts, the direction of the jitter, falling back, changing at run time, the swapchain through a generator.
+- The same run looks at the noise an upscaler gets (`testUpscalerNoise`): ambient occlusion beside a wall and a wide soft shadow, one frame against the mean of eight. Of the shadow's noise 93 % were left in the mean before the change above, 26 % now.
 - `fsr_tests`, `xess_tests`, `dlss_tests`: the manifest fits the code, reasons, quality settings. `engine_tests`: vendor files of a manifest.
 - `render_tests --vendors <packages folder> [--gpu <out>]`: the real libraries, on Windows with a graphics card and the vendor files (by hand, not in CI). It compares each upscaler's picture, moving and still, with the one drawn at full size and with the engine's own scaling, and watches the window on the screen for frames between the drawn ones.
 
@@ -57,6 +59,8 @@ On an RTX 3070 (driver 616.92, 960x540) every upscaler and the frame generation 
 | Performance | 0.0103 / 0.0103 | 0.0068 / 0.0055 | 0.0065 / 0.0061 | 0.0083 / 0.0058 |
 
 (The full picture is drawn with the engine's TAA, so the engine's own column has an advantage at Native.) XeSS shows ragged edges on thin things that move; they are clean when still. With frame generation 46 to 49 % of the looks at the screen showed a place between two drawn ones, without it none.
+
+**FSR without a graphics card.** AMD's own libraries (FSR 3.1.6) run on Linux in Wine on lavapipe, over frames written to files by a stand-in upscaler: a small Windows program loads them and gives them color, depth, motion and jitter as `FsrUpscaler` does. (lavapipe's only kind of memory is visible to the CPU, and AMD's code does not accept that for images, so the program has to answer `vkGetPhysicalDeviceMemoryProperties` in its place.) With it: the signs of jitter and motion are right (turned around, the error grows by 30 % and by 116 %), and the noise along a wide soft shadow falls from 2.95 to 1.14 of 255 in a still picture and from 1.46 to 1.09 in a moving one, that of ambient occlusion from 0.27 to 0.06 and from 0.16 to 0.04. Whether DLSS does the same has to be seen on a card.
 
 What the card showed that the stand-ins could not: Windows does not load `d3d12.dll` or `nvapi64.dll` by name when asked to search beside the file too (`native::open`), and Streamline and FSR use Vulkan features they do not ask for (`requestDevice` of their add-ons).
 

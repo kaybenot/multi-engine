@@ -206,7 +206,10 @@ float4 psWater(WaterVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
         {
             float3 s0 = float3(c0.xy / c0.w * 0.5 + 0.5, 1.0 / c0.w), s1 = float3(c1.xy / c1.w * 0.5 + 0.5, 1.0 / c1.w);
             const int kSteps = 24;
-            float jitter = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))));
+            // interleaved gradient noise, turned by the frame's sub-pixel offset: another one in every frame when frames are averaged (an
+            // upscaler takes noise that stays where it is on the screen for a pattern of the water)
+            float turn = dot(meFrame.jitter.xy * meFrame.screen.xy * 0.5, float2(1.0, 0.618034));
+            float jitter = frac(52.9829189 * frac(dot(v.position.xy, float2(0.06711056, 0.00583715))) + turn + 1.0);
             for (int i = 1; i <= kSteps; ++i)
             {
                 float t = (float(i) - 1.0 + jitter) / float(kSteps);

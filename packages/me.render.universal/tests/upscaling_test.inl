@@ -131,6 +131,103 @@ void testUpscalingSettings() {
     CHECK(std::abs(stretch.mipBias(0.5f) + 2.0f) < 1e-6f && std::abs(stretch.mipBias(1.0f) + 1.0f) < 1e-6f);
 }
 
+// What an upscaler is given holds no pattern that stays on the screen: it takes one for detail of the surfaces and sharpens it
+// (diagonal stripes on walls). A plain floor seen from right above beside a long wall, once with only ambient occlusion, and
+// under a long beam, once with only the sun's soft shadow: along a row of pixels nothing changes but the noise. The stand-in
+// passes the frames on as they are; the noise of one frame, and what is left of it when eight frames in a row are averaged.
+void testUpscalerNoise(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    rhi::Device& device = app.device();
+    if (!vulkanContext(device)) return;
+    std::printf("the noise an upscaler is given\n");
+    const uint32_t W = 480, H = 270, kFrames = 24, kTogether = 8;
+    const QualityLevel qualityBefore = scene.quality();
+    const SceneRenderer::TargetHandle output = scene.createTarget();
+    scene.setTarget(output);
+    scene.ensureTarget(W, H);
+    StretchUpscaler stretch;
+    Upscalers::instance().add(&stretch);
+    SceneView view;
+    view.cameraPosition = {0, 4.0f, 0};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 0, -1});
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.deltaTime = 1.0f / 60.0f;
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 10.5f;
+    view.environment.bloom.intensity = 0.0f;
+    view.environment.vignette.intensity = 0.0f;
+    view.environment.ambientOcclusion.radius = 1.0f;
+    view.environment.ambientOcclusion.intensity = 1.0f;
+    for (int i = 0; i < 3; ++i) view.lighting.ambientSky[i] = view.lighting.ambientEquator[i] = view.lighting.ambientGround[i] = 1.0f;
+    view.lighting.sunDirection = normalize(Vec3{0, 1.0f, -0.6f});
+    for (const bool sun : {false, true}) {
+        if (!sun && device.caps().tier == rhi::Tier::Compat) continue;  // (its materials do without ambient occlusion)
+        const char* name = sun ? "soft sun shadow" : "ambient occlusion";
+        view.lighting.sunIntensity = sun ? 5000.0f : 0.0f;
+        view.lighting.ambientIntensity = sun ? 500.0f : 10000.0f;
+        // the wall, or the beam above, is in the upper half of the picture, what it does to the floor in the lower one
+        const std::vector<DrawItem> items = {box({0, -0.2f, 0}, {40, 0.2f, 40}, 0.4f, 0.4f, 0.4f),
+                                             sun ? box({0, 2.0f, -0.4f}, {40, 0.2f, 0.6f}, 0.4f, 0.4f, 0.4f) : box({0, 0, -1.0f}, {40, 0.4f, 2.0f}, 0.4f, 0.4f, 0.4f)};
+        QualityLevel q;
+        q.antiAliasing = AntiAliasing::TAA;
+        q.upscaler = "test-stretch";
+        q.upscaleQuality = UpscaleQuality::NativeAA;
+        q.contactShadowSteps = 0;
+        q.screenSpaceReflections = false;
+        q.ssgiQuality = 0;
+        q.ambientOcclusion = !sun;
+        scene.setQuality(q);
+        ShadowSettings shadows;
+        shadows.enabled = sun;
+        shadows.filter = ShadowFilter::PCSS;
+        shadows.sunAngle = 10.0f;
+        scene.setShadowSettings(shadows);
+        std::vector<Image> pictures;
+        view.cut = true;
+        for (uint32_t i = 0; i < kFrames + 4; ++i) {
+            view.time += view.deltaTime;
+            device.immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            view.cut = false;
+            if (i >= 4) pictures.push_back(readback(device, scene.colorImage(), W, H));
+        }
+        CHECK(scene.lastUpscaler() == "test-stretch");
+        pictures.back().writePpm(outPrefix + (sun ? "_noise_sun.ppm" : "_noise_ao.ppm"));
+        // rows of the floor where the effect fades: 0..255, minus the row's mean around the pixel
+        const uint32_t reach = 12;
+        const auto noise = [&](uint32_t together) {
+            double sum = 0.0;
+            size_t n = 0;
+            for (uint32_t y = H / 2 + 3; y < H - 8; ++y) {
+                const auto at = [&](uint32_t x, uint32_t row) { return static_cast<double>(pictures[0].rgba[(size_t{row} * W + x) * 4 + 1]); };
+                double above = 0.0, below = 0.0;
+                for (uint32_t x = 100; x < 380; ++x) above += at(x, y - 3) / 280.0, below += at(x, y + 3) / 280.0;
+                if (std::abs(above - below) < 1.5) continue;
+                for (uint32_t from = 0; from + together <= kFrames; from += kTogether) {
+                    std::vector<double> row(W, 0.0);
+                    for (uint32_t f = from; f < from + together; ++f)
+                        for (uint32_t x = 0; x < W; ++x) row[x] += pictures[f].rgba[(size_t{y} * W + x) * 4 + 1] / static_cast<double>(together);
+                    for (uint32_t x = 60; x < W - 60; ++x) {
+                        double around = 0.0;
+                        for (uint32_t i = x - reach; i <= x + reach; ++i) around += row[i] / (2 * reach + 1);
+                        sum += (row[x] - around) * (row[x] - around);
+                        ++n;
+                    }
+                }
+            }
+            return n > 3000 ? std::sqrt(sum / static_cast<double>(n)) : -1.0;
+        };
+        const double one = noise(1), eight = noise(kTogether);
+        std::printf("  %s: %.2f of 255 in a frame, %.2f left of it in eight\n", name, one, eight);
+        CHECK(one > 0.0 && eight > 0.0);
+        CHECK(eight < std::max(0.35 * one, 0.4));
+    }
+    Upscalers::instance().remove(&stretch);
+    scene.setShadowSettings(ShadowSettings{});
+    scene.setTarget(0);
+    scene.destroyTarget(output);
+    scene.setQuality(qualityBefore);
+}
+
 void testUpscaling(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("upscalers and frame generation\n");
     rhi::Device& device = app.device();

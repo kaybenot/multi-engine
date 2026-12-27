@@ -54,6 +54,7 @@ What is set lasts until the game ends: save the choice with [Prefs](data.md) and
 
 ## Good to know
 
+- Do not draw a half-transparent surface as random dots (**Alpha Clip** against **Random Range** or **Dither**). Dots that stay where they are on the screen become a pattern of stripes, and dots that change with **Time** run out of precision after some minutes of play: neighbouring pixels then get the same number, and an upscaler shows dark spots in diagonal rows. Make the material transparent instead: it takes the light around it like a solid one.
 - The first camera of the screen is upscaled. Cameras that draw into [render textures](input-and-cameras.md) use TAA or FXAA.
 - Textures are read sharper to match the full size, so a material that shimmers at full size shimmers here too.
 - Something is wrong with the picture? Start the game with the environment variable `ME_VENDOR_DIR=off`: the libraries are not loaded, and the difference shows whether they are the cause.
