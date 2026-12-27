@@ -581,10 +581,10 @@ Without rays (no `me.livelight` in the project, Compat tier, WebGPU) and until t
 
 | place | middle | darkest tenth | brightest tenth |
 |---|---|---|---|
-| arcade | +0.04 | −0.58 | +0.99 |
-| aisle | −0.19 | −0.88 | +1.57 |
+| arcade | +0.02 | −0.51 | +1.02 |
+| aisle | −0.09 | −0.85 | +1.53 |
 | gallery | +0.27 | −0.24 | +0.86 |
-| tree | +0.37 | −0.82 | +1.63 |
+| tree | +0.32 | −0.83 | +1.66 |
 | dark hall behind the door | +0.32 | −1.96 | +1.53 |
 
 Leaves with a moving camera: the worst tenth changes by 2.7 % a frame, 2.6 % without any GI (16.8 % before).
