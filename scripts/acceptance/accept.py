@@ -172,7 +172,7 @@ def truth():
     for view in ('arcade', 'tree', 'gallery', 'aisle', 'door'):
         t = np.kron(known[view], np.ones((1, 1)))
         for gi, q in [(0, 0), (2, 2), (2, 0), (3, 1), (3, 2), (4, 2)]:
-            if gi and not wanted(f'{called(gi, q)}, {view}') and view != 'arcade': continue
+            if gi and not wanted(f'{called(gi, q)}, {view}'): continue
             got = []
             for i, ev in enumerate((14, 11, 8, 5)):
                 do(settings(**HIGH, gi=gi, giQuality=q, fog=0) + plain + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(VIEWS[view])); wait(9 if i == 0 else 3.5); got.append(scene_light(shot()[0], ev))
