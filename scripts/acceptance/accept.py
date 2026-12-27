@@ -156,16 +156,24 @@ def motion():
             if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
             ev = expose(gi, q, way); do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(5); values, maps, pairs = [], [], []
             for until in np.linspace(min(1.5, seconds), seconds, 5):
-                f = speed * (until - 1.5); x, y, z, yaw, pitch, fov = begin; r = np.radians(yaw)
-                do(pose((x, y, z, yaw + f, pitch, fov) if what == 'turn' else (x + f * np.cos(r), y, z - f * np.sin(r), yaw, pitch, fov))); wait(3)
-                do(f'{what}={speed}'); wait(1.5 + 0.15); im, at = shot(); do('side=0,walk=0,turn=0,tilt=0'); wait(0.5); here = taken_from(at, im, fov); do(pose((*here, fov))); wait(4); ref = shot()[0]
+                for again in range(4):
+                    f = speed * (until - 1.5); x, y, z, yaw, pitch, fov = begin; r = np.radians(yaw)
+                    do(pose((x, y, z, yaw + f, pitch, fov) if what == 'turn' else (x + f * np.cos(r), y, z - f * np.sin(r), yaw, pitch, fov))); wait(3)
+                    t = time.time() * 1000; do(f'{what}={speed}'); wait(1.5 + 0.15); im, at = shot(); do('side=0,walk=0,turn=0,tilt=0'); wait(0.5)
+                    # the screenshot stops the game once, for half a second; if the computer stopped it too, the picture is not worth comparing
+                    log = poses(); step = np.diff(log[:, 0]); late = step[(log[:-1, 0] > t) & (log[:-1, 0] < at + 3000)]; late = late[late > 150]
+                    if len(late) <= 1 and late.sum() < 1500: break
+                    print('taken again: the game stood still for', late, 'ms', flush=True)
+                else: print('INVALID Motion |', name, 'at', round(until, 1), 's: the computer keeps stopping the game; without this picture', flush=True); continue
+                here = taken_from(at, im, fov); do(pose((*here, fov))); wait(4); ref = shot()[0]
                 im, ref, off = m.align(im, ref); v, d = m.moving(im, ref); values.append(dict(v, shift=off)); maps.append(d); pairs += [im, ref]
+            if len(values) < 3: results.append(dict(kind='Motion', name=name, limit='', ok=None, invalid=['the computer keeps stopping the game'], values={}, pictures=[], minute=round((time.time() - T0) / 60, 1))); continue
             sides = ('left', 'right', 'top', 'bottom'); far = lambda k: max((v[k] for v in values), key=abs)
             w = dict(ev=ev, whole=far('whole'), dark=far('dark'), darkest=min(v['darkest'] for v in values), brightest=max(v['brightest'] for v in values), flicker=max(v['flicker'] for v in values), noise=max(v['noise'] for v in values),
                      pumping=round(max(v['dark'] for v in values) - min(v['dark'] for v in values), 1), **{k: far(k) for k in sides})
             file = path(name, '-motion.jpg'); m.sheet(pairs, file, 2, 1100, labels=sum([[f'moving {json.dumps(v)}', 'settled'] for v in values], [])); worst = int(np.argmax([np.abs(d).max() for d in maps])); hm = path(name, '-motion-map.png'); m.heat(np.abs(maps[worst]), hm)
             if not gi: base = w; note('Motion', name, '', True, w, [file, hm], control=True); continue
-            b = base; ok = dict(dark=abs(w['dark'] - b['dark']) < 3, darkest=w['darkest'] > b['darkest'] - 8, brightest=w['brightest'] < b['brightest'] + 8, edge=all(abs(w[k] - b[k]) < 3 for k in sides), pumping=w['pumping'] < b['pumping'] + 3,
+            b = base or dict.fromkeys(w, 0); ok = dict(dark=abs(w['dark'] - b['dark']) < 3, darkest=w['darkest'] > b['darkest'] - 8, brightest=w['brightest'] < b['brightest'] + 8, edge=all(abs(w[k] - b[k]) < 3 for k in sides), pumping=w['pumping'] < b['pumping'] + 3,
                                 flicker=w['flicker'] < b['flicker'] + 3, noise=w['noise'] < b['noise'] + 3)
             note('Motion', name, 'against Sky only: dark places 3 L* either way, worst place 8, each side of the picture 3, pumping 3, flicker of single spots 3, noise 3 steps', all(ok.values()), dict(w, broken=[k for k, v in ok.items() if not v]), [file, hm])
     do('exposure.minEV=5,exposure.maxEV=14.5')
@@ -330,4 +338,7 @@ start()
 if A.places and A.sets in ('all', 'motion'): sys.exit('motion needs a demo with --pose-log')
 for s in [k for k in SETS if k != 'pace'] if A.sets == 'all' else A.sets.split(','):
     SETS[s]()
+if not A.places:
+    log = poses(); step = np.diff(log[:, 0]); long = [(round((log[i, 0] - log[0, 0]) / 1000), round(float(step[i]) / 1000, 1)) for i in np.flatnonzero(step > 1500)]
+    note('Stalls', 'the game stood still for more than 1.5 s (second, how long)', 'then the numbers of that time are doubtful', True, dict(stalls=long), control=True)
 bad = [r for r in results if r['ok'] is False]; print('invalid:', [r['name'] for r in results if r.get('invalid')]); print(f"{len(bad)} of {sum(r['ok'] is not None for r in results)} checks FAIL", flush=True)
