@@ -93,9 +93,11 @@ def heat(travel, path, top=12.0):
     Image.fromarray((rgb * 255).astype(np.uint8)).resize((travel.shape[1] * 6, travel.shape[0] * 6), Image.NEAREST).save(path)
 
 def align(im, settled, most=64):
-    """Both pictures cut to what they share: one frame of motion can lie between them (phase correlation, whole pixels)."""
-    a, b = (np.asarray(i, np.float32) @ W for i in (im, settled)); f = np.fft.rfft2(a - a.mean()) * np.conj(np.fft.rfft2(b - b.mean()))
-    c = np.fft.irfft2(f / (np.abs(f) + 1e-3), a.shape); near = np.zeros_like(c, bool); near[:most, :most] = near[-most:, :most] = near[:most, -most:] = near[-most:, -most:] = True
+    """Both pictures cut to what they share: one frame of motion can lie between them (phase correlation of the edges, whole pixels)."""
+    def edges(i):  # of both directions, on a log scale: the same in dark and burnt pictures, whatever the light does
+        g = np.log(np.asarray(i, np.float32) @ W + 4); e = np.abs(np.diff(g, axis=1, append=g[:, -1:])) + np.abs(np.diff(g, axis=0, append=g[-1:])); return (e - e.mean()) * np.outer(np.hanning(e.shape[0]), np.hanning(e.shape[1]))
+    a, b = edges(im), edges(settled); f = np.fft.rfft2(a) * np.conj(np.fft.rfft2(b))
+    c = np.fft.irfft2(f / (np.abs(f) + 1e-2), a.shape); near = np.zeros_like(c, bool); near[:most, :most] = near[-most:, :most] = near[:most, -most:] = near[-most:, -most:] = True
     y, x = np.unravel_index(np.argmax(np.where(near, c, -1)), c.shape); h, w = a.shape; y, x = int(y - h if y > h // 2 else y), int(x - w if x > w // 2 else x)
     box = lambda y, x: (max(x, 0), max(y, 0), w + min(x, 0), h + min(y, 0))
     return im.crop(box(y, x)), settled.crop(box(-y, -x)), (x, y)

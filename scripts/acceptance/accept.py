@@ -127,24 +127,41 @@ def poses():
         v = l.split()
         if len(v) == 6 and v[0].isdigit(): rows.append([float(x) for x in v])
     return np.array(rows)
+_back = None
+def taken_from(at, im, fov):
+    """The pose the picture was taken from: the screenshot stops the game, so it is one of the last frames before the gap in the log. Which
+    one is found once, by going back to each and comparing."""
+    global _back; time.sleep(0.7); log = poses(); gaps = np.flatnonzero((np.diff(log[:, 0]) > 150) & (log[1:, 0] > at)); i = int(gaps[0]) if len(gaps) else min(int(np.searchsorted(log[:, 0], at)), len(log) - 1)
+    if _back is None:
+        off = {}
+        for k in range(4): do(pose((*log[max(i - k, 0), 1:6], fov))); wait(3); a, b = (np.asarray(x, np.float32) for x in (im, shot()[0])); off[k] = float(np.abs(a - b).mean())
+        _back = min(off, key=off.get); print('the picture is', _back, 'frames before the gap; difference per frame', off, flush=True)
+    return tuple(float(x) for x in log[max(i - _back, 0), 1:6])
+def expose(gi, q, way):
+    """The exposure (EV) that shows this method's light on this path in the middle of the range: nothing burnt, nothing black."""
+    begin, what, speed, seconds, ev = PATHS[way]; f = speed * seconds / 2; x, y, z, yaw, pitch, fov = begin; r = np.radians(yaw)
+    for _ in range(3):
+        do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev:.2f},exposure.maxEV={ev:.2f},' + pose((x, y, z, yaw + f, pitch, fov) if what == 'turn' else (x + f * np.cos(r), y, z - f * np.sin(r), yaw, pitch, fov))); wait(6 if _ == 0 else 2)
+        middle = float(np.median(m.blocks(shot()[0]) @ m.W)); ev = float(np.clip(ev + np.clip(np.log2(max(middle, 1e-4) / 0.1), -4, 4), 1, 15))
+        if 0.05 < middle < 0.2: break
+    return round(ev, 1)
 def motion():
     """Pictures taken while the camera moves against the settled ones from exactly the same places. A screenshot stops the game for half a
     second, and the camera jumps after it: so every picture has a run of its own, 1.5 s of undisturbed motion with the picture at the end.
-    The exposure is fixed: what changes is the light, not the camera's eye."""
+    The exposure is fixed per method: what changes is the light, not the camera's eye."""
     for way, (begin, what, speed, seconds, ev) in PATHS.items():
         base, cases = None, [(2, 0), (2, 2), (2, 3), (3, 0), (3, 2), (4, 2)]
         for gi, q in [(0, 0)] + cases:
             name = f'{called(gi, q)}, {way}'
             if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
-            do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(8); values, maps, pairs = [], [], []
-            for until in np.linspace(min(1.5, seconds), seconds, 6):
+            ev = expose(gi, q, way); do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(5); values, maps, pairs = [], [], []
+            for until in np.linspace(min(1.5, seconds), seconds, 5):
                 f = speed * (until - 1.5); x, y, z, yaw, pitch, fov = begin; r = np.radians(yaw)
-                do(pose((x, y, z, yaw + f, pitch, fov) if what == 'turn' else (x + f * np.cos(r), y, z - f * np.sin(r), yaw, pitch, fov))); wait(4)
-                do(f'{what}={speed}'); wait(1.5 + 0.15); im, at = shot(); do('side=0,walk=0,turn=0,tilt=0'); wait(0.5); log = poses()
-                here = [float(np.interp(at + 1000 / A.fps, log[:, 0], log[:, k])) for k in range(1, 6)]; do(pose((*here, fov))); wait(4); ref = shot()[0]
+                do(pose((x, y, z, yaw + f, pitch, fov) if what == 'turn' else (x + f * np.cos(r), y, z - f * np.sin(r), yaw, pitch, fov))); wait(3)
+                do(f'{what}={speed}'); wait(1.5 + 0.15); im, at = shot(); do('side=0,walk=0,turn=0,tilt=0'); wait(0.5); here = taken_from(at, im, fov); do(pose((*here, fov))); wait(4); ref = shot()[0]
                 im, ref, off = m.align(im, ref); v, d = m.moving(im, ref); values.append(dict(v, shift=off)); maps.append(d); pairs += [im, ref]
             sides = ('left', 'right', 'top', 'bottom'); far = lambda k: max((v[k] for v in values), key=abs)
-            w = dict(whole=far('whole'), dark=far('dark'), darkest=min(v['darkest'] for v in values), brightest=max(v['brightest'] for v in values), flicker=max(v['flicker'] for v in values), noise=max(v['noise'] for v in values),
+            w = dict(ev=ev, whole=far('whole'), dark=far('dark'), darkest=min(v['darkest'] for v in values), brightest=max(v['brightest'] for v in values), flicker=max(v['flicker'] for v in values), noise=max(v['noise'] for v in values),
                      pumping=round(max(v['dark'] for v in values) - min(v['dark'] for v in values), 1), **{k: far(k) for k in sides})
             file = path(name, '-motion.jpg'); m.sheet(pairs, file, 2, 1100, labels=sum([[f'moving {json.dumps(v)}', 'settled'] for v in values], [])); worst = int(np.argmax([np.abs(d).max() for d in maps])); hm = path(name, '-motion-map.png'); m.heat(np.abs(maps[worst]), hm)
             if not gi: base = w; note('Motion', name, '', True, w, [file, hm], control=True); continue
