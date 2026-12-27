@@ -1,9 +1,9 @@
 """Acceptance check of the photoreal demo: the faults Kamil described, looked for in the finished game on the real card.
-  accept.py <game exe> <out folder> [sets: fresh,rest,motion,night,switches,upscalers,truth or all; pace] [--only text] [--size 2560x1440] [--slow 1]
+  accept.py <game exe> <out folder> [sets: fresh,rest,motion,live,night,switches,upscalers,truth or all; pace] [--only text] [--size 2560x1440] [--slow 1]
 Every case saves its pictures and maps; results.json and index.html (a table with pictures) are written after each case. A case passes
 only when its worst place does. GI off ("Sky only") from the same place is the control: what moves there too is not GI's fault.
 The game's folder is only read; everything is written to the out folder. Stop: create <out>/stop, or end this process (it ends the game)."""
-import argparse, atexit, base64, html, io, json, os, subprocess, sys, time, urllib.request
+import argparse, atexit, base64, html, io, json, os, shutil, subprocess, sys, time, urllib.request
 import numpy as np
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -178,6 +178,71 @@ def motion():
             note('Motion', name, 'against Sky only: dark places 3 L* either way, worst place 8, each side of the picture 3, pumping 3, flicker of single spots 3, noise 3 steps', all(ok.values()), dict(w, broken=[k for k, v in ok.items() if not v]), [file, hm])
     do('exposure.minEV=5,exposure.maxEV=14.5')
 
+# What the camera does, as (command, frames at 60 a second); after the last command it stands. The faults of motion come with speed: a
+# flick of the mouse uncovers half the picture in a few frames, a slow step sideways lets every pixel's history slide over its neighbours.
+LIVE = dict(flick=((10.336, 2.184, -0.451, 41.45, -7.2, 60), [('turn=-180', 20)], 8),                      # the mouse: 60 degrees in a third of a second, to the red door
+            shake=(look((-9.0, 1.7, -4.6), (4.0, 1.9, -5.2)), [('turn=100', 15), ('turn=-100', 30), ('turn=100', 15)], 7),   # looking to and fro in the aisle
+            walk=(look((-9.0, 1.7, -4.6), (4.0, 1.9, -5.2)), [('walk=2.5', 60)], 7),
+            columns=(look((-9.0, 1.7, -4.9), (-9.0, 1.9, 5)), [('side=-3', 60)], 8),
+            slow=(look((-3.0, 1.6, -0.9), (3.0, 2.4, 0.2)), [('side=0.5', 60)], 8))
+def series(name, moves, after):
+    """Consecutive frames at 60 a second, while `moves` run and `after` frames longer: [(picture file, pose)], and the first frame that stands.
+    The game takes them itself (its clock waits for the pictures), so nothing is missing and nothing jumps."""
+    folder = os.path.join(OUT, 'frames', slug(name)); shutil.rmtree(folder, ignore_errors=True); os.makedirs(folder); total = 30 + sum(n for _, n in moves) + after
+    def ask(**k):
+        c = json.load(open(AUTO)); return json.loads(web.open(urllib.request.Request(f"http://127.0.0.1:{c['port']}/", json.dumps(k).encode(), {'Authorization': 'Bearer ' + c['token'], 'Content-Type': 'application/json'}), timeout=120).read())
+    ask(op='series', folder=folder, frames=total, step=1 / 60); due = 10; lines = []
+    for line, n in moves + [('side=0,walk=0,turn=0,tilt=0', 0)]: lines.append((due, line)); due += n
+    while True:
+        s = ask(op='status')['series']
+        if s.get('error'): sys.exit('series: ' + s['error'])
+        if lines and s['done'] >= lines[0][0]: do(lines.pop(0)[1])
+        if s['done'] >= s['frames']: break
+        if game.poll() is not None: sys.exit('the game ended: see game.log')
+        time.sleep(0.005)
+    time.sleep(0.3); log = poses(); files = [os.path.join(folder, f'{i:04d}.ppm') for i in range(total)]; at = [os.path.getmtime(f) * 1000 for f in files]
+    rows = np.searchsorted(log[:, 0], at) - 1; here = [tuple(float(x) for x in log[max(r, 0), 1:6]) for r in rows]
+    if (np.diff(rows) != 1).any(): print('the pose log and the pictures do not go together:', np.diff(rows).tolist(), flush=True)
+    moved = [i for i in range(1, total) if here[i] != here[i - 1]]
+    return files, here, log, rows, (moved[0], moved[-1]) if moved else (0, 0)
+_lag = None
+def live():
+    """Flicker as a player sees it: every frame while the camera moves, and the first second and a half after it stops. Each frame in motion is
+    set against the settled picture of its own pose; what is left over is the light's error, and that must not jump from frame to frame."""
+    global _lag
+    for way, (begin, moves, ev) in LIVE.items():
+        base = None; cases = [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (4, 2)]
+        for gi, q in [(0, 0)] + cases:
+            name = f'{called(gi, q)}, {way}'
+            if gi and not wanted(name) or not gi and not any(wanted(f'{called(*c)}, {way}') for c in cases): continue
+            fov = begin[5]; do(settings(gi=gi, giQuality=q) + f',exposure.minEV={ev},exposure.maxEV={ev},' + pose(begin)); wait(8)
+            files, here, log, rows, (first, last) = series(name, moves, 90); load = lambda f: Image.open(f).convert('RGB')
+            def settled(p, seconds=3): do(pose((*p, fov))); wait(seconds); return shot()[0]
+            if _lag is None:  # how many frames the picture is behind the pose log: once, by going there
+                k = (first + last) // 2; im = np.asarray(load(files[k]), np.float32); off = {}
+                for n in range(3): off[n] = float(np.abs(im - np.asarray(settled(tuple(float(x) for x in log[rows[k] - n, 1:6])), np.float32)).mean())
+                _lag = min(off, key=off.get); print('the picture is', _lag, 'frames behind the pose log', off, flush=True)
+            pose_of = lambda i: tuple(float(x) for x in log[rows[i] - _lag, 1:6]); focal = Image.open(files[0]).height / 2 / np.tan(np.radians(fov / 2))
+            # after the stop: every frame against the same settled picture
+            settled(pose_of(len(files) - 1), 6); rest = [m.blocks(shot()[0]) for _ in range(4)]; ref = np.mean(rest, 0); stop = last + 1 + _lag; stands = range(stop, len(files))
+            after = np.stack([m.off(m.blocks(load(files[i])), ref) for i in stands]); motion, middle = [], (first + last) // 2 + _lag
+            for window in (range(middle - 4, middle + 4), range(stop - 8, stop)):
+                errors, start = [], None
+                for i in window:
+                    im, r, _ = m.align(load(files[i]), settled(pose_of(i))); e = m.off(m.blocks(im), m.blocks(r)); start = pose_of(i)[3] if start is None else start
+                    k = int(round(focal * np.tan(np.radians(pose_of(i)[3] - start)) / m.N)); e = np.roll(e, -k, 1)  # (a turn to the left moves everything to the right)
+                    if k > 0: e[:, -k:] = np.nan
+                    if k < 0: e[:, :-k] = np.nan
+                    errors.append(e)
+                h, w = min(e.shape[0] for e in errors), min(e.shape[1] for e in errors); motion.append(np.stack([e[:h, :w] for e in errors]))
+            v, maps = m.live(motion, after, base)
+            if not gi: base = maps
+            i0 = middle - 4; at = v.pop('at_motion'); at2 = v.pop('at_after'); pics = [path(name, e) for e in ('-in-motion.jpg', '-after-stop.jpg', '-map.png')]
+            m.strip([load(files[i]) for i in range(i0, i0 + 8)], at, pics[0]); m.strip([load(files[stop + k]) for k in (0, 1, 2, 3, 6, 12, 24, 48)], at2, pics[1]); m.heat(np.vstack([maps['motion'], maps['after']]), pics[2])
+            note('Live', name, 'moving: under 1 % of the picture jumps to and fro by 3 L*, under 2 % is off by 6; after the stop: under 0.5 % jumps, right within 0.3 s', v['jumps'] < 1 and v['off'] < 2 and v['jumps_after'] < 0.5 and v['settles'] <= 0.3, dict(v, ev=ev), pics, control=not gi)
+            shutil.rmtree(os.path.dirname(files[0]), ignore_errors=True)
+    do('exposure.minEV=5,exposure.maxEV=14.5')
+
 def night():
     """Light of the day that stays after a change to night, against a night whose light was thrown away and made anew."""
     for view in ('arcade', 'door'):
@@ -337,7 +402,7 @@ def fresh():
             note('After the start', name, 'light against a start with Sky only first, stops (middle, darkest and brightest twentieth): from 20 s on the middle within 0.3, the twentieths within 1; at the end less than 0.3 % of the picture off by 8 L*',
                  all(abs(x[0]) < 0.3 and x[1] > -1 and x[2] < 1 for k, x in v.items() if k not in ('5 s', '10 s', 'stays_wrong', 'creeps')) and v['stays_wrong'] < 0.3, v, [f, g])
 
-SETS = dict(pace=pace, fresh=fresh, rest=rest, motion=motion, night=night, switches=switches, upscalers=upscalers, truth=truth)
+SETS = dict(pace=pace, fresh=fresh, rest=rest, motion=motion, live=live, night=night, switches=switches, upscalers=upscalers, truth=truth)
 start()
 if A.places and A.sets in ('all', 'motion'): sys.exit('motion needs a demo with --pose-log')
 for s in [k for k in SETS if k != 'pace'] if A.sets == 'all' else A.sets.split(','):

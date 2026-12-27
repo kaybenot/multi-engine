@@ -148,3 +148,31 @@ def gray(rgb, reference):
     """Washed out walls: color (chroma) and contrast of the picture against the reference, 1 = the same; the worst tenth of the places."""
     a, b = lab(smooth(rgb)), lab(smooth(reference)); ca, cb = np.hypot(a[..., 1], a[..., 2]), np.hypot(b[..., 1], b[..., 2]); m = (cb > 6) & (b[..., 0] > 8)
     return dict(chroma=round(float(np.percentile(ca[m] / cb[m], 10)), 2) if m.sum() > 50 else None, lift=round(float(np.percentile((a - b)[..., 0], 95)), 1))
+
+def off(a, b):
+    """How far the blocks of one picture are from another's: L* and half of a, b (what is over 1 to 2 is seen side by side)."""
+    return ((lab(smooth(a)) - lab(smooth(b))) * [1, 0.5, 0.5]).astype(np.float32)
+
+def blip(series):
+    """The largest peak or dip in time of every block: how far its light goes AND comes back, L*. 0 for light that only rises or only falls."""
+    up = np.maximum.accumulate; best = 0
+    for s in (series, -series):
+        rise, fall = s - -up(-s), s - -up(-s[::-1])[::-1]; best = np.maximum(best, np.minimum(rise, fall).max(0))
+    return np.sqrt((best ** 2).sum(-1))
+
+def live(motion, after, still=None):
+    """motion: per stretch of consecutive frames their errors (frames, rows, columns, 3) against the settled pictures of the same places;
+    after: the same for the frames since the camera stopped (60 a second); still: the maps of the run without GI, whose own flicker (leaves, edges) is taken off."""
+    size = lambda a: np.sqrt((a ** 2).sum(-1)); rows, columns = after.shape[1:3]
+    def fit(a): b = np.zeros((rows, columns), np.float32); a = np.nan_to_num(a)[:rows, :columns]; b[:a.shape[0], :a.shape[1]] = a; return b
+    maps = dict(motion=np.max([fit(blip(w)) for w in motion], 0), off=np.max([fit(size(w).max(0)) for w in motion], 0), after=blip(after[:60]).astype(np.float32), late=size(after[-1]))
+    clean = {k: a if still is None else np.maximum(a - 1.5 * dilate_max(still[k]), 0) for k, a in maps.items()}
+    wrong = np.array([(np.maximum(size(e) - (0 if still is None else 1.5 * dilate_max(still['late'])), 0) > 3).mean() * 100 for e in after]); bad = np.flatnonzero(wrong > 0.5)
+    where = lambda a: tuple(int(v) * N + N // 2 for v in np.unravel_index(int(np.nan_to_num(a).argmax()), a.shape))[::-1]; p = lambda a, step: round(float((a > step).mean() * 100), 2)
+    return dict(jumps=p(clean['motion'], 3), jumps_worst=round(float(clean['motion'].max()), 1), off=p(clean['off'], 6), off_worst=round(float(clean['off'].max()), 1), jumps_after=p(clean['after'], 3), after_worst=round(float(clean['after'].max()), 1),
+                settles=round((int(bad[-1]) + 1) / 60, 2) if len(bad) else 0.0, wrong_at_stop=round(float(wrong[0]), 2), at_motion=where(clean['motion']), at_after=where(clean['after'])), maps if still is None else clean
+
+def strip(frames, at, path, size=320, zoom=2):
+    """The same place in consecutive frames, brightened, enough to see it jump."""
+    x, y = min(max(at[0] - size // 2, 0), frames[0].width - size), min(max(at[1] - size // 2, 0), frames[0].height - size)
+    sheet([f.crop((x, y, x + size, y + size)).resize((size * zoom, size * zoom), Image.BICUBIC) for f in frames], path, 4, size * zoom, labels=[str(i) for i in range(len(frames))])
