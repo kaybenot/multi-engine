@@ -51,6 +51,8 @@ const char* kInstructions =
     "Play mode runs a server and N clients inside the editor.\n"
     "- Controls are input actions (ProjectSettings/Input.json: maps, actions, bindings) that client systems read with "
     "Input.Action(\"Name\"); the camera is an entity with Camera + ClientOnly moved by a client system.\n"
+    "- A new game: project_create. Its gameType and preset (the settings it starts with, by the kind of game) should fit what the user wants "
+    "to make; ask when that is not clear. Every setting can be changed later.\n"
     "- Start with project_info; the project's AGENTS.md (if there is one) has its conventions. Read components_list before "
     "creating or changing entities. When project_info has engineUpdate, a newer engine release exists: engine_updates says what "
     "changed; tell the user when it matters for the work, and never update without being asked. Before writing C# for the first time, read docs_read('manual/02-scripting') and "

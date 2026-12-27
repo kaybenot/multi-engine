@@ -1494,7 +1494,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             wantSSGI || wantSSR || wantTraced ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
         // SSGI accumulates over frames before the opaque objects: the motion vectors (camera, then moving
         // objects) right after the prepass, which has every opaque surface then; TAA uses the same ones
-        if (pyramid && (wantSSGI || wantTraced)) recordMotionVectors();
+        if (pyramid && (wantSSGI || wantTraced || (wantSSR && deferred))) recordMotionVectors();
         ExtensionTraceInputs rays;  // what an extension that finds light with rays gets
         if (pyramid && wantTraced) {
             for (ExtensionSlot& s : extensions_)
@@ -1554,7 +1554,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
-                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal);
+                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal, deferred, build_.motion, cameraCut);
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
