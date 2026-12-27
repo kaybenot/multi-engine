@@ -46,7 +46,7 @@ struct MEFrame
     // shadows (me_shadows.slang)
     float4 shadowCaster;  // shadow pass only: x = 0 camera / 1 main light cascade / 2 local light;
                           // y = depth bias (texels); w = texel size (cascade: world, local: 1 m from the light)
-    float4 shadowMain;    // x = cascades (0 = no main light shadows), y = strength, z = filter (0 PCF, 1 PCSS), w = PCF kernel
+    float4 shadowMain;    // x = cascades (0 = no main light shadows), y = strength, z = filter (0 PCF, 1 PCSS; + the frame, 0..63, when frames are averaged), w = PCF kernel
     float4 shadowFade;    // x = shadow distance, y = 1 / fade length, z = tan(sun angle / 2) (PCSS), w = cascade resolution
     float4 shadowAtlas;   // x = normal bias (texels), y = atlas size, z = 1 / atlas size, w = PCF kernel of local lights
     float4 cascadeSplits; // camera view depth where each cascade ends

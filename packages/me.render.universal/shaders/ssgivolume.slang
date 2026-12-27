@@ -2,7 +2,7 @@
 // recordVolume, docs/design/ssgi.md, section 24). Screen-space GI, the surface cache and live light all leave their light on
 // the opaque surfaces of the screen; glass, smoke and other transparent things are in front of those. This pass spreads the
 // light of the surfaces over a coarse grid of cells in front of the camera (me_lighting.slang: meGiVolumeSample), which
-// transparent surfaces then take like light probes.
+// transparent surfaces then take like light probes, and the fog (me_lighting.slang: meAirLight).
 //
 // One group per column of cells: each of its threads looks up one place of the screen around the column, then works out one
 // cell. A place tells two things about the air near it: the light its surface receives (the GI's harmonics, one hemisphere),
@@ -39,6 +39,7 @@ struct Place
     float depth;      // view depth; the sky's is far
     float3 l0;        // the average over all directions, and how it leans to one side (as MEProbeSample: irradiance / pi)
     float3 l1;        // luminance
+    float open;       // how much of the open sky's light its surface receives (0..1)
 };
 groupshared Place gPlaces[PLACES];
 
@@ -48,6 +49,7 @@ Place lookUp(uint2 column, uint i)
     o.position = o.normal = o.l0 = o.l1 = 0.0;
     o.known = 0.0;
     o.depth = 0.0;
+    o.open = 0.0;
     // a spiral, denser in the middle, out to half the picture's height
     const float along = (float(i) + 0.5) / float(PLACES);
     const float angle = 2.399963 * float(i);
@@ -67,6 +69,7 @@ Place lookUp(uint2 column, uint i)
     const float intensity = meFrame.ssgi.y;
     o.l0 = max(meYCoCgToRgb(float3(sh.x, chroma.xy)), 0.0) * (0.282095 * intensity);
     o.l1 = sh.yzw * (0.488603 * 2.0 / 3.0 * intensity);
+    o.open = saturate((meLuminance(o.l0) + dot(o.l1, o.normal)) / max(meLuminance(meAmbient(o.normal)) * intensity, 1e-9));
     // the other hemisphere: as bright all over as the surface looks from here
     const float3 back = min(picture.SampleLevel(linearSampler, uv, vp.size.z).rgb, 60000.0) * 0.5;
     o.l0 += back;
@@ -92,7 +95,7 @@ void csSsgiVolume(uint3 group : SV_GroupID, uint slice : SV_GroupThreadID)
     const float close = 0.5 + 0.02 * depth;  // within this distance (m) all places count about the same
     const float reach = 8.0 + 0.25 * depth;  // so far (m) a surface says something about the light at the cell
     float3 l0 = 0.0, l1 = 0.0;
-    float weights = 0.0, unknown = 1.0;
+    float open = 0.0, weights = 0.0, unknown = 1.0;
     for (uint i = 0; i < PLACES; ++i)
     {
         const Place p = gPlaces[i];
@@ -104,6 +107,7 @@ void csSsgiVolume(uint3 group : SV_GroupID, uint slice : SV_GroupThreadID)
         const float weight = (front + 0.01) / (distance2 + close * close);
         l0 += p.l0 * weight;
         l1 += p.l1 * weight;
+        open += p.open * weight;
         weights += weight;
         const float far = distance / reach;
         unknown *= 1.0 - 1.0 / (1.0 + far * far * far * far);
@@ -112,5 +116,5 @@ void csSsgiVolume(uint3 group : SV_GroupID, uint slice : SV_GroupThreadID)
     const float scale = weights > 0.0 ? known / weights : 0.0;  // (times how much is known: cells blend right)
     const uint3 cell = uint3(group.xy, slice);
     outVolume.Store(cell, float4(min(l0 * scale, 60000.0), known));
-    outVolume.Store(cell + uint3(0, 0, ME_GI_VOLUME_SLICES), float4(clamp(l1 * scale, -60000.0, 60000.0), 0.0));
+    outVolume.Store(cell + uint3(0, 0, ME_GI_VOLUME_SLICES), float4(clamp(l1 * scale, -60000.0, 60000.0), open * scale));
 }

@@ -511,7 +511,7 @@ bool ScreenSpaceGI::record(const Inputs& in) {
 
 bool ScreenSpaceGI::recordVolume(const VolumeInputs& in) {
     if (!volume_ || !in.graph || !in.picture || !frameLight_ || !in.frameSet || !in.frameOffset) return false;
-    ME_PROFILE_SCOPE("Render: GI for transparent surfaces");
+    ME_PROFILE_SCOPE("Render: GI in the air");
     RenderGraph& g = *in.graph;
     TargetState& t = targets_[in.target];
     if (!ensure(t.volume, "GI Volume", kVolumeWidth, kVolumeHeight, kHdr, rhi::VisualizeHint::None, 1, 2 * kVolumeSlices)) return false;

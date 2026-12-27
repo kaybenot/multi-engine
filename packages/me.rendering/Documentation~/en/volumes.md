@@ -45,6 +45,24 @@ The profiles are files of your project: change them as you like. A project made 
 
 Hover a parameter in the inspector for its meaning and unit. The editor tool `render_volume_profile` lists them all for AI assistants.
 
+## Fog
+
+**Simple fog** (Fog without *Volumetric*) gives distance: what is far fades into the sky's color. It costs next to nothing. **Volumetric fog** is air that light falls through: beams of the sun between columns and through windows, halos around lamps, shadows in the haze.
+
+Fog takes the light of the place it is in. In a room, an arcade or a cave that light comes from the map's [light probes](package:me.lightprobes), or from the global illumination that runs (screen space, surface cache or ray traced; not in browsers). Without either, nothing tells the fog that it is indoors: it glows with the whole sky, and dark places look milky. So give a map with interiors light probes or one of those methods before you turn the fog down.
+
+Where to start:
+
+| | Attenuation Distance | Volumetric | Anisotropy |
+|---|---|---|---|
+| Clear day, depth only | 1500-5000 m | off | |
+| Beams in a courtyard, a hall, a forest | 150-400 m | on | 0.4-0.7: strongest when looking towards the light |
+| Mist, smoke | 20-100 m, better a **Local Fog Volume** in one place | on | 0-0.3 |
+
+- Beams need a contrast: a dark background behind sunlit air. If they are weak, make the fog thicker (a smaller Attenuation Distance) before you raise *Sun Intensity*.
+- *Ambient Intensity* is the light from the surroundings in the volumetric fog, *Sun Intensity* and *Local Lights Intensity* that of the lights. 1 is what the scene's light gives; lower the ambient light for harder beams.
+- *Volumetric Distance* is how far beams reach; beyond it the fog is the simple one. A shorter distance makes them sharper.
+
 ## Volumetric clouds
 
 A layer of clouds between **Bottom Altitude** and **Bottom Altitude + Thickness** above the planet's surface. Its shape: a weather map (coverage and cloud type at each place, procedural or from a texture) and 3D noise whose threshold depends on the height: a cloud has a flat base and gets narrower upwards, ending in a dome (cumulus); type 0 is a low, flat sheet (stratus), type 1 reaches the top of the layer. The defaults give fair-weather clouds seen from the ground.

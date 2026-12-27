@@ -140,12 +140,13 @@ float meShadowPCF(bool atlas, float2 uv, float depth, float layer, float mapSize
 }
 
 // Per-pixel noise in 0..1 (Jimenez, interleaved gradient noise): rotates the PCSS pattern so
-// its few taps blur into a smooth penumbra instead of banding.
+// its few taps blur into a smooth penumbra instead of banding. With temporal anti-aliasing or an upscaler it is another one in
+// every frame (noise that stays where it is on the screen is a pattern to an upscaler: diagonal stripes in the penumbra).
 float meShadowNoise(float3 positionWS)
 {
     float4 clip = meWorldToClip(positionWS);
     float2 pixel = (clip.xy / max(abs(clip.w), 1e-6) * 0.5 + 0.5) * meFrame.screen.xy;
-    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+    return frac(52.9829189 * frac(dot(floor(pixel), float2(0.06711056, 0.00583715))) + (meFrame.shadowMain.z - 1.0) * 0.618034);
 }
 
 // PCSS in a main light cascade (orthographic: depth is linear, penumbra = distance x tan(sun size)).

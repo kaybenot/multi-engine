@@ -107,7 +107,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 **How it works (in short):** at ¼ resolution (½ on Ultra), 1-2 directions on the screen per pixel; along each a few depth samples. Every sample covers part of the hemisphere above the pixel (a mask of 32 sectors with a constant thickness) and gives it its light from the previous frame. Directions nothing covers get the sky only where the sky really is on screen in that direction (or at the edge of the screen on that side); what is hidden behind something gets the light of what the screen does show. Directions the screen cannot show (they leave the view — e.g. a ceiling above the camera) get the sky in the proportion in which the view is open: none in a closed room. The result is averaged over frames (with the history rejected on movement and freshly uncovered places), filtered in space and stored as spherical harmonics that a material evaluates for its own normal — normal maps included.
 
-**What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. Transparent materials (glass, smoke) and lit particles get it more coarsely, from the lit surfaces around them, so a window pane in the shade does not reflect the open sky; this works with every live method, and costs nothing in views without them. **Not** (they keep the sky / `AmbientLight`): the water surface, fog, clouds, and transparent materials on the Compat tier and in browsers. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting.
+**What uses it:** lit Shader Graph materials, the default material, terrains and alpha-clipped objects — with no changes to projects. Transparent materials (glass, smoke) and lit particles get it more coarsely, from the lit surfaces around them, so a window pane in the shade does not reflect the open sky; the fog takes the same light, so dark rooms do not fill with a bright haze. This works with every live method, and costs nothing in views without them. **Not** (they keep the sky / `AmbientLight`): the water surface, clouds, and fog and transparent materials on the Compat tier and in browsers. The Shader Graph / VFX Graph node **Indirect Light** gives this light to custom lighting.
 
 **Cost** (RTX 3070, 2560×1440; measurements in `docs/design/ssgi-benchmark.md`): Low +0.8 ms, Medium +1.0 ms, High +1.3 ms, Ultra +4.8 ms of GPU time per frame (net — GTAO does not run then); CPU +0.02-0.05 ms. About 80 MB of memory per view on Ultra, less on the other levels (the depth pyramid, the color history with mips, the SSGI history). In a forest with alpha-clipped leaves add ~0.2 ms (the leaves go into the prepass).
 
@@ -174,8 +174,8 @@ It is an addition for strong cards. What each player sees:
 
 | The player's card | Light from the surroundings | Reflections |
 |---|---|---|
-| with ray tracing, live light on | rays; baked light for glass, particles, fog | the screen, then rays, then probes |
-| any other desktop card, surface cache on | patches with rays; baked light for glass, particles, fog | the screen, then reflection probes |
+| with ray tracing, live light on | rays; the same, coarser, for glass, particles, fog | the screen, then rays, then probes |
+| any other desktop card, surface cache on | patches with rays; the same, coarser, for glass, particles, fog | the screen, then reflection probes |
 | any other | lightmaps and light probes where baked, SSGI for what is near | the screen, then reflection probes |
 | weak (SSGI off) | lightmaps and light probes where baked, else the sky | reflection probes, the sky |
 

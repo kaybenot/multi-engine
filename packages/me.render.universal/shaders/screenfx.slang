@@ -17,7 +17,7 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
-    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -158,11 +158,12 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     }
     radiusPx = min(radiusPx, 256.0);
     const int kSlices = 2, kSteps = 6;
-    // with TAA: interleaved gradient noise, a new one every frame (TAA averages them); without (w < 0): a
-    // 4 x 4 tile of 16 different directions that the 5 x 5 blur averages (IGN alone leaves diagonal stripes)
+    // A 4 x 4 tile of 16 different directions that the 5 x 5 blur averages: nothing of the tile is left on a flat surface in
+    // any single frame. With temporal anti-aliasing (w >= 0) every frame turns it by the golden ratio, so the frames together
+    // look in more directions. (It was interleaved gradient noise that hardly changed from one frame to the next: the blur
+    // left diagonal stripes, TAA clipped them away, and DLSS and FSR took them for a pattern on the walls and sharpened it.)
     static const float kTile[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-    float noise = fx.params0.w >= 0.0 ? fxNoise(float2(id.xy) + fx.params0.w * 7.0)
-                                       : (kTile[(id.y & 3) * 4 + (id.x & 3)] + 0.5) / 16.0;
+    float noise = frac((kTile[(id.y & 3) * 4 + (id.x & 3)] + 0.5) / 16.0 + max(fx.params0.w, 0.0) * 0.618034);
     float visibility = 0.0;
     for (int s = 0; s < kSlices; ++s)
     {
@@ -352,7 +353,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     }
     int steps = clamp(int(lengthPx * 0.25), 8, 48);
     float tStart = min(1.5 / lengthPx, 0.5);  // past the pixel itself
-    float jitter = fxNoise(float2(id.xy));
+    float jitter = fxNoise(float2(id.xy) + fx.params1.x * 5.588238);  // (another one every frame: an upscaler keeps what stays)
     float thickness = fx.params0.y;
     float prevT = tStart, prevDiff = -1.0;
     float hitT = -1.0;
