@@ -59,8 +59,8 @@ const std::vector<EnvironmentEffect> kEffects = {
     {"fog", "Fog", "Fog", "Height fog with an optional volumetric part lit by the sun (god rays) and local lights."},
     {"clouds", "Volumetric Clouds", "Clouds", "Ray-marched 3D clouds lit by the sun and the sky, moving with the wind, casting shadows on the ground. Needs the Physically Based Sky."},
     {"cloudLayer", "Cloud Layer", "Clouds", "A flat, cheap layer of clouds high in the sky (any sky type)."},
-    {"depthOfField", "Depth Of Field", "Lens", "Blur in front of and behind the focus distance."},
-    {"motionBlur", "Motion Blur", "Lens", "Blur along the movement of the camera and objects (needs TAA's motion vectors)."},
+    {"depthOfField", "Depth Of Field", "Lens", "Blur in front of and behind the focus."},
+    {"motionBlur", "Motion Blur", "Lens", "Blur along the movement of the camera and of objects, as a film camera's shutter makes it. Looks the same at every frame rate."},
     {"ambientOcclusion", "Ambient Occlusion", "Lighting", "Screen-space ambient occlusion (GTAO): contact darkening in corners and creases."},
     {"ssr", "Screen Space Reflections", "Lighting",
      "Reflections of what is on screen, sharp on smooth surfaces (water, wet floors, metal), blurred on rougher ones. "
@@ -265,15 +265,21 @@ std::vector<EnvironmentParam> makeParams() {
     add(kCloudLayer, "texture", "Texture", K::Texture, ME_ENV_OFFSET(cloudLayer.texture), 0, 0, "Optional (red = density). Procedural when empty.");
     // ---- lens extras
     add(kDepthOfField, "mode", "Mode", K::Enum, ME_ENV_OFFSET(depthOfField.mode), 0, 0, "", {"Off", "Gaussian", "Bokeh"});
+    add(kDepthOfField, "focus", "Focus", K::Enum, ME_ENV_OFFSET(depthOfField.focus), 0, 0,
+        "At A Distance: Focus Distance, or the four ranges of Gaussian. Middle Of The Picture: on what is there, like a camera's autofocus; both modes then "
+        "blur by Aperture and Focal Length.", {"At A Distance", "Middle Of The Picture"});
+    add(kDepthOfField, "focusSpeed", "Focus Speed", K::Float, ME_ENV_OFFSET(depthOfField.focusSpeed), 0.5f, 30, "Middle Of The Picture: how fast the focus follows. 6: most of the way in a third of a second.");
     add(kDepthOfField, "focusDistance", "Focus Distance (m)", K::Float, ME_ENV_OFFSET(depthOfField.focusDistance), 0.1f, 1000, "", {}, true);
-    add(kDepthOfField, "aperture", "Aperture (f/)", K::Float, ME_ENV_OFFSET(depthOfField.aperture), 1, 32, "Bokeh: smaller = blurrier.");
+    add(kDepthOfField, "aperture", "Aperture (f/)", K::Float, ME_ENV_OFFSET(depthOfField.aperture), 1, 32, "A lens (Bokeh, or the focus in the middle): smaller = blurrier.");
     add(kDepthOfField, "focalLength", "Focal Length (mm)", K::Float, ME_ENV_OFFSET(depthOfField.focalLength), 10, 300);
     add(kDepthOfField, "nearStart", "Near Start (m)", K::Float, ME_ENV_OFFSET(depthOfField.nearStart), 0, 100);
     add(kDepthOfField, "nearEnd", "Near End (m)", K::Float, ME_ENV_OFFSET(depthOfField.nearEnd), 0, 100);
     add(kDepthOfField, "farStart", "Far Start (m)", K::Float, ME_ENV_OFFSET(depthOfField.farStart), 0, 1000);
     add(kDepthOfField, "farEnd", "Far End (m)", K::Float, ME_ENV_OFFSET(depthOfField.farEnd), 0, 2000);
     add(kDepthOfField, "maxRadius", "Max Blur (px)", K::Float, ME_ENV_OFFSET(depthOfField.maxRadius), 1, 32);
-    add(kMotionBlur, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(motionBlur.intensity), 0, 1);
+    add(kMotionBlur, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(motionBlur.intensity), 0, 1, "How much of a frame the shutter is open. A film camera: 0.5.");
+    add(kMotionBlur, "frameRate", "Made For (FPS)", K::Float, ME_ENV_OFFSET(motionBlur.frameRate), 0, 120,
+        "The blur of a film with this many frames a second, whatever the game's frame rate is. Lower = more blur. 0: the game's own (little is left at high rates).");
     add(kMotionBlur, "maxVelocity", "Max Blur (px)", K::Float, ME_ENV_OFFSET(motionBlur.maxVelocity), 1, 128);
     add(kAmbientOcclusion, "intensity", "Intensity", K::Float, ME_ENV_OFFSET(ambientOcclusion.intensity), 0, 4, "0 = off.");
     add(kAmbientOcclusion, "radius", "Radius (m)", K::Float, ME_ENV_OFFSET(ambientOcclusion.radius), 0.05f, 10);

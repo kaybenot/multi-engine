@@ -39,11 +39,29 @@ The profiles are files of your project: change them as you like. A project made 
 | Fog | Light Shafts | Rays around the sun without volumetric fog: cheap, see [below](#light-shafts). |
 | Clouds | Volumetric Clouds, Cloud Layer | Ray-marched 3D clouds and a cheap 2D layer. |
 | Wind | Wind | What moves grass and trees (package Vegetation): speed, direction, gusts. |
-| Lens | Depth Of Field, Motion Blur | |
+| Lens | Depth Of Field, Motion Blur | What is out of focus and what moves is blurred, see [below](#focus-and-motion). |
 | Lens | Lens Flare | Ghosts, glow and rays around the sun and lamps, see [below](#lens-flares). |
 | Lighting | Ambient Occlusion, Screen Space Reflections | |
 
 Hover a parameter in the inspector for its meaning and unit. The editor tool `render_volume_profile` lists them all for AI assistants.
+
+## Fog
+
+**Simple fog** (Fog without *Volumetric*) gives distance: what is far fades into the sky's color. It costs next to nothing. **Volumetric fog** is air that light falls through: beams of the sun between columns and through windows, halos around lamps, shadows in the haze.
+
+Fog takes the light of the place it is in. In a room, an arcade or a cave that light comes from the map's [light probes](package:me.lightprobes), or from the global illumination that runs (screen space, surface cache or ray traced; not in browsers). Without either, nothing tells the fog that it is indoors: it glows with the whole sky, and dark places look milky. So give a map with interiors light probes or one of those methods before you turn the fog down.
+
+Where to start:
+
+| | Attenuation Distance | Volumetric | Anisotropy |
+|---|---|---|---|
+| Clear day, depth only | 1500-5000 m | off | |
+| Beams in a courtyard, a hall, a forest | 150-400 m | on | 0.4-0.7: strongest when looking towards the light |
+| Mist, smoke | 20-100 m, better a **Local Fog Volume** in one place | on | 0-0.3 |
+
+- Beams need a contrast: a dark background behind sunlit air. If they are weak, make the fog thicker (a smaller Attenuation Distance) before you raise *Sun Intensity*.
+- *Ambient Intensity* is the light from the surroundings in the volumetric fog, *Sun Intensity* and *Local Lights Intensity* that of the lights. 1 is what the scene's light gives; lower the ambient light for harder beams.
+- *Volumetric Distance* is how far beams reach; beyond it the fog is the simple one. A shorter distance makes them sharper.
 
 ## Volumetric clouds
 
@@ -110,6 +128,25 @@ VolumeProfiles.Set(flash, "lensFlare.look", Assets.WetLens);
 ```
 
 Lamps have to be uncovered: a light inside a closed mesh is behind that mesh. *Size* of the component says how far in front of the light's middle things do not count (10 cm without one), so the glass of a bulb needs a light of its size.
+
+## Focus and motion
+
+**Depth Of Field.** *Mode* chooses the look: *Gaussian* is a soft haze, *Bokeh* makes discs of lights like a photograph. *Focus* says what is sharp:
+
+- *At A Distance*: a place you know, in a cutscene or a dialogue. Bokeh focuses on *Focus Distance*, Gaussian blurs by its two ranges (near and far, start and end).
+- *Middle Of The Picture*: what the player looks at, like the autofocus of a camera. *Focus Speed* is how fast it follows. Both modes then blur by *Aperture* and *Focal Length*.
+
+The defaults (f/5.6, 50 mm) blur little, as a real camera does in a room. For a blur everybody sees take f/1.8 to f/2.8, 70 to 85 mm and a *Max Blur* of 12 to 16.
+
+**Motion Blur.** *Intensity* is how much of a frame the shutter is open, *Made For (FPS)* how long such a frame is: 0.5 at 30 FPS is a film's blur, 1 is strong. It looks the same whether the game runs at 40 or at 300 frames a second, needs no TAA, and blurs moving objects as well as the picture of a moving camera. *Max Blur* is the longest way in pixels of a picture 1080 pixels high.
+
+On the quality level Low both are off. Players decide in the game's menu:
+
+```csharp
+// client: null = what the quality level says
+GraphicsSettings.MotionBlur = false;
+GraphicsSettings.DepthOfField = true;
+```
 
 ## Units
 

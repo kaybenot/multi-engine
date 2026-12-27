@@ -29,7 +29,7 @@ struct LiveParams
     uint4 table;       // x = places - 1 (a power of two), y = places a frame may update, z = frame, w = frames a place is kept
     uint4 counts;      // x = lamps, y = which request list this frame writes (0, 1), z = first place csLiveSweep looks at, w = room in a list
     // the surface cache (LIVE_PATCHES)
-    float4 patches;    // x = rays of a patch per frame, y = of one that was just made, z = patches a pixel looks at, w = how far around it, in their sizes
+    float4 patches;    // x = rays of a patch per frame, y = of one that was just made
     float4 patches2;   // x = how much things smaller than a patch shade (0..1), y = samples for that, z = share of the guided rays, w = 1: the asked patches are this frame's work
     // the scene's own tree (LIVE_TREE)
     uint4 tree;        // xy = address of its nodes, zw = of the instances (LiveTreeInstance)
@@ -76,6 +76,9 @@ struct LivePatch
     uint more;         // share of the sky, frames averaged (0: nothing known yet)
     uint2 walls;       // how close something stands in 8 directions along the surface (livePackWall), a byte each
     uint2 spare;
+    uint2 shown;       // what pixels see: the same light smoothed with the patches beside it and over a few frames (csPatchFilter)
+    uint shownChroma;
+    uint shownMore;    // share of the sky, 1 / the share of its own light in it (0: not smoothed yet)
 };
 static const float LIVE_SMALL = 1.0 / 16.0;  // (the sun on white is 40000 nits: near the end of a half)
 
@@ -634,6 +637,15 @@ uint livePackNormal(float3 n)
 }
 float3 liveUnpackNormal(uint p) { return meOctDecode(float2(p & 0xFFFFu, p >> 16) / 65535.0); }
 
+// Something moved or was switched around here lately. anchor: in the cache's space
+bool liveAwake(float3 anchor)
+{
+    for (uint w = 0; w < 8 && lp.wakes[w].w > 0.0; ++w)
+        if (distance(anchor, lp.wakes[w].xyz) < lp.wakes[w].w)
+            return true;
+    return false;
+}
+
 // Asks for an update of the place (once a frame; when there are more than fit, by chance, so that every one has its turn).
 void liveAsk(uint place, bool urgent, bool now = false)
 {
@@ -655,11 +667,7 @@ void liveAsk(uint place, bool urgent, bool now = false)
         LiveRandom turn = liveRandom(place ^ 0x5A5A5A5Au, lp.table.z);
         if (turn.next() > max(often, asfloat(liveArguments[7])))
         {
-            bool awake = false;
-            const float3 at = livePlaces[place].anchor;
-            for (uint w = 0; w < 8 && !awake && lp.wakes[w].w > 0.0; ++w)
-                awake = distance(at, lp.wakes[w].xyz) < lp.wakes[w].w;
-            if (!awake)
+            if (!liveAwake(livePlaces[place].anchor))
                 return;
         }
     }
@@ -730,7 +738,7 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n)
     const float3x3 basis = liveBasis(up);
     const float2 along = float2(dot(basis[0], d), dot(basis[1], d));
     const float way = length(along) / known.size;
-    return way < 0.005 || way < 0.95 * liveFree(livePatches[place].walls, along);
+    return way < 0.005 || way < 0.95 * min(liveFree(livePatches[place].walls, along), LIVE_FAR_WALL);
 }
 #else
 static const float LIVE_ABOVE = 0.1;  // of the size
@@ -820,7 +828,8 @@ LiveLight liveHere(float3 p, float3 n, inout LiveRandom random)
 // building needs a hundred thousand places, each asks for more of them, and none gets its rays in time.
 #if LIVE_PATCHES
 static const uint LIVE_FINER = 0;
-static const float LIVE_COARSE = 8.0;  // of the smallest size (the sun is asked for at every hit: a sunlit spot is smaller than this)
+static const float LIVE_COARSE = 4.0;  // of the smallest size (the sun is asked for at every hit: a sunlit spot is smaller than this). Twice that
+                                        // let light through thin walls: a cell of 2 m reaches far into the next room
 #else
 static const uint LIVE_FINER = 2;  // where walls run through a cell, places of half and of a quarter its size
 static const float LIVE_COARSE = 4.0;

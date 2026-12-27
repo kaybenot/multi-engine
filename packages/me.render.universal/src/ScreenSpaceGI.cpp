@@ -298,7 +298,8 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     // (twice as wide: the right half is the accumulation's own, what it watches to notice that the light changed)
     for (Image* img : {&t.historyC[0], &t.historyC[1]})
         if (!ensure(*img, img == &t.historyC[0] ? "SSGI History C0" : "SSGI History C1", lw * 2, lh, kNormal, rhi::VisualizeHint::None)) return false;
-    reset = reset || !t.historyA[prev].valid;
+    // (rays took over from the screen, or gave up: in a dark hall the screen's guess was hundreds of times too bright)
+    reset = reset || t.changed || !t.historyA[prev].valid;
     // An exposure many times another from one frame to the next is another light (noon turned into night by a menu): last frame's light in
     // this frame's units would be thousands of times too bright, and fade for seconds.
     if (t.exposure > 0.0f && (in.preExposure > t.exposure * kExposureJump || in.preExposure * kExposureJump < t.exposure)) reset = true;
@@ -381,7 +382,10 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     const auto reads = in.reads;
 
     const ScreenEffects::ScreenBindings traceParams = params(0);
-    if (!(in.traced && in.trace && in.trace(rawA, rawB))) {
+    const bool traced = in.traced && in.trace && in.trace(rawA, rawB);
+    t.changed = traced != t.traced;
+    t.traced = traced;
+    if (!traced) {
         // --- what the trace asks about the surfaces it finds (half resolution; at least 8 pixels: all of its mips exist)
         const uint32_t sw = std::max(full.width >> 1, 8u), sh = std::max(full.height >> 1, 8u);
         static_assert(kSurfaceMips == std::extent_v<decltype(Image::mips)>);
@@ -642,7 +646,7 @@ void ScreenSpaceGI::recordMemory(const Inputs& in, TargetState& t, RGTexture sur
 
 bool ScreenSpaceGI::recordVolume(const VolumeInputs& in) {
     if (!volume_ || !in.graph || !in.picture || !frameLight_ || !in.frameSet || !in.frameOffset) return false;
-    ME_PROFILE_SCOPE("Render: GI for transparent surfaces");
+    ME_PROFILE_SCOPE("Render: GI in the air");
     RenderGraph& g = *in.graph;
     TargetState& t = targets_[in.target];
     if (!ensure(t.volume, "GI Volume", kVolumeWidth, kVolumeHeight, kHdr, rhi::VisualizeHint::None, 1, 2 * kVolumeSlices)) return false;

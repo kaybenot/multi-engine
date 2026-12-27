@@ -533,7 +533,9 @@ Glass, lanterns and smoke are not in the depth prepass, so no live method (scree
 
 Transparent materials take the cell as if light probes stood there (`meAddGiVolume` in `me_lighting.slang` adds it to `MEBasePlace`), so everything that knows how to use probes works: diffuse light, reflections (the sky shows only as far as it is what lights the place), the brightness of reflection probes. Order: an object's own record (a lightmap), light probes, this grid, the sky. Baked light goes first because it has the light of Baked lamps in it, which transparent surfaces do not get otherwise.
 
-**Limits.** A cell is about 1/40 of the screen wide, and knows only what is on the screen: smoke between two rooms, or a pane whose room is hidden, takes the light of what is near it in the picture. Compat tier and WebGPU keep the sky (their fragment shaders have no texture to spare). Fog, clouds and water are as before. The grid has no history: its input is steady already.
+**Limits.** A cell is about 1/40 of the screen wide, and knows only what is on the screen: smoke between two rooms, or a pane whose room is hidden, takes the light of what is near it in the picture. Compat tier and WebGPU keep the sky (their fragment shaders have no texture to spare). Clouds and water are as before. The grid has no history: its input is steady already.
+
+**The fog** asks the same grid since 2026-12-27, so the pass also runs in views with fog ([fog](fog.md)). For it a cell holds one more number: how much of the open sky's light the surfaces near it receive.
 
 **Test**: `render_tests --gi-transparent-only`. In a room with a window a matte card reads 0.063 as an opaque surface and 0.056 as a transparent one (0.548 with the sky's light), a smooth pane 0.017 and 0.011 (0.237). In the open 0.184 and 0.187. The camera moving past changes the transparent card by no more a frame than the opaque one.
 

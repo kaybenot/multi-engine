@@ -8,7 +8,7 @@
 //
 // Which items a lighting path gets: the opaque mesh items whose shader has a G-buffer stage (CompiledShader::
 // gbufferSpirv: lit opaque shader graphs and the default material, shaders/lib/me_gbuffer.slang) and draws with the
-// standard depth state (gbufferEligible). The renderer puts them first among the opaque items. Everything else
+// standard depth state, of the material types Standard and Leaves (gbufferEligible). The renderer puts them first among the opaque items. Everything else
 // stays forward and is drawn after them, over the same color and depth: unlit graphs, custom depth states,
 // transparent materials, renderer extensions (terrains, water), particles, the editor's grid.
 //
@@ -84,6 +84,7 @@ struct LightingPathFrame {
     RGLoad depthLoad = RGLoad::Clear;    ///< Load: the forward items' prepass (or a feature) drew into it
     std::array<float, 4> clearColor{};   ///< the background where nothing is drawn (linear), with colorLoad Clear
     uint32_t items = 0;                  ///< how many items drawGBuffer() draws (> 0)
+    uint32_t surfaceTypes = 0;           ///< the material types among them: bit 1 << SurfaceType (me/assets/Material.h)
     // The camera's descriptor set and frame data offset: filled later in render(), read when the passes run.
     const rhi::ResourceSet* frameSet = nullptr;
     const size_t* frameOffset = nullptr;
@@ -157,7 +158,8 @@ private:
 /// Whether opaque items drawn with this shader can go to a lighting path: it has a G-buffer stage, draws meshes
 /// (not particles, not full screen), is opaque and keeps the standard depth state (written, tested less or
 /// less-or-equal; other tests rely on the forward pass's order). Its cull mode and alpha clip do not matter. Only the
-/// standard surface type: a G-buffer has no room for what skin, leaves, clear coat and cloth add, they are lit forward.
+/// surface types Standard and Leaves (LightingPathFrame::surfaceTypes): a G-buffer has no room for what skin, clear coat
+/// and cloth add, they are lit forward.
 bool gbufferEligible(const CompiledShader& shader);
 /// Whether SceneRenderer::recordSurfaces can draw it: the same, but of any surface type (what a type adds is left out).
 bool surfacePictureEligible(const CompiledShader& shader);

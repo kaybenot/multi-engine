@@ -233,19 +233,23 @@ struct CloudLayerSettings {          // a cheap 2D layer (low quality levels, or
 
 // ---- depth of field, motion blur, ambient occlusion, reflections (stage "extras")
 enum class DepthOfFieldMode : int32_t { Off = 0, Gaussian = 1, Bokeh = 2 };
+enum class DepthOfFieldFocus : int32_t { Distance = 0, Middle = 1 };
 struct DepthOfFieldSettings {
     int32_t mode = 0;
-    float focusDistance = 10.0f;    // m
-    float aperture = 5.6f;          // Bokeh: f-number (smaller = more blur)
+    int32_t focus = 0;              // DepthOfFieldFocus. Middle: on what is in the middle of the picture, in both modes through a lens
+    float focusSpeed = 6.0f;        // Middle: how fast the focus follows (1 / s)
+    float focusDistance = 10.0f;    // Distance: m
+    float aperture = 5.6f;          // a lens (Bokeh; Gaussian with the focus in the middle): f-number (smaller = more blur)
     float focalLength = 50.0f;      // mm
-    float nearStart = 0.0f, nearEnd = 4.0f;    // Gaussian: m
+    float nearStart = 0.0f, nearEnd = 4.0f;    // Gaussian with the focus at a distance: m
     float farStart = 20.0f, farEnd = 60.0f;
     float maxRadius = 8.0f;         // pixels at 1080p
 };
 
 struct MotionBlurSettings {
-    float intensity = 0.0f;         // 0..1 (of the shutter time of one frame)
-    float maxVelocity = 32.0f;      // pixels at 1080p
+    float intensity = 0.0f;         // 0..1: how much of a frame of `frameRate` the shutter is open (a film camera: 0.5)
+    float frameRate = 30.0f;        // so many frames a second the blur is made for, whatever the game's are; 0: the game's own
+    float maxVelocity = 64.0f;      // pixels at 1080p
 };
 
 struct AmbientOcclusionSettings {

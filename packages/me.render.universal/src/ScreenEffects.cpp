@@ -86,7 +86,7 @@ void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t sampl
     for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
         post_->computePipeline(e);
     prewarmDepthOfField(color);
-    post_->graphicsPipeline("screenfx.psMotionBlur", color);
+    prewarmMotionBlur(color);
     if (samples > 1) {
         post_->graphicsPipeline("msaa.psResolvePrepass", kNormalFormat, depth);
         post_->graphicsPipeline("msaa.psFarDepth", color, depth, false);
@@ -722,6 +722,10 @@ void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.pyramid);
     destroy(t.occlusion);
     destroy(t.contact);
+    for (FocusSlot& f : t.focus.slots) {
+        if (f.readback) ctx_->destroyBuffer(f.readback);
+        f = {};
+    }
     for (RangeSlot& r : t.range) {
         if (r.readback) ctx_->destroyBuffer(r.readback);
         r = RangeSlot{};
@@ -1062,7 +1066,7 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const AmbientOcclusionSettings& ao = env.ambientOcclusion;
-    // w: the frame (noise turns, TAA averages it), or -1 without TAA (a fixed 4 x 4 noise tile for the blur)
+    // w: the frame (the noise turns, TAA averages it), or -1 without TAA (always the same noise)
     set4(p.params0, std::max(ao.radius, 0.05f), std::max(ao.intensity, 0.0f), std::clamp(ao.thickness, 0.0f, 1.0f),
          temporal ? static_cast<float>(t.frame++ % 64) : -1.0f);
     if (detail > 0.0f || detailByDepth > 0.0f) set4(p.params1, std::max(detail, 0.0f), std::max(detailByDepth, 0.0f), 0.0f, 0.0f);
@@ -1115,13 +1119,13 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
 
 void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
                                       RGTexture depth, RGTexture normals, float preExposure,
-                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen) {
+                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen, float minSmoothness, bool temporal) {
     frameSSR_ = {};
     TargetState& t = targets_[target];
     t.ssrActive = t.reflectionsTraced = t.reflectionHistory = false;
     t.ssrExposureRatio = 0.0f;
     if (!ready_ || !depth || !normals) return;
-    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure);
+    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure, minSmoothness, temporal);
     if (!traced) return;
     const RGTextureDesc full = g.desc(depth);
     if (!ensure(t.reflections, "Reflections", std::max(1u, full.width / 2), std::max(1u, full.height / 2),
@@ -1134,7 +1138,7 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
 }
 
 void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env,
-                                            const Camera& cam, RGTexture depth, RGTexture normals, float preExposure) {
+                                            const Camera& cam, RGTexture depth, RGTexture normals, float preExposure, float minSmoothness, bool temporal) {
     // no image of last frame yet: nothing to reflect (next frame will have one). Materials blur the reflection with its
     // mips (their roughness), so a history without them (made before SSR was on) does not count either.
     if (!t.history.valid || !t.historyMips || t.historyExposure <= 0.0f) return;
@@ -1147,7 +1151,8 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
     post_->beginFrame(frameIndex);
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;
-    set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), 0.0f);
+    set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), minSmoothness);
+    set4(p.params1, temporal ? static_cast<float>(t.reflectionsFrame++ % 64) : 0.0f, 0.0f, 0.0f, 0.0f);
     // the color is read by the materials (binding 24), after this frame's history replaced last frame's exposure
     t.ssrExposureRatio = preExposure / t.historyExposure;
     rhi::Buffer ub;
@@ -1180,45 +1185,6 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
     });
     frameSSR_ = out;
     t.ssrActive = t.reflectionHistory = true;
-}
-
-// ================================================================================== lens effects
-
-RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
-                                          RGTexture color, RGTexture motion) {
-    const MotionBlurSettings& mb = env.motionBlur;
-    if (!ready_ || !q.motionBlur || mb.intensity <= 0.0f || !color || !motion) return color;
-    const RGTextureDesc d = g.desc(color);
-    const rhi::Pipeline pipeline = post_->graphicsPipeline("screenfx.psMotionBlur", d.format);
-    if (!pipeline) return color;
-    post_->beginFrame(frameIndex);
-    FxParams p = paramsFor(cam, d.width, d.height, d.width, d.height);
-    set4(p.params0, std::clamp(mb.intensity, 0.0f, 1.0f), std::max(mb.maxVelocity, 1.0f) * static_cast<float>(d.height) / 1080.0f);
-    rhi::Buffer ub;
-    uint64_t uo;
-    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return color;
-    const RGTexture out = g.createTexture("Motion Blur", d);
-    PostProcess* kit = post_;
-    g.addPass("Motion Blur", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-        b.read(color);
-        b.read(motion);
-        b.setColor(0, out, RGLoad::DontCare);
-        return [=](RGContext& c) {
-            rhi::ResourceSet set = kit->allocateSet(frameIndex);
-            if (!set) return;
-            PostProcess::SetBindings sb;
-            sb.uniform = ub;
-            sb.uniformOffset = uo;
-            sb.uniformSize = sizeof(FxParams);
-            sb.textures[2] = c.view(color);
-            sb.textures[3] = c.view(motion);
-            kit->writeSet(set, sb);
-            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
-            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
-            c.cmd.draw(3, 1, 0, 0);
-        };
-    });
-    return out;
 }
 
 // ======================================================================================== MSAA

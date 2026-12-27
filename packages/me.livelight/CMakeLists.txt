@@ -25,12 +25,14 @@ me_add_package_rendering(
         surfacecache:csPatchArguments:compute:full
         surfacecache:csPatchAsk:compute:full
         surfacecache:csPatchUpdate:compute:full
+        surfacecache:csPatchFilter:compute:full
         surfacecache:csPatchGather:compute:full
         surfacecache:csPatchReflect:compute:full
         surfacecachetree:csPatchSweep:compute:full
         surfacecachetree:csPatchArguments:compute:full
         surfacecachetree:csPatchAsk:compute:full
         surfacecachetree:csPatchUpdate:compute:full
+        surfacecachetree:csPatchFilter:compute:full
         surfacecachetree:csPatchGather:compute:full)
 
 # Rooms, doors, thin walls and mirrors, measured in the picture. Without a graphics card that traces rays: skipped.
