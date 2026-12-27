@@ -104,6 +104,7 @@ private:
     FgSize region_;  // of depth and motion, the size the frame was drawn at
     bool prepared_ = false;
     bool failed_ = false;
+    FgResult reported_ = FgResult::Ok;  // why the last frame got no new one: logged once
     uint32_t frames_ = 0;  // configured: new frames for a drawn one, 0: off
     uint32_t presentId_ = 0;
     uint64_t sleptFor_ = UINT64_MAX;  // the frame xellSleep was called for: its markers may follow

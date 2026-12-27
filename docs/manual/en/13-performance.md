@@ -43,7 +43,7 @@ Window → Analysis → **Profiler** (Ctrl+7) → **Record**, play, **Stop**. Th
 
 Game builds: a client records with **F9** into `Profiles/client-*.meprof`, a dedicated server with `--profile [seconds]`; open the files with *Open...*. With `--remote-profiler` (or Project Settings → Player → *Remote profiler in builds*) the editor's **Remote...** records a running client or server on this computer and reads its statistics (the token is printed when the game starts).
 
-**F3** in a game build opens the client's debug overlay: the game's name, where it plays, the FPS, and what draws it ([graphics hardware](graphics-hardware.md)). Otherwise the build shows none of it; Project Settings → Player → *Name and FPS in builds* keeps the line with the name and the FPS in the corner all the time.
+**F3** in a game build opens the client's debug overlay: the game's name, where it plays, the FPS (with [frame generation](upscaling.md) the drawn and the shown ones), and what draws it ([graphics hardware](graphics-hardware.md)). Otherwise the build shows none of it; Project Settings → Player → *Name and FPS in builds* keeps the line with the name and the FPS in the corner all the time.
 
 The GPU time there is an average over the last second. With V-Sync or another frame limit it can be higher than without one, at the same FPS: a graphics card with time to spare lowers its clocks, and the same work takes longer. Compare GPU times with V-Sync off and no frame rate limit.
 

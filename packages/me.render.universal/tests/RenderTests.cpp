@@ -45,6 +45,7 @@
 #include "me/assets/RuntimeMeshes.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
 #include "me/render/AppWindow.h"

@@ -11,11 +11,13 @@
 //       app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, ...); });
 //   }
 //   app.shutdown();
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "me/render/Hdr.h"
@@ -183,6 +185,7 @@ private:
     bool uiBackend_ = false;
     bool sdl_ = false;
     bool quit_ = false;
+    std::vector<std::pair<std::chrono::steady_clock::time_point, uint32_t>> shown_;  // when a frame was presented, its pictures: the last half second
 };
 
 // UI textures (Dear ImGui) for code that draws images in windows (previews, thumbnails, UI

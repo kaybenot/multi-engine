@@ -796,7 +796,11 @@ ClientRun runClient(int argc, char** argv) {
             ImGui::Begin("##overlay", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
             if (infoLine) {
-                ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate);
+                // with frame generation: the frames the game draws, and all that the display gets
+                std::string shown;
+                if (perf::Stats all; upscalingInfo().generatedFrames > 0 && perf::stats(perf::Stat::ShownFps, perf::framesIn(1.0), all))
+                    shown = std::format(" drawn, {:.0f} FPS shown", all.average);
+                ImGui::Text("%s  |  %s  |  %.0f FPS%s", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate, shown.c_str());
                 if (host && host->connected() && !host->map().empty()) ImGui::TextDisabled("%s #%u", host->map().c_str(), host->instanceId());
             }
             if (recording)
@@ -817,6 +821,9 @@ ClientRun runClient(int argc, char** argv) {
                 perf::Stats gpu;  // over a second, like the FPS: single frames differ too much to be read
                 if (perf::stats(perf::Stat::GpuFrame, perf::framesIn(1.0), gpu) && gpu.average > 0)
                     ImGui::TextDisabled("GPU %.1f ms on average, up to %.1f ms", gpu.average, gpu.max);
+                if (const UpscalingInfo& up = upscalingInfo(); up.generatedFrames > 0)
+                    ImGui::TextDisabled("frame generation: %s, %u new per drawn frame", up.frameGenerator.c_str(), up.generatedFrames);
+                else if (!frameGenerationProblem().empty()) ImGui::TextDisabled("frame generation: off, %s", frameGenerationProblem().c_str());
                 ImGui::TextDisabled("%u draws, %llu triangles", stats.drawCalls, static_cast<unsigned long long>(stats.triangles));
             }
             ImGui::End();

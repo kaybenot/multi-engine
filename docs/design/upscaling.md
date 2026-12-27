@@ -39,6 +39,12 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 
 - **XeSS** Frame Generation exists for Direct3D 12 only. `XessPresenter` makes a Direct3D 12 device on the same card and Intel's swapchain on the window. The swapchain images the renderer draws into are Direct3D 12 textures that Vulkan imported (`VK_KHR_external_memory_win32`), three of them, each with copies of the depth, the motion and the picture without the UI. One Direct3D 12 fence, imported as a timeline semaphore, orders both sides: drawn (Vulkan), copied and presented (Direct3D 12), free again. Depth goes through a buffer, because Vulkan copies it into a colour format in no other way. The cost: about two copies of the picture per frame. Xe Low Latency is required by the library and gets the `FrameMarker`s.
 
+### What the player sees of it
+
+A game cannot tell from its frames whether new ones are shown: `Stat.Fps` and the frame time are of the drawn ones. So every generator says how many pictures its library presented (`FrameGeneration::shown`: AMD's present count, Intel's status of the last present, NVIDIA's state), and `Stat.ShownFps` is their number per second over the last half second. F3 shows both numbers. `Upscaling.FrameGenerationProblem` says why frames that were asked for are not generated.
+
+The number says that pictures were presented, not that they were presented at the right moment: two pictures right after each other count as two and look like one, with a tear where the display does not wait. A graphics card without time to spare may do that: when a frame is finished, the next one is already waiting to be drawn, and the work for the new frame competes with it (reported from the photoreal demo with FSR and XeSS, not measured yet).
+
 ## 5. Vendor files
 
 `<user cache>/MultiEngine/Vendor/<package>/<version>/`, once per computer. Order of search: `$ME_VENDOR_DIR/<package>`, `Vendor/<package>` next to the program, the user's cache. A download goes to a `.part` folder, is checked against its SHA-256 and only then moved into place. The version is compiled into the package too; a test compares both. `GameBuild` copies the files with their licenses into client builds for the platforms named and warns when they are missing.
@@ -49,6 +55,8 @@ The headers of all three are MIT and are in the packages' `third_party/`, except
 - The same run looks at the noise an upscaler gets (`testUpscalerNoise`): ambient occlusion beside a wall and a wide soft shadow, one frame against the mean of eight. Of the shadow's noise 93 % were left in the mean before the change above, 26 % now.
 - `fsr_tests`, `xess_tests`, `dlss_tests`: the manifest fits the code, reasons, quality settings. `engine_tests`: vendor files of a manifest.
 - `render_tests --vendors <packages folder> [--gpu <out>]`: the real libraries, on Windows with a graphics card and the vendor files (by hand, not in CI). It compares each upscaler's picture, moving and still, with the one drawn at full size and with the engine's own scaling, and watches the window on the screen for frames between the drawn ones.
+
+The check of the frame generators has two parts: a slow game of 20 frames a second whose graphics card is idle most of the time, and one that keeps the card busy without a pause (4K pictures nobody sees, until a frame takes 13 ms). The second is the one that shows new frames made too late: they are counted as shown and hardly ever seen.
 
 On an RTX 3070 (driver 616.92, 960x540) every upscaler and the frame generation of FSR and XeSS worked. The difference from the full picture, moving / still:
 

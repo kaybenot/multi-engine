@@ -130,6 +130,18 @@ void updateUpscaling(rhi::Device& device, const QualityLevel* quality, std::stri
     info.generatedFrames = generation.frames();
     info.frameGenerator = info.generatedFrames ? generation.active()->id() : "";
     setUpscalingInfo(info);
+
+    std::string problem;
+    if (quality && quality->generatedFrames > 0 && info.generatedFrames == 0) {
+        if (!generate) problem = "not with a split screen or a second camera over the picture";
+        else if (!generation.requested()) {
+            problem = generation.failure();
+            for (const UpscalingInfo::Entry& e : info.frameGenerators)
+                if (problem.empty() && e.id == quality->frameGenerator) problem = e.reason;
+            if (problem.empty()) problem = "nothing on this computer can generate frames";
+        }
+    }
+    setFrameGenerationProblem(std::move(problem));
 }
 
 void renderGameView(SceneRenderer& renderer, rhi::CommandList& cmd, uint32_t frame, const SceneView& view, const std::vector<DrawItem>& items,

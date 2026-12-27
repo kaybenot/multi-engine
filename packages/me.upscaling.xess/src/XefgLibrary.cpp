@@ -35,6 +35,7 @@ const FgLibrary& fgLibrary(std::string* why) {
                 ME_XEFG_LOAD(frames, xefgSwapChainD3D12TagFrameResource);
                 ME_XEFG_LOAD(frames, xefgSwapChainTagFrameConstants);
                 ME_XEFG_LOAD(frames, xefgSwapChainGetProperties);
+                ME_XEFG_LOAD(frames, xefgSwapChainGetLastPresentStatus);
                 ME_XEFG_LOAD(frames, xefgSwapChainSetEnabled);
                 ME_XEFG_LOAD(frames, xefgSwapChainSetPresentId);
                 ME_XEFG_LOAD(frames, xefgSwapChainSetNumInterpolatedFrames);

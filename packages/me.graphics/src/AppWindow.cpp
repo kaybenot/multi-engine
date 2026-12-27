@@ -665,6 +665,15 @@ void AppWindow::endFrame(const std::function<void(rhi::CommandList&, uint32_t)>&
     perf::add(perf::Stat::WaitSwapchain, ft.acquireMs);
     perf::add(perf::Stat::WaitPresent, ft.presentMs);
     perf::add(perf::Stat::CpuRender, recordMs + ft.translateMs + ft.submitMs);
+    // what the display got: the generated frames too. A frame's pictures belong to the time since the one before.
+    const auto now = std::chrono::steady_clock::now();
+    shown_.emplace_back(now, FrameGeneration::instance().takeShown());
+    while (shown_.size() > 2 && now - shown_[1].first > std::chrono::milliseconds(500)) shown_.erase(shown_.begin());
+    if (const double seconds = std::chrono::duration<double>(now - shown_.front().first).count(); seconds > 0) {
+        uint32_t pictures = 0;
+        for (size_t i = 1; i < shown_.size(); ++i) pictures += shown_[i].second;
+        perf::set(perf::Stat::ShownFps, pictures / seconds);
+    }
     if (memorySampleIn_-- <= 0) {  // twice a second at 60 FPS: the allocator's budgets are not free to read
         memorySampleIn_ = 30;
         const rhi::Device::MemoryInfo memory = device().memoryInfo();
