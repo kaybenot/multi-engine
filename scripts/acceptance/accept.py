@@ -227,13 +227,12 @@ def live():
             settled(pose_of(len(files) - 1), 6); rest = [m.blocks(shot()[0]) for _ in range(4)]; ref = np.mean(rest, 0); stop = last + 1 + _lag; stands = range(stop, len(files))
             after = np.stack([m.off(m.blocks(load(files[i])), ref) for i in stands]); motion, middle = [], (first + last) // 2 + _lag
             for window in (range(middle - 4, middle + 4), range(stop - 8, stop)):
-                errors, start = [], None
+                errors, before, way_x = [], None, None
                 for i in window:
-                    im, r, _ = m.align(load(files[i]), settled(pose_of(i))); e = m.off(m.blocks(im), m.blocks(r)); start = pose_of(i)[3] if start is None else start
-                    k = int(round(focal * np.tan(np.radians(pose_of(i)[3] - start)) / m.N)); e = np.roll(e, -k, 1)  # (a turn to the left moves everything to the right)
-                    if k > 0: e[:, -k:] = np.nan
-                    if k < 0: e[:, :-k] = np.nan
-                    errors.append(e)
+                    im, r, _ = m.align(load(files[i]), settled(pose_of(i))); e = m.off(m.blocks(im), m.blocks(r))
+                    # (every block follows its place in the world: an error that stands still on a wall must not count as a jump when the wall slides by)
+                    guess = 0 if before is None else focal * np.tan(np.radians(pose_of(i)[3] - pose_of(i - 1)[3])); way_x = m.follow(before, r, guess, way_x); before = r
+                    errors.append(m.carried(e, way_x))
                 h, w = min(e.shape[0] for e in errors), min(e.shape[1] for e in errors); motion.append(np.stack([e[:h, :w] for e in errors]))
             v, maps = m.live(motion, after, base)
             if not gi: base = maps

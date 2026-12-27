@@ -153,6 +153,29 @@ def off(a, b):
     """How far the blocks of one picture are from another's: L* and half of a, b (what is over 1 to 2 is seen side by side)."""
     return ((lab(smooth(a)) - lab(smooth(b))) * [1, 0.5, 0.5]).astype(np.float32)
 
+def follow(before, now, guess, way):
+    """Where every block of the first picture is by now, in pixels (rows, columns, (y, x)): places are found again in the next settled picture
+    piece by piece (phase correlation of 128 x 128 pixels), starting from `guess`, what the camera's turn moves them to the right."""
+    h, w = now.height // N, now.width // N
+    if way is None: return np.zeros((h, w, 2), np.float32)
+    way = np.pad(way, ((0, max(h - len(way), 0)), (0, max(w - way.shape[1], 0)), (0, 0)), 'edge')[:h, :w]  # (align cuts a few pixels off)
+    n, step, g = 128, 64, int(round(guess)); a, b = (np.log(np.asarray(i, np.float32) @ W + 4) for i in (before, now)); win = np.outer(np.hanning(n), np.hanning(n)); H, V = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
+    ys, xs = range(0, H - n + 1, step), range(0, V - n + 1, step); move = np.zeros((len(ys), len(xs), 2), np.float32)
+    for j, y in enumerate(ys):
+        for i, x in enumerate(xs):
+            to = min(max(x + g, 0), V - n); p, q = a[y:y + n, x:x + n], b[y:y + n, to:to + n]; p, q = (p - p.mean()) * win, (q - q.mean()) * win
+            f = np.fft.rfft2(q) * np.conj(np.fft.rfft2(p)); c = np.fft.irfft2(f / (np.abs(f) + 0.05 * np.abs(f).max() + 1e-9), (n, n)); c = np.roll(c, (40, 40), (0, 1))[:81, :81]
+            dy, dx = np.unravel_index(int(c.argmax()), c.shape); move[j, i] = (dy - 40, dx - 40 + to - x)
+    p = np.pad(move, ((1, 1), (1, 1), (0, 0)), 'edge'); move = np.median(np.stack([p[1 + j:p.shape[0] - 1 + j, 1 + i:p.shape[1] - 1 + i] for j in (-1, 0, 1) for i in (-1, 0, 1)]), 0)  # (plain cloth finds nothing of its own: as its neighbours)
+    at = np.stack(np.meshgrid(np.arange(h) * N + N / 2, np.arange(w) * N + N / 2, indexing='ij'), -1) + way; k = lambda v, m: np.clip(np.nan_to_num((v - n / 2) / step).round().astype(int), 0, m - 1)
+    return way + move[k(at[..., 0], len(ys)), k(at[..., 1], len(xs))]
+
+def carried(e, way):
+    """The errors of a picture (blocks), read where the first picture's blocks are by now; what left the picture counts as nothing."""
+    h, w = e.shape[:2]; y, x = np.meshgrid(np.arange(way.shape[0]), np.arange(way.shape[1]), indexing='ij'); y, x = y + way[..., 0] / N, x + way[..., 1] / N; gone = (y < 0) | (x < 0) | (y > h - 1) | (x > w - 1); y, x = np.clip(y, 0, h - 1.001), np.clip(x, 0, w - 1.001)
+    i, j = y.astype(int), x.astype(int); u, v = (y - i)[..., None], (x - j)[..., None]; out = (e[i, j] * (1 - v) + e[i, j + 1] * v) * (1 - u) + (e[i + 1, j] * (1 - v) + e[i + 1, j + 1] * v) * u
+    out[gone] = np.nan; return out
+
 def blip(series):
     """The largest peak or dip in time of every block: how far its light goes AND comes back, L*. 0 for light that only rises or only falls."""
     up = np.maximum.accumulate; best = 0
