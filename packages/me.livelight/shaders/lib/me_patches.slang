@@ -242,7 +242,7 @@ void csPatchAsk(uint3 id : SV_DispatchThreadID)
         m.normal = livePackNormal(px.normal);
         m.light = 0.0;
         m.count = 0.0;
-        m.sun = 0.0;
+        m.spare = 0.0;
         m.used = lp.table.z;
         m.size = size;
         m.asked = 0;
@@ -390,7 +390,7 @@ void csPatchUpdate(uint3 id : SV_DispatchThreadID)
             now.open += matters / chance / float(rays);
         }
         else  // (as far from the eye as the patch itself, and further with the way: what lights it from afar may be coarse)
-            is = liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), true, random);
+            is = liveRadiance(liveSurface(h, p, direction, h.t * 0.5 + m.size), away + h.t, liveCoarse(h.t), random);
         // (a surface in the sun is never too bright: with a limit that follows the eye alone, a dark hall lost its light as the eye opened)
         const float bright = meLuminance(is), most = max(lp.history.z * meFrame.exposure.y, asfloat(liveArguments[4]));
         if (bright > most)
@@ -750,7 +750,7 @@ void csPatchGather(uint3 id : SV_DispatchThreadID)
             l.open = 1.0;
         }
         else
-            is = liveRadiance(liveSurface(h, px.origin, direction, h.t * 0.5), px.depth + h.t, liveCoarse(h.t), true, random);
+            is = liveRadiance(liveSurface(h, px.origin, direction, h.t * 0.5), px.depth + h.t, liveCoarse(h.t), random);
         const float bright = meLuminance(is), most = lp.history.z * meFrame.exposure.y;
         if (bright > most)
             is *= most / bright;

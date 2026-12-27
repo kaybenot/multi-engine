@@ -27,7 +27,7 @@ The two layers (in front of the focus and behind it) are gathered apart at half 
 
 **Glints.** The blurred images hold colors compressed by c / (1 + max(c) / limit), released at the end. An even surface comes out as it was, however bright; a spot counts at most as `limit` times white in an average. The limit is 4 for Gaussian (a glint becomes a faint haze) and 64 for Bokeh (it becomes a disc, as in a photograph, but one pixel of a reflected sun does not cover the picture).
 
-**Edges.** The picture has smooth edges, the depth buffer has steps, and with TAA it moves by part of a pixel every frame while the picture stands still. A choice between leaf and wall by the depth alone makes the smooth edge jagged and lets thin twigs flicker. So where a pixel and its four neighbors show things of clearly different blur, the last pass takes from the *picture* how much of the pixel is the leaf: where its color lies between those of the pixels to both sides. Leaf and wall are blurred apart and put together again by that share. A color that is not between them (a stripe of the leaf's own texture) says nothing, there the depth decides; a pixel that shows more of a twig than the one beside it is the twig, whatever its depth. A pixel beside something blurred in front of the focus is blurred with it.
+**Edges.** The picture has smooth edges, the depth buffer has steps, and with TAA it moves by part of a pixel every frame while the picture stands still. A choice between leaf and wall by the depth alone makes the smooth edge jagged and lets thin twigs flicker. So where a pixel and its four neighbors show things of clearly different blur, the last pass takes from the *picture* how much of the pixel is the leaf: where its color lies between those of the pixels to both sides (on the wall's side one or two pixels away, whichever explains the color better). Leaf and wall are blurred apart and put together again by that share. A color that is not between them (a stripe of the leaf's own texture) says nothing, there the depth decides; a pixel that shows more of a twig than the one beside it is the twig, whatever its depth (when its color goes on in the direction from wall to leaf: a dark joint between bricks is not a twig). A pixel beside something blurred in front of the focus is blurred with it.
 
 ## The automatic focus
 
@@ -39,7 +39,7 @@ Both modes then blur as a thin lens does, by *Aperture* and *Focal Length*: the 
 
 On the quality level Low the effect is off; `GraphicsSettings.DepthOfField` (C#) turns it on or off for a player whatever the level says.
 
-`render_tests --gpu <out> --motion-blur-only` checks the focus in its hall too: on the box at 4.55 m in the middle, within a second and a half on the wall at 15 m once the camera has turned to it, without a step, and at once after a cut.
+`render_tests --gpu <out> --focus-only` checks the focus in the hall of the motion blur test: on the box at 4.55 m in the middle, within a second and a half on the wall at 15 m once the camera has turned to it, without a step, and at once after a cut. There the Bokeh mode is also compared with the mean of 96 pictures taken from points all over the lens (75 mm, f/1.8, 960 x 540): 2.8 of 255 steps off with MSAA, 2.9 with TAA, 3.2 with SMAA; without blur 9.0.
 
 ## Measured against a lens
 
