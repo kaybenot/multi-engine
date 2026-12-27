@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ProjectPresets.h"
 #include "me/runtime/Project.h"
 
 namespace me::editor {
@@ -15,8 +16,10 @@ bool isIdentifier(std::string_view text);
 // Copies templates/project into <parentFolder>/<name>, fills in the placeholders and writes
 // <name>.meproject and <name>.sln. On success `out` is the new project.
 // gameType: Project Settings > Player > Game type of the new project (and the variant of AGENTS.md).
+// preset: the settings it starts with, an id of templates/project-presets.json (ProjectPresets.h).
 bool createProject(const std::filesystem::path& engineDir, const std::filesystem::path& parentFolder,
-                   const std::string& name, GameType gameType, Project& out, std::string* error);
+                   const std::string& name, GameType gameType, Project& out, std::string* error,
+                   std::string_view preset = kDefaultProjectPreset);
 
 // AGENTS.md and CLAUDE.md for AI assistants (from templates/project) in an existing project:
 // only the files that are missing are written. Returns the files written.
@@ -59,8 +62,9 @@ bool updateScriptsFramework(const std::filesystem::path& propsFile, int major, s
 std::string engineToolsCommand(const std::filesystem::path& engineDir, const std::vector<std::string>& args);
 
 // Fills the placeholders of an AGENTS.md / CLAUDE.md template ({{NAME}}, {{NAMESPACE}}, {{GAME_INTRO}},
-// {{GAME_START}}): the first sentence and how the game starts and saves depend on the game type.
-void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType);
+// {{GAME_START}}, {{BASE_SETTINGS}}): the first sentence and how the game starts and saves depend on the game type.
+// preset: what a new project's settings came from (null: an existing project, nobody knows).
+void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType, const ProjectPreset* preset = nullptr);
 
 enum class ScriptKind { Component, ServerSystem, ClientSystem, Message, Event, EditorWindow, Inspector };
 inline constexpr int kScriptKindCount = 7;

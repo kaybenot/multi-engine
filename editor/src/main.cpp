@@ -10,8 +10,10 @@
 //   --user-dir: the per-user settings (preferences, themes, layout, MCP address) in this folder instead of
 //   %APPDATA%/MultiEngine/Editor (tests, a second editor with its own settings)
 //   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
-//   --create-project <parent folder> --name <name> [--game-type multiplayer|singleplayer|both] [--git]: a new project
+//   --create-project <parent folder> --name <name> [--game-type multiplayer|singleplayer|both]
+//   [--preset <id>] [--git]: a new project
 //   from this engine's template in <parent folder>/<name>, then opened (with --git a repository and a first commit).
+//   --preset: the settings it starts with (templates/project-presets.json: standard, realistic, stylized, light).
 //   Used by Multi Engine Hub, so the template always matches the engine version. A project that cannot be created:
 //   "ERROR: ..." on stderr and exit code 1 before any window opens; created: its folder on stdout.
 // Without --project the start screen opens (open, create or clone a project; Multi Engine Hub manages projects).
@@ -80,7 +82,7 @@ int main(int argc, char** argv) {
     bool graphicsFlag = false;  // --tier / --rhi given (they win over Preferences > Graphics)
     std::filesystem::path userDirFlag;
     std::filesystem::path createParent;  // --create-project
-    std::string createName, createType = "multiplayer";
+    std::string createName, createType = "multiplayer", createPreset = editor::kDefaultProjectPreset;
     bool createGit = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
@@ -94,6 +96,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--create-project") == 0 && i + 1 < argc) createParent = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--name") == 0 && i + 1 < argc) createName = argv[++i];
         else if (std::strcmp(argv[i], "--game-type") == 0 && i + 1 < argc) createType = argv[++i];
+        else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) createPreset = argv[++i];
         else if (std::strcmp(argv[i], "--git") == 0) createGit = true;
         else if (std::strcmp(argv[i], "--user-dir") == 0 && i + 1 < argc) userDirFlag = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) options.selfTest = argv[++i];
@@ -191,7 +194,7 @@ int main(int argc, char** argv) {
             createError = "unknown game type '" + createType + "' (multiplayer, singleplayer or both)";
         } else if (!validProjectName(createName)) {
             createError = "invalid project name '" + createName + "'";
-        } else if (editor::createProject(options.engineDir, createParent, createName, gameType, created, &createError)) {
+        } else if (editor::createProject(options.engineDir, createParent, createName, gameType, created, &createError, createPreset)) {
             std::printf("%s\n", editor::pathToUtf8(created.root).c_str());
             std::fflush(stdout);
             options.project = created.root;

@@ -110,7 +110,7 @@ bool isIdentifier(std::string_view text) {
     return true;
 }
 
-void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType) {
+void fillAiGuide(std::string& text, const std::string& projectName, GameType gameType, const ProjectPreset* preset) {
     const char* intro = "A 3D networked game made with **Multi Engine**: a dedicated, authoritative server and clients, ECS";
     const char* start =
         "- Player > Game type: **multiplayer**. Players run the client and connect to the dedicated server (`<Game>Server`);\n"
@@ -145,6 +145,11 @@ void fillAiGuide(std::string& text, const std::string& projectName, GameType gam
     replaceAll(text, "{{NAMESPACE}}", toIdentifier(projectName));
     replaceAll(text, "{{GAME_INTRO}}", intro);
     replaceAll(text, "{{GAME_START}}", start);
+    std::string base;
+    if (preset) base = "The project was created with the preset **" + preset->id + "**. " + preset->what + "\n";
+    base += "These settings are a starting point, not a decision: change them when the game turns out to need something else\n"
+            "(`project_settings_set`, `packages_set_enabled`; `engine_features` says what each is for and what it costs).";
+    replaceAll(text, "{{BASE_SETTINGS}}", base);
 }
 
 std::string aiGuideSection(const AiGuideFacts& facts) {
@@ -236,7 +241,7 @@ bool updateScriptsFramework(const fs::path& propsFile, int major, std::string* f
 }
 
 bool createProject(const fs::path& engineDir, const fs::path& parentFolder, const std::string& name, GameType gameType, Project& out,
-                   std::string* error) {
+                   std::string* error, std::string_view presetId) {
     const fs::path templ = engineDir / "templates" / "project";
     const fs::path root = parentFolder / name;
     std::error_code ec;
@@ -252,6 +257,16 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
         if (error) *error = "folder is not empty: " + root.string();
         return false;
     }
+    std::string presetError;
+    const std::vector<ProjectPreset> presets = loadProjectPresets(engineDir, &presetError);
+    const ProjectPreset* preset = findProjectPreset(presets, presetId);
+    ProjectSettings settings;
+    settings.player.gameType = gameType;
+    if (!preset) {
+        if (error) *error = presets.empty() ? presetError : "unknown preset '" + std::string(presetId) + "' (" + projectPresetIds(presets) + ")";
+        return false;
+    }
+    if (!applyProjectPreset(*preset, settings, error)) return false;
     const std::string ns = toIdentifier(name);
     // {{ID:Assets/...}} in the template: the asset id of another of its files (the scene's volume profile). Every
     // project gets ids of its own, written to the files' .meta below.
@@ -283,7 +298,7 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
         }
         std::string text;
         if (!readText(it->path(), text)) continue;
-        if (rel == "AGENTS.md" || rel == "CLAUDE.md") fillAiGuide(text, name, gameType);
+        if (rel == "AGENTS.md" || rel == "CLAUDE.md") fillAiGuide(text, name, gameType, preset);
         replaceAll(text, "{{NAME}}", name);
         replaceAll(text, "{{NAMESPACE}}", ns);
         fillAssetIds(text);
@@ -301,6 +316,7 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
         const char* type = AssetDatabase::typeName(AssetDatabase::typeFromExtension(file));
         if (!scene::writeJson(fs::path(file) += ".meta", nlohmann::json{{"guid", AssetDatabase::idToString(id)}, {"type", type}}, error)) return false;
     }
+    if (!applyProjectPresetFiles(*preset, root, error)) return false;
     writeText(root / (name + ".sln"), makeSolution());
     fs::create_directories(root / "Assets" / "Models", ec);
     fs::create_directories(root / "Assets" / "Prefabs", ec);
@@ -308,7 +324,7 @@ bool createProject(const fs::path& engineDir, const fs::path& parentFolder, cons
     out = Project{};
     out.name = name;
     out.root = root;
-    out.settings.player.gameType = gameType;
+    out.settings = std::move(settings);
     // The default map: the template's main scene, one world shared by everybody.
     const AssetId mapId = AssetDatabase::newId();
     const fs::path mapFile = root / "Assets" / "Maps" / "Main.map";
