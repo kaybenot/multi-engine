@@ -933,6 +933,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.farPlane = view.farPlane;
     extensionFrame.quality = &quality_;
     extensionFrame.ambientOcclusion = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
+    // (all there are, not only those in view: what is behind a curtain has to be known when it comes into view)
+    extensionFrame.leaves = std::ranges::any_of(materials_, [&](const GpuMaterial& m) {
+        return m.alive && m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.surface == SurfaceType::Leaves;
+    });
     extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
