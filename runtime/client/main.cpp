@@ -79,6 +79,7 @@
 #include <format>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
@@ -728,7 +729,8 @@ ClientRun runClient(int argc, char** argv) {
 #endif
         }
         limiter.started(steadyNs(), fpsLimit);
-        inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight] = steadyNs();
+        // (read by the frame whose slot this one takes, and then by this one)
+        const int64_t readBefore = std::exchange(inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight], steadyNs());
         if (!app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
@@ -926,7 +928,11 @@ ClientRun runClient(int argc, char** argv) {
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that
         // frame needs compiles side by side, docs/design/pipeline-cache.md).
-        app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { frame.renderGameView(cmd, index); });
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t index) {
+            if (lowLatency == 0 && readBefore != 0 && app.device().frameTimes().waitGpuMs > 0.05)  // the wait was just now
+                perf::set(inputDelay, static_cast<double>(steadyNs() - readBefore) * 1e-6);
+            frame.renderGameView(cmd, index);
+        });
         if (automation.running()) automation.afterFrame(app);  // screenshots read this frame
         if (!recorded.empty() && perf::frames() % 600 == 0) {  // about every 10 s
             if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);
