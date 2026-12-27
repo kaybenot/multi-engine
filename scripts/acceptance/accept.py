@@ -12,7 +12,7 @@ import measure as m
 p = argparse.ArgumentParser(); p.add_argument('exe'); p.add_argument('out'); p.add_argument('sets', nargs='?', default='all')
 p.add_argument('--only', default=''); p.add_argument('--size', default='2560x1440'); p.add_argument('--slow', type=float, default=1); p.add_argument('--port', type=int, default=47391)
 p.add_argument('--fps', type=int, default=60); p.add_argument('--places', action='store_true', help='an older demo without x=, yaw= and --pose-log: only its six places')
-p.add_argument('--with', dest='extra', default='', help='settings that win over a case\'s own, for looking for a cause: ao=0,gi=0 (upscalers)')
+p.add_argument('--with', dest='extra', default='', help='settings that win over a case\'s own, for looking for a cause: ao=0,contact=0')
 p.add_argument('--fake', action='store_true'); A = p.parse_args()
 OUT, EXE = os.path.abspath(A.out), os.path.abspath(A.exe); os.makedirs(OUT, exist_ok=True)
 AUTO, FOLLOW, POSE, STOP = (os.path.join(OUT, f) for f in ('automation.json', 'follow.txt', 'pose.txt', 'stop'))
@@ -73,7 +73,7 @@ def pose(v):
 KAMIL = dict(time=0, preset=0, plants=1, ao=1, contact=0, reflections=1, fog=2, shafts=0, clouds=0, bloom=1, flare=0, dof=0, motionBlur=0, tone=2, path=1, aa=4, scale=3, upscaler=0, textures=3)
 HIGH = dict(preset=2, contact=1, lampShadows=1, reflections=2, aa=3)  # how the demo starts, and Kamil's pictures of the door
 def settings(**k):  # the preset first: it writes other rows
-    s = dict(KAMIL, **k); first = [('time', s.pop('time')), ('preset', s.pop('preset'))]; return ','.join(f'{a}={b}' for a, b in first + list(s.items()))
+    s = dict(KAMIL, **k); first = [('time', s.pop('time')), ('preset', s.pop('preset'))]; return ','.join(f'{a}={b}' for a, b in first + list(s.items())) + (',' + A.extra if A.extra else '')
 GI = {0: 'Sky only', 1: 'Light probes', 2: 'Screen space', 3: 'Surface cache', 4: 'Ray traced', 5: 'Screen space + probes'}; Q = ('Low', 'Medium', 'High', 'Ultra'); TIMES = {0: 'noon', 1: 'golden hour', 2: 'overcast', 3: 'night'}
 def called(gi, q): return GI[gi] + ('' if gi in (0, 1) else ' ' + Q[q])
 
@@ -86,7 +86,7 @@ def refused():
     with open(os.path.join(OUT, 'game.log'), errors='replace') as f: f.seek(_log); new = f.read(); _log = f.tell()
     return sorted({l.strip()[:160] for l in new.splitlines() if 'not possible here' in l or 'no such setting' in l or 'write it as name=number' in l or "light profile has no '" in l})
 def note(kind, name, limit, ok, values, pictures=(), control=False):
-    no = refused()
+    no = refused(); name += f' with {A.extra}' if A.extra else ''
     if no: print('INVALID', kind, '|', name, '| not accepted by the game:', no, flush=True); results.append(dict(kind=kind, name=name, limit=limit, ok=None, invalid=no, values=values, pictures=[], minute=round((time.time() - T0) / 60, 1))); return
     results.append(dict(kind=kind, name=name, limit=limit, ok=None if control else bool(ok), values=values, pictures=[os.path.basename(x) for x in pictures], minute=round((time.time() - T0) / 60, 1)))
     print(('control' if control else 'pass   ' if ok else 'FAIL   '), kind, '|', name, '|', values, flush=True)
@@ -266,10 +266,10 @@ def switches():
 def upscalers():
     """DLSS, FSR, XeSS against the same picture without them: dots, stripes, gray walls; at rest and while the camera slides."""
     for view in ('tree', 'arcade'):
-        base = settings(gi=3, giQuality=1, aa=3) + (',' + A.extra if A.extra else ''); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own, calm = m.dots(r2, ref), m.unrest([ref, r2, shot()[0], shot()[0]], ref); ref.save(path(f'without upscaler {view}', '.png')); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
+        base = settings(gi=3, giQuality=1, aa=3); do(base + ',' + pose(VIEWS[view])); wait(9); ref = shot()[0]; r2 = shot()[0]; own, calm = m.dots(r2, ref), m.unrest([ref, r2, shot()[0], shot()[0]], ref); ref.save(path(f'without upscaler {view}', '.png')); do('side=0.3'); wait(2.5); slide = shot()[0]; do('side=0'); wait(0.4)
         for up, un in ((1, 'DLSS'), (2, 'FSR'), (3, 'XeSS')):
             for q, qn in enumerate(('Native', 'Quality', 'Balanced', 'Performance')):
-                name = f'{un} {qn}, {view}' + (f' with {A.extra}' if A.extra else '')
+                name = f'{un} {qn}, {view}'
                 if not wanted(name): continue
                 do(base + f',upscaler={up},upscaleQuality={q},' + pose(VIEWS[view])); wait(5); im = [shot()[0] for _ in range(4)]; do('side=0.3'); wait(2.5); mov = shot()[0]; do('side=0'); wait(0.4); mov.save(path(name, '-moving.png'))
                 b = [m.blocks(i) for i in im]; g = m.gray(b[-1], m.blocks(ref)); (rough, lean), (rough2, lean2) = m.stripes(im[-1], ref), m.stripes(mov, slide); grain = m.unrest(im, ref)
