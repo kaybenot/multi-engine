@@ -29,7 +29,7 @@ struct LiveParams {
 };
 static_assert(sizeof(LiveParams) == 31 * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
-constexpr uint64_t kPatchBytes = 48;      // LivePatch
+constexpr uint64_t kPatchBytes = 80;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
 constexpr uint32_t kListStart = 4;        // LIVE_LIST
 constexpr uint64_t kArgumentsBytes = 48;  // the indirect dispatch, its count, how bright the day is, how many patches see their light change (csPatchArguments)
