@@ -314,6 +314,8 @@ struct ShadowOverrides {
     int antiAliasing = -1;     ///< AntiAliasing (C#: GraphicsSettings.AntiAliasing)
     int renderPath = -1;       ///< RenderPath (C#: GraphicsSettings.RenderPath)
     int ambientOcclusion = -1; ///< 0 / 1 (C#: GraphicsSettings.AmbientOcclusion)
+    int depthOfField = -1;     ///< 0 / 1 (C#: GraphicsSettings.DepthOfField)
+    int motionBlur = -1;       ///< 0 / 1 (C#: GraphicsSettings.MotionBlur)
 };
 ShadowOverrides& shadowOverrides();
 

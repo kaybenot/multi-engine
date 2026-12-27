@@ -5,7 +5,6 @@
 //   csSSR              screen-space reflections: rays marched against the depth; where they hit (last
 //                      frame's uv) and how wide a cone gets there; materials read last frame's image
 //                      blurred for their roughness (bindings 17, 24: me_lighting.slang meReflectionsResolve)
-//   psMotionBlur       blur along the motion vectors
 #include "me_tier.slang"
 #include "me_depth.slang"
 struct FxParams
@@ -18,7 +17,6 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, exposure ratio
-                             // motion blur: intensity, max (px)
     float4 params1;          // AO: the most the radius may be (m), and per meter of view depth
 };
 
@@ -358,34 +356,4 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     // surface is (distance t) wide there, (focal distance t / (depth + distance)) pixels on screen
     float footprint = distance * fx.camera.w / max(pointDepth + distance, 1e-3);
     outImage.Store(id.xy, float4(puv, min(footprint, 60000.0), saturate(confidence)));
-}
-
-// ------------------------------------------------------------------------------ full-screen lens effects
-struct FxVaryings
-{
-    float4 position : SV_Position;
-    float2 uv;
-};
-
-// tex2 = color, tex3 = motion vectors (uv units, this frame - last frame)
-[shader("fragment")]
-float4 psMotionBlur(FxVaryings v) : SV_Target
-{
-    float2 motion = tex3.SampleLevel(v.uv, 0).xy * fx.params0.x;
-    float2 pixels = motion * fx.source.xy;
-    float len = length(pixels);
-    if (len > fx.params0.y)
-        motion *= fx.params0.y / len;
-    float4 center = tex2.SampleLevel(v.uv, 0);
-    if (len < 0.5)
-        return center;
-    const int kSamples = 12;
-    float noise = fxNoise(v.position.xy) - 0.5;
-    float3 sum = 0;
-    for (int i = 0; i < kSamples; ++i)
-    {
-        float t = (float(i) + 0.5 + noise) / float(kSamples) - 0.5;
-        sum += tex2.SampleLevel(v.uv - motion * t, 0).rgb;
-    }
-    return float4(sum / float(kSamples), center.a);
 }

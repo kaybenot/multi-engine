@@ -322,6 +322,15 @@ struct SceneLighting {
 // What the camera's depth buffer holds where nothing was drawn (it is reversed: 1 near, 0 far).
 inline constexpr float kFarDepth = 0.0f;
 
+// How the camera moved while its shutter was open (motion blur, docs/design/motion-blur.md).
+struct CameraShutter {
+    Mat4 invViewProj;             // this frame, jittered (what drew the depth)
+    Mat4 viewProj, prevViewProj;  // this frame's and last frame's, without jitter
+    Mat4 pastViewProj;            // the frame in which it opened, without jitter
+    float ofFrame = 0.0f;         // how long it is open, over the time since the last frame
+    float ofPast = 0.0f;          // and over the time since pastViewProj
+};
+
 struct SceneView {
     Mat4 view = Mat4::identity();
     Mat4 projection = Mat4::identity();  // Vulkan clip space (perspective() in Math.h)

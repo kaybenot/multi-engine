@@ -86,7 +86,7 @@ void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t sampl
     for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
         post_->computePipeline(e);
     prewarmDepthOfField(color);
-    post_->graphicsPipeline("screenfx.psMotionBlur", color);
+    prewarmMotionBlur(color);
     if (samples > 1) {
         post_->graphicsPipeline("msaa.psResolvePrepass", kNormalFormat, depth);
         post_->graphicsPipeline("msaa.psFarDepth", color, depth, false);
@@ -722,6 +722,10 @@ void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.pyramid);
     destroy(t.occlusion);
     destroy(t.contact);
+    for (FocusSlot& f : t.focus.slots) {
+        if (f.readback) ctx_->destroyBuffer(f.readback);
+        f = {};
+    }
     for (RangeSlot& r : t.range) {
         if (r.readback) ctx_->destroyBuffer(r.readback);
         r = RangeSlot{};
@@ -1180,45 +1184,6 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
     });
     frameSSR_ = out;
     t.ssrActive = t.reflectionHistory = true;
-}
-
-// ================================================================================== lens effects
-
-RGTexture ScreenEffects::recordMotionBlur(RenderGraph& g, uint32_t frameIndex, const EnvironmentSettings& env, const QualityLevel& q, const Camera& cam,
-                                          RGTexture color, RGTexture motion) {
-    const MotionBlurSettings& mb = env.motionBlur;
-    if (!ready_ || !q.motionBlur || mb.intensity <= 0.0f || !color || !motion) return color;
-    const RGTextureDesc d = g.desc(color);
-    const rhi::Pipeline pipeline = post_->graphicsPipeline("screenfx.psMotionBlur", d.format);
-    if (!pipeline) return color;
-    post_->beginFrame(frameIndex);
-    FxParams p = paramsFor(cam, d.width, d.height, d.width, d.height);
-    set4(p.params0, std::clamp(mb.intensity, 0.0f, 1.0f), std::max(mb.maxVelocity, 1.0f) * static_cast<float>(d.height) / 1080.0f);
-    rhi::Buffer ub;
-    uint64_t uo;
-    if (!post_->uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return color;
-    const RGTexture out = g.createTexture("Motion Blur", d);
-    PostProcess* kit = post_;
-    g.addPass("Motion Blur", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
-        b.read(color);
-        b.read(motion);
-        b.setColor(0, out, RGLoad::DontCare);
-        return [=](RGContext& c) {
-            rhi::ResourceSet set = kit->allocateSet(frameIndex);
-            if (!set) return;
-            PostProcess::SetBindings sb;
-            sb.uniform = ub;
-            sb.uniformOffset = uo;
-            sb.uniformSize = sizeof(FxParams);
-            sb.textures[2] = c.view(color);
-            sb.textures[3] = c.view(motion);
-            kit->writeSet(set, sb);
-            c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
-            c.cmd.bindSets(rhi::BindPoint::Graphics, kit->layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
-            c.cmd.draw(3, 1, 0, 0);
-        };
-    });
-    return out;
 }
 
 // ======================================================================================== MSAA

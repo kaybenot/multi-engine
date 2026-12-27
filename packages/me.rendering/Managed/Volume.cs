@@ -392,6 +392,26 @@ public static class GraphicsSettings
     }
 
     /// <summary>
+    /// Depth of field (blur in front of and behind the focus) on or off for this player; null = the quality level's
+    /// setting, which on Low is off. It shows where the map turns it on (the Depth Of Field effect of volumes).
+    /// </summary>
+    public static bool? DepthOfField
+    {
+        get => GetFlag(11);
+        set => SetFlag(11, value);
+    }
+
+    /// <summary>
+    /// Motion blur on or off for this player; null = the quality level's setting, which on Low is off. It shows where the
+    /// map turns it on (the Motion Blur effect of volumes). Some players get sick of it: offer this in the game's menu.
+    /// </summary>
+    public static bool? MotionBlur
+    {
+        get => GetFlag(12);
+        set => SetFlag(12, value);
+    }
+
+    /// <summary>
     /// How often the sun's shadow cascades are redrawn for this player; null = the project's setting.
     /// <see cref="ShadowCascadeUpdate.Staggered"/> draws the nearest cascade every frame and the farther ones in turn
     /// (cheaper; far shadows of moving objects lag a frame or two).

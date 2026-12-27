@@ -56,6 +56,8 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 8: return static_cast<float>(o.antiAliasing);
         case 9: return static_cast<float>(o.renderPath);
         case 10: return static_cast<float>(o.ambientOcclusion);
+        case 11: return static_cast<float>(o.depthOfField);
+        case 12: return static_cast<float>(o.motionBlur);
         default: return -1.0f;
     }
 }
@@ -74,6 +76,8 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 8: o.antiAliasing = flag; break;
         case 9: o.renderPath = flag; break;
         case 10: o.ambientOcclusion = flag; break;
+        case 11: o.depthOfField = flag; break;
+        case 12: o.motionBlur = flag; break;
         default: break;
     }
 }
