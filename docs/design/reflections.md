@@ -41,7 +41,17 @@ Cloud (llvmpipe), 640 × 360, Deferred, TAA, surface cache, a rough stone textur
 
 `testReflectionsOfGBuffer` (`render_tests --gpu <prefix> --deferred-only`) holds the strength, the grain, the change from frame to frame, and how fast the reflection fades away from a wall: 7.2 times weaker where the wall fills 3.4 % of the cone instead of 32 %.
 
-## 5. Open
+## 5. Things that move
+
+A hit's light is read from last frame's picture, at the place where the thing it met was then. That place used to come from the camera's movement alone, as if everything stood still. In a car at 70 km/h the door and the seat were a third of a meter behind where that said, so a door's ledge mirrored the lit road ahead: bright streaks in the cabin that grew with the speed, and red flashes of the tail lamps on the road behind (The Road, RTX 3070, 2026-12-28).
+
+- `csSSR` now takes the motion vector at the hit's pixel. They are made before the reflections in both render paths, also when nothing else wants them.
+- The history of "Reflected Light" follows the surface. The part that lets a mirror's picture move like the world behind it is left out on a surface that moved by itself, and last frame's depth may also be this frame's: that of a surface the camera rides along with. Before, the cabin's history was thrown away in every frame.
+- `testReflectionsWhileDriving` (`--reflections-only`) compares the driver's view of a dark cabin at 0, 3 and 20 m/s, in both render paths, with and without TAA. Up to 0.094 off the parked car's picture before (linear light, squares of 10 pixels), 0.002 now.
+
+What the hit's place showed last frame is not compared by depth: where something else covered it then, its colour is one frame wrong.
+
+## 6. Open
 
 - The time on a graphics card was not measured. The new pass runs at half resolution with 9 rays, their depth and normals, and 4 texels of history per texel.
 - Light that changes at once stays in rough reflections for up to about 40 frames.

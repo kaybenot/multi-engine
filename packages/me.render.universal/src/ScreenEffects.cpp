@@ -1130,7 +1130,7 @@ void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t 
     t.reflectionsResolved = false;
     const bool kept = std::exchange(t.resolvedKept, false);
     if (!ready_ || !depth || !normals) return;
-    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure, minSmoothness, temporal);
+    if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, motion, preExposure, minSmoothness, temporal);
     if (traced) {
         const RGTextureDesc full = g.desc(depth);
         if (ensure(t.reflections, "Reflections", std::max(1u, full.width / 2), std::max(1u, full.height / 2), rhi::texture_usage::Storage | rhi::texture_usage::Sampled,
@@ -1204,7 +1204,7 @@ void ScreenEffects::recordReflectionLight(RenderGraph& g, TargetState& t, uint32
 }
 
 void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env,
-                                            const Camera& cam, RGTexture depth, RGTexture normals, float preExposure, float minSmoothness, bool temporal) {
+                                            const Camera& cam, RGTexture depth, RGTexture normals, RGTexture motion, float preExposure, float minSmoothness, bool temporal) {
     // no image of last frame yet: nothing to reflect (next frame will have one). Materials blur the reflection with its
     // mips (their roughness), so a history without them (made before SSR was on) does not count either.
     if (!t.history.valid || !t.historyMips || t.historyExposure <= 0.0f) return;
@@ -1218,7 +1218,7 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;
     set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), minSmoothness);
-    set4(p.params1, temporal ? static_cast<float>(t.reflectionsFrame++ % 64) : 0.0f, static_cast<float>(t.resolvedFrame % 64));
+    set4(p.params1, temporal ? static_cast<float>(t.reflectionsFrame++ % 64) : 0.0f, static_cast<float>(t.resolvedFrame % 64), motion ? 1.0f : 0.0f);
     // the color is read by the materials (binding 24), after this frame's history replaced last frame's exposure
     t.ssrExposureRatio = preExposure / t.historyExposure;
     rhi::Buffer ub;
@@ -1231,6 +1231,7 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
         b.read(depth);
         b.read(normals);
         b.read(history);
+        if (motion) b.read(motion);
         b.write(out, RGUsage::StorageWrite);
         return [=](RGContext& c) {
             rhi::ResourceSet set = kit->allocateSet(frameIndex);
@@ -1241,7 +1242,7 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
             sb.uniformSize = sizeof(FxParams);
             sb.textures[0] = c.view(depth);
             sb.textures[1] = c.view(normals);
-            sb.textures[2] = c.view(history);
+            if (motion) sb.textures[2] = c.view(motion);
             sb.storage = c.view(out);
             kit->writeSet(set, sb);
             c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);

@@ -18,7 +18,7 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
-    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone, z = 1 there are motion vectors (tex2)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -253,7 +253,7 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 }
 
 // ------------------------------------------------------------------------------ SSR
-// tex0 = depth, tex1 = normals. Output: xy = the hit's uv in last frame's image, z = the hit's footprint per unit
+// tex0 = depth, tex1 = normals, tex2 = motion vectors. Output: xy = the hit's uv in last frame's image, z = the hit's footprint per unit
 // cone tangent (full-resolution pixels: a cone of half-angle tan t covers z t pixels there), w = confidence.
 // The material picks the mip for its roughness. A G-buffer's normals have the smoothness beside them (alpha = 1 + smoothness,
 // me_gbuffer.slang): where no surface around is smooth enough to show a reflection, no ray is marched. The prepass's
@@ -476,8 +476,16 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     // the surface hit must face the ray (its back: the ray went through a thin object)
     float3 hn = fxNormal(hs.xy);
     float backFace = length(hn) > 0.5 ? saturate(-dot(normalize(hn), r) * 4.0 + 0.5) : 1.0;
-    float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
-    float2 puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
+    // Where the picture of last frame shows it. A thing that moved was somewhere else: with its place taken for one that stands still, the
+    // door of a moving car mirrored what lay a third of a meter further along the road, bright streaks that grew with the speed.
+    float2 puv;
+    if (fx.params1.z > 0.5)
+        puv = hs.xy - ME_LOAD(tex2, int3(int2(clamp(hs.xy, 0.0, 0.9999) * fx.source.xy), 0)).xy;
+    else
+    {
+        const float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
+        puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
+    }
     if (any(puv < 0.0) || any(puv > 1.0) || backFace <= 0.0)
     {
         outImage.Store(id.xy, 0);
