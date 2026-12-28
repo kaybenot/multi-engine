@@ -555,10 +555,12 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             b.read(lastA);
             b.read(lastB);
         }
+        if (histC) b.read(histC);
         b.write(outA, RGUsage::StorageWrite);
         b.write(outB, RGUsage::StorageWrite);
         return [=](RGContext& c) {
             ScreenEffects::ScreenBindings sb = traceParams;
+            sb.textures[0] = histC ? c.view(histC) : rhi::TextureView{};
             sb.textures[2] = c.view(srcA);
             sb.textures[3] = c.view(srcB);
             sb.textures[4] = c.view(accC);

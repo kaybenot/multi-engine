@@ -898,7 +898,7 @@ PatchAround patchBeside(uint place, LivePlace m, LivePatch own, uint thread)
         const float facing = saturate(dot(up, n));
         const float off = abs(dot(livePlaces[other].anchor - m.anchor, n)) / m.size;
         const float w = exp(-float(i * i + j * j) * (0.5 / (1.5 * 1.5)) - 4.0 * off) * facing * facing * facing * facing * min(patchFrames(q) / 16.0, 1.0);
-        o.sum.y += l.y * w;
+        o.sum.y += meScreenCarryLight(l.y, liveTurnFromHome(up, home), outward) * w;
         o.sum.cocg += l.cocg * w;
         o.sum.open += l.open * w;
         o.weights += w;
@@ -1137,7 +1137,7 @@ void csPatchGather(uint3 id : SV_DispatchThreadID)
                 const float sure = saturate(patchFrames(livePatches[place]) / 8.0);
                 const float w = near * (facing * facing * facing * facing * exp(-2.0 * off) + 1e-4) * (sure * sure + 1e-3);
                 const PatchLight one = patchShown(livePatches[place]);
-                sum.y += one.y * w;
+                sum.y += meScreenCarryLight(one.y, liveTurnFromHome(up, home), px.normal) * w;
                 sum.cocg += one.cocg * w;
                 sum.open += one.open * w;
                 all += w;

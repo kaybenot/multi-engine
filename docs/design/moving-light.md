@@ -45,6 +45,7 @@ The cabin by day, on a CPU driver at 320 x 180:
 ## 5. Limits
 
 - In the first third of a second of a car that is at full speed at once, screen space still shows some of the world's light. One that sets off has no such moment.
+- A car that was put somewhere and has not driven yet has the light of the world's probes. With screen space that is up to a quarter off, and it changes when the car sets off.
 - Things in a car that move on their own (a hand, the steering wheel) are lit by its probes, but their surfaces keep no light in its space.
 - Lamps without shadows shine through a car's roof as through everything. That is the lamp's setting.
 - What it costs on a graphics card is not measured.

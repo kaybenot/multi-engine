@@ -1031,12 +1031,14 @@ void testCabin(Stage& s, bool night) {
         worst = std::max(worst, off);
         jump = std::max(jump, std::abs(mean(seen[f]) - mean(seen[f - 1])) / level);
     }
-    // the same car standing still at some of these places
+    // the same car standing still at some of these places. It drives the last bit of the way: one that was only put there has the light of
+    // the world's probes and not of its own, and those are up to a quarter off (screen space)
     std::printf("  place: driving / standing\n ");
     float apartAll = 0.0f;
     int places = 0;
     for (int f = 30; f <= kFrames; f += 24, ++places) {
-        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), k == 0);
+        for (int k = 3; k > 0; --k) frame(Drive::at(f - k), k == 3);
+        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), false);
         const Picture p = s.read();
         const auto still = cabin(p);
         const float a = mean(seen[static_cast<size_t>(f - 1)]), b = mean(still);

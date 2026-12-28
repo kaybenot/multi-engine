@@ -359,16 +359,19 @@ There are only a few thousand threads, the graphics card holds all of them at on
 - **Rays run side by side.** The light around the camera, for what shines through leaves and curtains (section 19), has nothing to do with the patches. Its rays run beside theirs, without a barrier between: 0.13 to 0.19 ms less.
 - **Work whose result is known is not done again.** The tree over all objects that rays look through is built only when an object appeared, went, moved or changed its shape. The sweep over the table of patches (which of them nobody asked for lately) goes over a part of it in every frame, and over all of it only when the hour of the day changed the light of everything. A patch without walls around it does not ask in which direction they are.
 
-@@LEAVES@@
+What was tried and dropped: rays that pass through many cut-out leaves are the longest of all. With every leaf solid the rays took 0.27 to 0.54 ms less, but the light under plants was wrong; with at most 4, 8 or 16 looks at leaves for a ray and solid ones after that, at most 0.1 ms was left of the gain.
+
 ### The levels
 
-| level | resolution | new light | patches | was in 0.10 | GI, ms |
+| level | resolution | new light | patches | was in 0.10 | GI, ms, at three places |
 |---|---|---|---|---|---|
-| Very low | an eighth | over two frames | 48 pixels, 8 rays | | @@L1@@ |
-| Low | an eighth | every frame | 48 pixels, 8 rays | | @@L2@@ |
-| Medium | a quarter | every frame | 48 pixels, 8 rays | Very low | @@L3@@ |
-| High | a quarter | every frame | 32 pixels, 12 rays | Low | @@L4@@ |
-| Very high | half | every frame | 16 pixels, 24 rays | High | @@L5@@ |
+| Very low | an eighth | over two frames | 48 pixels, 8 rays | | 1.9 / 1.6 / 2.0 |
+| Low | an eighth | every frame | 48 pixels, 8 rays | | 2.5 / 2.2 / 2.6 |
+| Medium | a quarter | every frame | 48 pixels, 8 rays | Very low | 3.5 / 2.8 / 3.6 (0.10: 4.3 / 3.5 / 4.4) |
+| High | a quarter | every frame | 32 pixels, 12 rays | Low | 0.1 to 0.3 more than Medium |
+| Very high | half | every frame | 16 pixels, 24 rays | High | 2.8 to 3.5 more than Medium |
+
+(RTX 3070, the photorealistic demo at 1440p, level *High*: a hall by day, columns in its courtyard by day, the hall at night. All passes of GI together, with those that filter it.)
 
 The resolution at which pixels look the light up is what saves time without a visible difference. Below that only passes that do not run save any: *Very low* shoots its rays in one frame and works out what they found in the next (`QualityLevel::surfaceCacheFrames`). The picture at rest is the same; the light of a lamp that was switched off takes twice as long to go. After a cut both halves run in every frame.
 
@@ -378,4 +381,8 @@ The old *Medium* is gone: it took as long as *High* and looked the same.
 
 ### Light that fed itself
 
-In about one of eight runs along the arcade ([in motion](gi-in-motion.md)), a pillar that has to be nearly black began to glow, up to nine times too bright, and stayed so. The rays were right: with every light they carry on checked by another ray, it happened as often. The light came from patch to patch. That of rare bright rays is averaged with the neighbors, each counted by how much its light is like the patch's own: `min / max` of the two. A dark patch beside one a thousand times brighter then took a thousandth of a thousand times its light: about as much as it has itself, with every update, and passed that on. With the square of that ratio (`patchLikeness`) it takes a thousandth of its own. 40 runs in a row were clean, walls, cloths and leaves kept their brightness, and it costs nothing.
+In about one of eight runs along the arcade ([in motion](gi-in-motion.md)), a pillar that has to be nearly black began to glow, up to nine times too bright, and stayed so. The rays were right: with every light they carry on checked by another ray, it happened as often. The light came from patch to patch. That of rare bright rays is averaged with the neighbors, each counted by how much its light is like the patch's own: `min / max` of the two. A dark patch beside one a thousand times brighter then took a thousandth of a thousand times its light: about as much as it has itself, with every update, and passed that on. With the square of that ratio (`patchLikeness`) it takes a thousandth of its own. In 140 runs since (20 of them on the graphics card) none glowed, walls, cloths and leaves kept their brightness, and it costs nothing.
+
+### Light from behind
+
+While the camera turned, the shaded sides of pillars and columns went black in a band beside the lit side: 30 pixels wide at 1440p on *Medium*, 50 to 60 at an eighth of the resolution. A thin black line stood there at rest as well. This is as old as the passes of screen-space GI that the surface cache uses ([ssgi.md, section 33](ssgi.md#33-light-carried-around-a-corner)), the lower resolution only made it wider. The patches mix their light with those around them in the same way, and turn it the same way now.
