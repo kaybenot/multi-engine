@@ -8,10 +8,10 @@
       "when": "Rooms, doors, a day cycle, generated worlds.",
       "cost": "RTX 3070 at 1440p, a detailed hall: Low 3 to 3.5, Medium 5, High 5 to 6 ms. Very Low, the default on every level, and the settings below cost less.",
       "effects": ["surfaceCache"],
-      "on": {"quality.surfaceCacheQuality": {"not": 0}},
+      "on": {"quality.surfaceCacheLevel": {"not": 0}},
       "gpu": "surfaceCache",
-      "playerOption": ["GraphicsSettings.SurfaceCache", "GraphicsSettings.SurfaceCachePatchPixels", "GraphicsSettings.SurfaceCacheRays", "GraphicsSettings.SurfaceCacheFrameRays", "GraphicsSettings.SurfaceCacheResolution"],
-      "settings": ["quality.surfaceCacheQuality", "quality.surfaceCachePatchPixels", "quality.surfaceCacheRays", "quality.surfaceCacheFrameRays", "quality.surfaceCacheResolution", "quality.liveLightPlaces"],
+      "playerOption": ["GraphicsSettings.SurfaceCache", "GraphicsSettings.SurfaceCachePatchPixels", "GraphicsSettings.SurfaceCacheRays", "GraphicsSettings.SurfaceCacheFrameRays", "GraphicsSettings.SurfaceCacheFrames", "GraphicsSettings.SurfaceCacheResolution"],
+      "settings": ["quality.surfaceCacheLevel", "quality.surfaceCachePatchPixels", "quality.surfaceCacheRays", "quality.surfaceCacheFrameRays", "quality.surfaceCacheFrames", "quality.surfaceCacheResolution", "quality.liveLightPlaces"],
       "docs": ["manual/12-shadows-and-gi", "packages/me.livelight/index"]
     },
     {

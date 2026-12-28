@@ -119,6 +119,8 @@ private:
         uint32_t capacity = 0;
         Buffer places, records;  // AccelerationInstance, LiveInstance
         std::vector<Posed> posed;
+        std::vector<rhi::AccelerationInstance> holds;  // what `top` was built from: the same again needs no build
+        uint64_t structures = 0;                       // structures_ of that build
     };
     // What is known of an item of the frame, kept from frame to frame: only what changed is worked out again.
     struct Kept {
@@ -173,6 +175,8 @@ private:
     size_t nextSlot_ = 0;
     Slot* slot_ = nullptr;
     Buffer scratch_;
+    std::vector<rhi::AccelerationInstance> objects_;  // of the view being built
+    uint64_t structures_ = 1;                         // counts up when the structure of a mesh is built or destroyed: another may get its address
     uint64_t frame_ = UINT64_MAX;  // device frame
     uint32_t frameIndex_ = 0;
     Settings settings_;

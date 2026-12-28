@@ -409,13 +409,14 @@ bool ScreenSpaceGI::record(const Inputs& in) {
     const auto reads = in.reads;
 
     const ScreenEffects::ScreenBindings traceParams = params(0);
+    // For what shines through leaves and curtains: the light on their front is that of the rays. Its own rays are asked for first, so that
+    // both can run side by side.
+    const bool rememberFirst = in.traced && in.trace && remembers;
+    if (rememberFirst) recordMemory(in, t, &p.memory);
     const bool traced = in.traced && in.trace && in.trace(rawA, rawB);
     t.changed = traced != t.traced;
     t.traced = traced;
-    if (traced && remembers) {  // for what shines through leaves and curtains: the light on their front is that of the rays
-        recordMemory(in, t, &p.memory);
-        memoryData_[7] = 1.0f;
-    }
+    if (traced && remembers) memoryData_[7] = 1.0f;
     if (!traced) {
         // --- what the trace asks about the surfaces it finds (half resolution; at least 8 pixels: all of its mips exist)
         const uint32_t sw = std::max(full.width >> 1, 8u), sh = std::max(full.height >> 1, 8u);
@@ -443,7 +444,8 @@ bool ScreenSpaceGI::record(const Inputs& in) {
                 dispatch(c, surfacesPipe, sb, sw, sh);
             };
         });
-        if (remembers) recordMemory(in, t, &p.memory);
+        if (rememberFirst) {}
+        else if (remembers) recordMemory(in, t, &p.memory);
         else if (in.traceMemory) in.traceMemory({}, {}, false);  // (the rays get to know the scene)
         const RGTexture memory = frameMemory_, memoryDistances = frameDistances_;
         const rhi::TextureView noMemory = noVolume_.view;

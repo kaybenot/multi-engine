@@ -48,7 +48,7 @@ namespace {
 
 int g_apiErrors = 0;
 std::string g_shaders = ME_SHADER_DIR;
-uint32_t g_cacheQuality = 3;  // --quality: the surface cache's, 1..4
+uint32_t g_cacheQuality = 4;  // --quality: the surface cache's, 1..5
 int g_frames = 80;  // a view is given to settle
 bool g_taa = false;  // --taa
 std::string g_series;
@@ -1283,7 +1283,7 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--only" && i + 1 < argc) only = argv[++i];
         else if (arg == "--frames" && i + 1 < argc) g_frames = std::max(std::atoi(argv[++i]), 2);
-        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 4));
+        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 5));
         else if (arg == "--shaders" && i + 1 < argc) g_shaders = argv[++i];
         else if (arg == "--surface-cache") g_way = Way::SurfaceCache;
         else if (arg == "--small-detail" && i + 1 < argc) g_smallDetail = static_cast<float>(std::atof(argv[++i]));

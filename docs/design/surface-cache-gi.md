@@ -337,3 +337,45 @@ Harmonics over the whole sphere in the patches or in the shared picture were no 
 ## 20. In a moving car
 
 Patches on what moves as one, a car with all that is in it, are kept in a space that moves along: [moving-light.md](moving-light.md).
+
+## 21. Where the time goes, and five levels (0.11.0)
+
+*Very Low* was good enough to be the default everywhere, and still took more than the 2 ms we want to spend on GI at 1440p: 3.5 to 4.4 ms on the RTX 3070 with all that belongs to it, 1.9 to 2.5 of them for the patches. *Low* took the same time as *Very Low*. The numbers below are of the photoreal demo (Sponza with plants and curtains), 2560x1440, High.
+
+### The passes wait for their longest thread
+
+What one would try first saves nothing. A third of the patches, half of the rays, a quarter of the rays a frame may have: the same time. With a cap on the patches that get new light in a frame:
+
+| patches | rays | Rays | Update | Filter | patches together |
+|---|---|---|---|---|---|
+| 128 | 1536 | 0.34 | 0.11 | 0.09 | 1.03 |
+| 1330 | 7250 | 0.44 | 0.16 | 0.14 | 1.23 |
+| 4240 | 7090 | 0.41 | 0.23 | 0.23 | 1.48 |
+| 5710 | 8000 | 0.44 | 0.28 | 0.27 | 1.52 ms |
+
+There are only a few thousand threads, the graphics card holds all of them at once, and a pass ends with the thread that takes longest: many rays, or many looks into the table of patches, one after the other. (Software rendering shows the opposite, time in proportion to the work. Measurements of this have to come from a card.) So:
+
+- **The work of a thread was split.** Where a patch's rays start is worked out first (`csPatchStart`), then every ray has a thread of its own (`csPatchShoot`). What stands around a patch and the light of its neighbors are shared among eight threads (`PATCH_THREADS`). GI took 0.7 to 0.8 ms less, with the same picture.
+- **Rays run side by side.** The light around the camera, for what shines through leaves and curtains (section 19), has nothing to do with the patches. Its rays run beside theirs, without a barrier between: 0.13 to 0.19 ms less.
+- **Work whose result is known is not done again.** The tree over all objects that rays look through is built only when an object appeared, went, moved or changed its shape. The sweep over the table of patches (which of them nobody asked for lately) goes over a part of it in every frame, and over all of it only when the hour of the day changed the light of everything. A patch without walls around it does not ask in which direction they are.
+
+@@LEAVES@@
+### The levels
+
+| level | resolution | new light | patches | was in 0.10 | GI, ms |
+|---|---|---|---|---|---|
+| Very low | an eighth | over two frames | 48 pixels, 8 rays | | @@L1@@ |
+| Low | an eighth | every frame | 48 pixels, 8 rays | | @@L2@@ |
+| Medium | a quarter | every frame | 48 pixels, 8 rays | Very low | @@L3@@ |
+| High | a quarter | every frame | 32 pixels, 12 rays | Low | @@L4@@ |
+| Very high | half | every frame | 16 pixels, 24 rays | High | @@L5@@ |
+
+The resolution at which pixels look the light up is what saves time without a visible difference. Below that only passes that do not run save any: *Very low* shoots its rays in one frame and works out what they found in the next (`QualityLevel::surfaceCacheFrames`). The picture at rest is the same; the light of a lamp that was switched off takes twice as long to go. After a cut both halves run in every frame.
+
+The old *Medium* is gone: it took as long as *High* and looked the same.
+
+**Projects that were saved before** keep what they had. The level is stored under a new name, `surfaceCacheLevel`; where only the old `surfaceCacheQuality` is found, 1 to 4 become 3, 4, 5 with the patch size and the rays of the old *Medium*, and 5. In C# the names of `SurfaceCacheQuality` moved: `VeryLow` is cheaper than it was, what it meant is `Medium`.
+
+### Light that fed itself
+
+In about one of eight runs along the arcade ([in motion](gi-in-motion.md)), a pillar that has to be nearly black began to glow, up to nine times too bright, and stayed so. The rays were right: with every light they carry on checked by another ray, it happened as often. The light came from patch to patch. That of rare bright rays is averaged with the neighbors, each counted by how much its light is like the patch's own: `min / max` of the two. A dark patch beside one a thousand times brighter then took a thousandth of a thousand times its light: about as much as it has itself, with every update, and passed that on. With the square of that ratio (`patchLikeness`) it takes a thousandth of its own. 40 runs in a row were clean, walls, cloths and leaves kept their brightness, and it costs nothing.

@@ -839,6 +839,9 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = fa
     const float way = length(along) / known.size;
     if (way < 0.005)
         return true;
+    // (no wall anywhere around it, the most common case: the angles below would say the same)
+    if (all(livePatches[place].walls == 0) && livePatches[place].more != 0 && livePatches[place].spare.y != LIVE_NONE)
+        return way < 0.95 * LIVE_FAR_WALL;
     // One that was just made has not looked for its walls yet, and that must not count as none: a patch on the ground outside gave the
     // sun to the floor of a closed room, and what lives on many bounces kept it for minutes.
     bool doubt = livePatches[place].more == 0 || livePatches[place].spare.y == LIVE_NONE;
