@@ -41,14 +41,25 @@ float3 memoryDirection(uint i, uint seed)
     return float3(cos(around) * r, z, sin(around) * r);
 }
 
+// Where a probe is, in render space.
+float3 memoryPlace(int3 cell, int level)
+{
+    const float3 at = (float3(cell) + 0.5) * meMemorySize(level);
+    return level == ME_MEMORY_HOME ? meMemoryFromHome(at) : at - meFrame.lightMemory.xyz;
+}
+
 // The light other surfaces send to a surface: one of the eight probes around it, picked by how near they are, that sees the place.
 float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
 {
-    for (int level = 0; level < ME_MEMORY_LEVELS; ++level)
+    const float3 atHome = meMemoryToHome(p);
+    for (int k = meMemoryInHome(atHome) > 0.0 ? -1 : 0; k < ME_MEMORY_HOME; ++k)
     {
-        const float size = meFrame.lightMemory.w * float(1 << level);
-        const float3 at = (p + n * (0.25 * size) + meFrame.lightMemory.xyz) / size - 0.5;
-        const float3 first = meFrame.lightMemoryCorner[level].xyz;
+        const bool home = k < 0;
+        const int level = home ? ME_MEMORY_HOME : k;
+        const float size = meMemorySize(level);
+        const float3 here = home ? atHome : p + meFrame.lightMemory.xyz, facing = home ? meMemoryTurnHome(n) : n;
+        const float3 at = (here + facing * (0.25 * size)) / size - 0.5;
+        const float3 first = home ? meFrame.lightMemoryHome[5].xyz : meFrame.lightMemoryCorner[level].xyz;
         if (any(at < first) || any(at > first + float(ME_MEMORY_PROBES - 1)))
             continue;
         const int3 base = int3(floor(at));
@@ -58,11 +69,11 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
         {
             const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
             const float3 t = select(o == 1, f, 1.0 - f);
-            const float3 to = (float3(base + o) + 0.5) * size - meFrame.lightMemory.xyz - p;
-            weight[i] = t.x * t.y * t.z * saturate(2.0 * dot(to, n) / size + 0.2) * probeGrid[meMemoryProbeTexel(base + o, level, 1)].w;
+            const float3 to = (float3(base + o) + 0.5) * size - here;
+            weight[i] = t.x * t.y * t.z * saturate(2.0 * dot(to, facing) / size + 0.2) * probeGrid[meMemoryProbeTexel(base + o, level, 1)].w;
             all += weight[i];
         }
-        for (int k = 0; k < 3 && all > 1e-4; ++k)
+        for (int tries = 0; tries < 3 && all > 1e-4; ++tries)
         {
             float pick = random.next() * all;
             int taken = 0;
@@ -76,7 +87,7 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
                     break;
             }
             const int3 cell = base + int3(taken & 1, (taken >> 1) & 1, taken >> 2);
-            if (liveClear(p, (float3(cell) + 0.5) * size - meFrame.lightMemory.xyz))
+            if (liveClear(p, memoryPlace(cell, level)))
             {
                 const float4 light = probeGrid[meMemoryProbeTexel(cell, level, 0)];
                 const float2 chroma = probeGrid[meMemoryProbeTexel(cell, level, 1)].xy;
@@ -99,21 +110,29 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     const int side = ME_MEMORY_PROBES;
     const int3 place = int3(int(index) % side, (int(index) / side) % side, (int(index) / (side * side)) % side);
     const int level = int(index) / (side * side * side);
-    const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz));
+    const bool home = level == ME_MEMORY_HOME;
+    const int3 corner = int3(round(home ? meFrame.lightMemoryHome[5].xyz : meFrame.lightMemoryCorner[level].xyz));
     const int3 cell = corner + ((place - corner) & (side - 1));
+    const float size = meMemorySize(level);
+    if (home)  // only what something in the car or beside its walls asks for
+    {
+        const float3 middle = (float3(cell) + 0.5) * size, beside = 1.3 * size;
+        if (size <= 0.0 || any(middle < meFrame.lightMemoryHome[3].xyz - beside) || any(middle > meFrame.lightMemoryHome[4].xyz + beside))
+            return;
+    }
     const int3 at = meMemoryProbeTexel(cell, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
     // An eighth of the probes has its turn in a frame. One that is new has it in every frame until its cycle is whole: in half a second
     // instead of four it knows all the light it will ever find, before anyone has stopped to look at it.
     const float met = probeGrid[at + 2 * part].z;
     // Only for what shines through leaves and curtains (rays of their own find the light in front) a quarter of the probes that know their
     // light is enough. New and changed ones do not wait there either.
-    const uint turnOf = meFrame.lightMemoryCorner[0].w > 0.5 ? 31u : 7u;
+    // The few that ride along have it every other frame: around them everything changes, and all they show is an average over the way.
+    const uint turnOf = meFrame.lightMemoryCorner[0].w > 0.5 ? 31u : home ? 1u : 7u;
     if (met >= float(MEMORY_CYCLE) && (index & turnOf) != (lp.table.z & turnOf))
         return;
     memoryTurn = min(uint(max(probeGrid[at + 2 * part].w, 0.0) + 0.5), MEMORY_CYCLE - 1u);
-    const float size = meFrame.lightMemory.w * float(1 << level);
     const uint seed = liveHash(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ uint(cell.z) * 83492791u ^ uint(level) * 977u);
-    const float3 from = (float3(cell) + 0.5) * size - meFrame.lightMemory.xyz, direction = memoryDirection(thread, seed);
+    const float3 from = memoryPlace(cell, level), direction = memoryDirection(thread, seed);
 
     MemoryRay ray;
     ray.light = 0.0;
@@ -150,7 +169,9 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     const float turns = gTurns;
     // how far it sees: a texel for each thread, from the rays around its direction
     const int2 texel = int2(thread % uint(ME_MEMORY_OCTA), thread / uint(ME_MEMORY_OCTA));
-    const float3 toward = meOctDecode((float2(texel) + 0.5) / float(ME_MEMORY_OCTA));
+    float3 toward = meOctDecode((float2(texel) + 0.5) / float(ME_MEMORY_OCTA));
+    if (home)
+        toward = meMemoryTurnBack(toward);
     float3 seen = 0.0;
     for (uint j = 0; j < MEMORY_RAYS; ++j)
     {

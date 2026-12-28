@@ -333,3 +333,7 @@ Harmonics over the whole sphere in the patches or in the shared picture were no 
 | screen space | -0.8 | +0.5 |
 
 **Limits.** Light that shines through is in the picture, but not in the rays: they take a curtain for a wall, so it does not light the room behind it. The probes stand 1 m apart near the camera, so a fold does not have its own light behind it. What the grid costs beside the surface cache on a graphics card is not measured yet.
+
+## 20. In a moving car
+
+Patches on what moves as one, a car with all that is in it, are kept in a space that moves along: [moving-light.md](moving-light.md).

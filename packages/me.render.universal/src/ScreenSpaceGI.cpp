@@ -37,8 +37,11 @@ struct SsgiVolumeParams {
 
 // The memory of light (shaders/lib/me_lightmemory.slang: ME_MEMORY_*): levels, probes of one on a side, texels of a probe's
 // distances on a side; from probe to probe in the first level, m.
-constexpr int32_t kMemoryLevels = 3, kMemoryProbes = 16, kMemoryOcta = 8;
+constexpr int32_t kMemoryLevels = 4, kMemoryHome = 3, kMemoryProbes = 16, kMemoryOcta = 8;
 constexpr float kMemorySpacing = 1.0f;
+constexpr float kHomeSpacing = 0.5f;    // of the last level, which rides along with a car: a seat or two from probe to probe
+constexpr uint32_t kHomeStart = 4;      // frames until its probes know enough to be asked
+constexpr float kHomeFade = 1.0f / 12.0f;  // how much more it counts from frame to frame
 constexpr uint32_t kMemoryStart = 8;     // frames after it began in which every probe has a turn: a place just reached is lit at once
 constexpr float kMemoryReach = 4096.0f;  // m from its zero: farther away it begins anew (its cells stay exact)
 
@@ -57,7 +60,7 @@ struct SsgiParams {
     float uvToView[4], low[4], full[4], trace[4], trace2[4], light[4], temporal[4], filter[4];
     LightMemory memory;
 };
-static_assert(sizeof(SsgiParams) == 16 * 16);
+static_assert(sizeof(SsgiParams) == 18 * 16);
 
 void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
     out[0] = x;
@@ -612,7 +615,7 @@ bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, vo
     set4(p.shift, shift.x, shift.y, shift.z, 1.0f);
     set4(p.size, kMemorySpacing, 0.0f, clear ? 1.0f : 0.0f, forget);
     const Vec3 eye = shift + in.camera;
-    for (int32_t i = 0; i < kMemoryLevels; ++i) {
+    for (int32_t i = 0; i < kMemoryHome; ++i) {
         const float probe = kMemorySpacing * static_cast<float>(1 << i);
         const float at[3] = {eye.x, eye.y, eye.z};
         for (int k = 0; k < 3; ++k) {
@@ -621,9 +624,35 @@ bool ScreenSpaceGI::placeMemory(const Inputs& in, TargetState& t, bool reset, vo
             m.corner[i][k] = p.corner[i][k];
         }
     }
+    // the level that rides along
+    const ExtensionHome home = in.findHome ? in.findHome(m.home) : ExtensionHome{};
+    float* rides = memoryData_ + 16;  // MEFrame::lightMemoryHome
+    if (home.id == 0) m.home = 0;
+    else {
+        const bool other = clear || home.id != m.home;
+        if (other) {
+            m.homeFrames = 0;
+            m.homeShare = 0.0f;
+        }
+        m.home = home.id;
+        ++m.homeFrames;
+        m.homeShare = std::clamp(m.homeShare + (m.homeFrames > kHomeStart ? kHomeFade : 0.0f), 0.0f, 1.0f);
+        int32_t(&corner)[4] = p.corner[kMemoryHome];
+        for (int k = 0; k < 3; ++k) {
+            const float* row = home.toHome[k];
+            const float at = row[0] * in.camera.x + row[1] * in.camera.y + row[2] * in.camera.z + row[3];
+            corner[k] = static_cast<int32_t>(std::floor(at / kHomeSpacing + 0.5f)) - kMemoryProbes / 2;
+            p.before[kMemoryHome][k] = other ? corner[k] + kMemoryProbes : m.corner[kMemoryHome][k];  // (another one: nothing of it is known)
+            m.corner[kMemoryHome][k] = corner[k];
+            set4(rides + 4 * k, row[0], row[1], row[2], row[3]);
+        }
+        set4(rides + 12, home.low.x, home.low.y, home.low.z, m.homeShare * home.share);
+        set4(rides + 16, home.high.x, home.high.y, home.high.z, kHomeSpacing);
+        set4(rides + 20, static_cast<float>(corner[0]), static_cast<float>(corner[1]), static_cast<float>(corner[2]));
+    }
     std::memcpy(out, &p, sizeof(p));
     set4(memoryData_, shift.x, shift.y, shift.z, kMemorySpacing);
-    for (int32_t i = 0; i < kMemoryLevels; ++i)
+    for (int32_t i = 0; i < kMemoryHome; ++i)
         set4(memoryData_ + 4 + 4 * i, static_cast<float>(p.corner[i][0]), static_cast<float>(p.corner[i][1]), static_cast<float>(p.corner[i][2]));
     return true;
 }

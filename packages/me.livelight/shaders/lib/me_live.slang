@@ -15,6 +15,16 @@
 #include "me_lighting.slang"
 #include "me_screen.slang"
 
+// What moves as one and carries the places of its light along: a car with all that is in it (render/LiveCarriers.h).
+struct LiveCarrier
+{
+    float4 toHome[3];    // rows: render space -> its own space, which has no scale
+    float4 toRender[3];
+    float4 before[3];    // its own space -> where that was in the last frame, in this one's render space
+    float4 low;          // what is in it, in its space; w (bits) = its number, 0: there is none
+    float4 high;         // w (bits): 1 = moves in this frame, 2 = its space was the world's a moment ago
+};
+static const uint LIVE_CARRIERS = 8;
 struct LiveParams
 {
     float4 uvToView;   // meScreenViewRay of the projection the depth was drawn with
@@ -37,6 +47,7 @@ struct LiveParams
     // the surface cache: lamps that were just switched, xyz in the cache's space, w = how much of their light is news (0: the list ends)
     float4 switched[8];
     float4 wakes[8];   // around what moved or was switched lately, xyz in the cache's space, w = radius (0: the list ends): no patch rests there
+    LiveCarrier carriers[LIVE_CARRIERS];
 };
 struct LiveInstance
 {
@@ -55,14 +66,15 @@ static const uint ME_LIVE_VERTEX_COLOR = 1;
 static const uint ME_LIVE_TWO_SIDED = 2;
 static const uint ME_LIVE_CLIP = 4;
 static const uint ME_LIVE_MOVES = 8;
+static const uint ME_LIVE_CARRIER = 8;  // from this bit on: its home (liveToHome)
 
 struct LivePlace
 {
-    float3 anchor;     // a point of the surface it was made for, in the cache's space
-    uint normal;       // octahedral
+    float3 anchor;     // a point of the surface it was made for, in its home (liveToHome)
+    uint normal;       // octahedral, there
     float3 light;      // lamps, the sky and bounces: irradiance / pi, nits. Not the sun: that is asked for where a ray arrives
     float count;       // frames averaged (0: nothing known yet)
-    float spare;
+    uint kind;         // bits 0-7: patches: LIVE_LOST, ...; from bit 8 on: its home, 0 = the world, else 1 + a carrier
     uint used;         // frame it was asked for last
     float size;        // m
     uint asked;        // patches: the update it is in the list for already (lp.table.z)
@@ -398,6 +410,40 @@ bool liveClear(float3 a, float3 b)
     return l < 1e-3 || liveOpen(a, d / l, l, LIVE_SEEN) > 0.5;
 }
 
+// ------------------------------------------------------------------------------ homes
+// Every place lies still in its home: the world, as the cache counts it, or the space of a carrier. The light itself is the
+// world's: a car that turns has the sun on its other side.
+uint liveHome(LivePlace m) { return m.kind >> 8; }
+float3 liveRows(float4 rows[3], float3 p, float w) { return float3(dot(rows[0], float4(p, w)), dot(rows[1], float4(p, w)), dot(rows[2], float4(p, w))); }
+float3 liveToHome(float3 p, uint home) { return home == 0 ? p + lp.shift.xyz : liveRows(lp.carriers[home - 1].toHome, p, 1.0); }
+float3 liveFromHome(float3 p, uint home) { return home == 0 ? p - lp.shift.xyz : liveRows(lp.carriers[home - 1].toRender, p, 1.0); }
+float3 liveTurnToHome(float3 n, uint home) { return home == 0 ? n : liveRows(lp.carriers[home - 1].toHome, n, 0.0); }
+float3 liveTurnFromHome(float3 n, uint home) { return home == 0 ? n : liveRows(lp.carriers[home - 1].toRender, n, 0.0); }
+bool liveYoungHome(uint home) { return home != 0 && (asuint(lp.carriers[home - 1].high.w) & 2u) != 0; }
+
+// The home of what a pixel shows: a carrier it is inside of, when it moved as that did and not as the world. (While a carrier stands still both are the same, and what is inside of it is its own.)
+uint livePixelHome(int2 pixel, float3 p)
+{
+    const float2 was = (float2(pixel) + 0.5) * lp.full.zw - motionMap.Load(int3(pixel, 0)).xy;
+    for (uint i = 0; i < LIVE_CARRIERS; ++i)
+    {
+        const LiveCarrier c = lp.carriers[i];
+        if (asuint(c.low.w) == 0)
+            continue;
+        const float3 at = liveRows(c.toHome, p, 1.0);
+        if (any(at < c.low.xyz - 0.05) || any(at > c.high.xyz + 0.05))
+            continue;
+        if ((asuint(c.high.w) & 1u) == 0)
+            return i + 1;
+        const float4 its = mul(mePrevViewProjMatrix(), float4(liveRows(c.before, at, 1.0), 1.0)), worlds = mul(mePrevViewProjMatrix(), float4(p, 1.0));
+        if (its.w <= 1e-3 || worlds.w <= 1e-3)
+            return i + 1;
+        if (distance(its.xy / its.w * 0.5 + 0.5, was) <= distance(worlds.xy / worlds.w * 0.5 + 0.5, was))
+            return i + 1;
+    }
+    return 0;
+}
+
 struct LiveSurface
 {
     float3 position;
@@ -408,6 +454,7 @@ struct LiveSurface
     float smoothness;
     bool back;           // the ray met the back of a one-sided surface: no light comes from there
     bool moves;
+    uint home;
 };
 
 // The triangle's normal at a hit, on the ray's side.
@@ -482,6 +529,7 @@ LiveSurface liveSurface(LiveHit h, float3 origin, float3 direction, float cone)
     s.color = clamp(s.color, 0.0, 0.95);  // (no surface gives back all it gets: bounces settle)
     s.smoothness = i.smoothness;
     s.moves = (i.flags & ME_LIVE_MOVES) != 0;
+    s.home = i.flags >> ME_LIVE_CARRIER;
     return s;
 }
 
@@ -591,9 +639,10 @@ static const uint LIVE_SIDES = 2;
 #endif
 
 // The key of a place and the first of the slots it can be in. side: which surface of the cell.
-uint liveKey(int3 cell, uint level, uint face, uint side, out uint bucket)
+uint liveKey(int3 cell, uint level, uint face, uint side, uint home, out uint bucket)
 {
-    const uint h = liveHash(uint(cell.x) ^ liveHash(uint(cell.y) ^ liveHash(uint(cell.z) ^ liveHash(level | (face << 8) | (side << 12)))));
+    const uint of = home == 0 ? 0u : asuint(lp.carriers[home - 1].low.w) << 16;  // (its number: another carrier may have had its place in the list)
+    const uint h = liveHash(uint(cell.x) ^ liveHash(uint(cell.y) ^ liveHash(uint(cell.z) ^ liveHash(level | (face << 8) | (side << 12) | of))));
     bucket = h & lp.table.x & ~(LIVE_BUCKET - 1);
     return liveHash(h ^ 0x9E3779B9u ^ uint(cell.x * 73856093) ^ uint(cell.z * 19349663)) | 1u;
 }
@@ -658,23 +707,28 @@ float3 liveUnpackNormal(uint p) { return meOctDecode(float2(p & 0xFFFFu, p >> 16
 
 float2 liveHalfs(uint v) { return spirv_asm { result: $$float2 = OpExtInst glsl450 UnpackHalf2x16 $v }; }
 // What rare bright rays bring to a place, as the light of LivePlace: spread over the patches around, calm (LivePatch.wide).
-float3 liveWide(uint place, uint normal)
+float3 liveWide(uint place, LivePlace m)
 {
 #if LIVE_PATCHES
     const LivePatch p = livePatches[place];
     if (p.wideKnown == 0)
         return 0.0;
     const float4 y = float4(liveHalfs(p.wide.x), liveHalfs(p.wide.y)) / LIVE_SMALL;
-    const float l0 = max(y.x * 0.282095, 0.0), l = max(l0 + 0.325735 * dot(y.yzw, liveUnpackNormal(normal)), 0.0);
+    const float l0 = max(y.x * 0.282095, 0.0), l = max(l0 + 0.325735 * dot(y.yzw, liveTurnFromHome(liveUnpackNormal(m.normal), liveHome(m))), 0.0);
     return max(meYCoCgToRgb(float3(l, liveHalfs(p.wideChroma) * (0.282095 / LIVE_SMALL * l / max(l0, 1e-6)))), 0.0);
 #else
     return 0.0;
 #endif
 }
 
-// Something moved or was switched around here lately. anchor: in the cache's space
-bool liveAwake(float3 anchor)
+// Something moved or was switched around here lately.
+bool liveAwake(LivePlace m)
 {
+    // (what moves is lit by other surroundings all the time)
+    const uint home = liveHome(m);
+    if (home != 0 && (asuint(lp.carriers[home - 1].high.w) & 1u) != 0)
+        return true;
+    const float3 anchor = home == 0 ? m.anchor : liveFromHome(m.anchor, home) + lp.shift.xyz;
     for (uint w = 0; w < 8 && lp.wakes[w].w > 0.0; ++w)
         if (distance(anchor, lp.wakes[w].xyz) < lp.wakes[w].w)
             return true;
@@ -707,7 +761,7 @@ void liveAsk(uint place, bool urgent, bool now = false)
         LiveRandom turn = liveRandom(place ^ 0x5A5A5A5Au, lp.table.z);
         if (turn.next() > max(often, asfloat(liveArguments[7])))
         {
-            if (!liveAwake(livePlaces[place].anchor))
+            if (!liveAwake(livePlaces[place]))
                 return;
         }
     }
@@ -773,10 +827,11 @@ float liveFree(uint2 walls, float2 along, out float surely)
 // where they are).
 bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = false)
 {
+    const uint home = liveHome(known);
     const float3 up = liveUnpackNormal(known.normal);
-    if (dot(up, n) <= 0.3)
+    if (dot(up, liveTurnToHome(n, home)) <= 0.3)
         return false;
-    const float3 d = p - (known.anchor - lp.shift.xyz);
+    const float3 d = liveToHome(p, home) - known.anchor;
     if (abs(dot(d, up)) > min(0.35 * known.size, 2.0))
         return false;  // (another floor, the top of a table)
     const float3x3 basis = liveBasis(up);
@@ -796,7 +851,7 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = fa
             return false;
         doubt = exactly && way >= 0.95 * surely;
     }
-    return !doubt || liveClear(known.anchor - lp.shift.xyz + up * (0.02 * known.size), p + n * (0.02 * known.size));
+    return !doubt || liveClear(liveFromHome(known.anchor + up * (0.02 * known.size), home), p + n * (0.02 * known.size));
 }
 #else
 static const float LIVE_ABOVE = 0.1;  // of the size
@@ -805,18 +860,19 @@ static const float LIVE_ABOVE = 0.1;  // of the size
 float3 liveAbove(float3 p, float3 n, float size) { return p + n * min(LIVE_ABOVE * size, 0.2); }
 bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = false)
 {
-    const float3 up = liveUnpackNormal(known.normal);
-    if (dot(up, n) <= 0.3)
+    const uint home = liveHome(known);
+    const float3 up = liveUnpackNormal(known.normal), facing = liveTurnToHome(n, home);
+    if (dot(up, facing) <= 0.3)
         return false;
     // Most cells have no wall in them, and most parts of the others are on one side of it: what rays found for a part of the cell is
     // remembered (1: seen, 2: hidden). A part where they found both is asked every time, the others now and then: doors move.
-    const uint axis = liveFace(n) / 2;
-    const float3 inside = frac((p + lp.shift.xyz) / known.size) * 4.0;
+    const uint axis = liveFace(facing) / 2;
+    const float3 inside = frac(liveToHome(p, home) / known.size) * 4.0;
     const uint2 part = min(uint2(axis == 0 ? inside.yz : axis == 1 ? inside.zx : inside.xy), 3u);
     const uint shift = 2 * (part.x + 4 * part.y), found = (known.asked >> shift) & 3u;
     if ((found == 1 || found == 2) && (liveHash(asuint(p.x) ^ liveHash(asuint(p.z) ^ lp.table.z)) & 7u) != 0)
         return found == 1;
-    const bool clear = liveClear(liveAbove(known.anchor - lp.shift.xyz, up, known.size), liveAbove(p, n, known.size));
+    const bool clear = liveClear(liveFromHome(liveAbove(known.anchor, up, known.size), home), liveAbove(p, n, known.size));
     const uint now = clear ? 1u : 2u;
     if ((found & now) == 0)
         InterlockedOr(livePlaces[place].asked, now << shift);
@@ -824,7 +880,7 @@ bool liveSees(LivePlace known, uint place, float3 p, float3 n, bool exactly = fa
 }
 #endif
 
-// A point of the place's cell, in the plane of its anchor (render space): along the two axes its face does not look to.
+// A point of the place's cell, in the plane of its anchor: along the two axes its face does not look to. n and the point: in its home.
 float3 liveInCell(LivePlace m, float3 n, float2 u)
 {
     const uint axis = liveFace(n) / 2;
@@ -834,7 +890,7 @@ float3 liveInCell(LivePlace m, float3 n, float2 u)
     p[across.x] = spot.x;
     p[across.y] = spot.y;
     p[axis] -= dot(p - m.anchor, n) / n[axis];
-    return p - lp.shift.xyz;
+    return p;
 }
 
 // The sun's light right here, nits (irradiance / pi), with a ray to it. A place does not keep how much of the sun it gets: it is
@@ -886,14 +942,28 @@ static const float LIVE_COARSE = 4.0;
 #endif
 float liveCoarse(float way) { return max(way * 0.25, LIVE_COARSE * lp.cache.x); }
 
+// What a place of the world has for a point of a home that was the world's a moment ago: a car that drives off keeps the light it stood
+// in. at, facing: in that home. LIVE_NONE: nothing.
+uint liveBeforeHome(float3 at, float3 facing, uint level)
+{
+    uint bucket;
+    const uint key = liveKey(int3(floor(at / liveSize(level))), level, liveFace(facing), 0, 0, bucket);
+    const uint place = liveFind(key, bucket);
+    if (place == LIVE_NONE)
+        return LIVE_NONE;
+    const LivePlace known = livePlaces[place];
+    const float3 up = liveUnpackNormal(known.normal);
+    return known.count >= 2.0 && dot(up, facing) > 0.7 && abs(dot(at - known.anchor, up)) < 0.1 * known.size ? place : LIVE_NONE;
+}
+
 // The light at a surface that is `distance` from the eye. p is a little off it. least: the smallest place it may be (m).
-float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRandom random)
+float3 liveLookup(float3 p, float3 n, uint home, float distance, float least, inout LiveRandom random)
 {
     // the sizes change with the distance, blended by chance so that there is no line where they do
     const float steps = log2(max(max(distance / lp.cache.y, least / lp.cache.x), 1.0));
     uint level = min(uint(steps + random.next()), 15u);
-    const float3 at = p + lp.shift.xyz;
-    const uint face = liveFace(n);
+    const float3 at = liveToHome(p, home), facing = liveTurnToHome(n, home);
+    const uint face = liveFace(facing);
     const uint finest = level - min(level, LIVE_FINER);
     uint place = LIVE_NONE;
     bool made = false;
@@ -904,7 +974,7 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
         for (uint side = 0; side < LIVE_SIDES; ++side)
         {
             uint bucket;
-            const uint key = liveKey(cell, level, face, side, bucket);
+            const uint key = liveKey(cell, level, face, side, home, bucket);
             place = liveFind(key, bucket);
             if (place == LIVE_NONE)
                 place = liveInsert(key, bucket, made);
@@ -917,7 +987,7 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
             if (liveSees(known, place, p, n, true))
             {
                 liveAsk(place, false);
-                return known.light + liveWide(place, known.normal);
+                return known.light + liveWide(place, known);
             }
             // all are others': the last one is taken over when nobody asked for it lately
             if (side == LIVE_SIDES - 1)
@@ -944,20 +1014,29 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
         if (other > 15)
             continue;
         uint bucket;
-        const uint key = liveKey(int3(floor(at / liveSize(other))), other, face, 0, bucket);
+        const uint key = liveKey(int3(floor(at / liveSize(other))), other, face, 0, home, bucket);
         const uint near = liveFind(key, bucket);
         if (near == LIVE_NONE)
             continue;
         const LivePlace known = livePlaces[near];
-        if (known.count < 2.0 || dot(liveUnpackNormal(known.normal), n) < 0.7 || !liveSees(known, near, p, n))
+        if (known.count < 2.0 || dot(liveUnpackNormal(known.normal), facing) < 0.7 || !liveSees(known, near, p, n))
             continue;
 #if LIVE_PATCHES
         // (what a new one begins with stays for long, so this one looks: directions between the eight a patch knows can miss a thin wall)
-        if (!liveClear(known.anchor - lp.shift.xyz + liveUnpackNormal(known.normal) * (0.02 * known.size), p + n * (0.02 * known.size)))
+        if (!liveClear(liveFromHome(known.anchor + liveUnpackNormal(known.normal) * (0.02 * known.size), home), p + n * (0.02 * known.size)))
             continue;
 #endif
-        l = known.light + liveWide(near, known.normal);
+        l = known.light + liveWide(near, known);
         count = min(known.count, 4.0);
+    }
+    if (count == 0.0 && liveYoungHome(home))
+    {
+        const uint before = liveBeforeHome(at, facing, level);
+        if (before != LIVE_NONE)
+        {
+            l = livePlaces[before].light + liveWide(before, livePlaces[before]);
+            count = min(livePlaces[before].count, 4.0);
+        }
     }
     if (count == 0.0)
     {
@@ -968,10 +1047,10 @@ float3 liveLookup(float3 p, float3 n, float distance, float least, inout LiveRan
     {
         LivePlace m;
         m.anchor = at;
-        m.normal = livePackNormal(n);
+        m.normal = livePackNormal(facing);
         m.light = l;
         m.count = count;
-        m.spare = 0.0;
+        m.kind = home << 8;
         m.used = lp.table.z;
         m.size = size;
         m.asked = 0;
@@ -990,7 +1069,7 @@ float3 liveRadiance(LiveSurface s, float distance, float least, inout LiveRandom
     if (s.back)
         return 0.0;
     const float3 p = s.position + s.face * (0.002 + 0.0005 * distance);
-    const float3 light = liveLookup(p, s.normal, distance, least, random) + liveSunLight(p, s.normal, random.next2());
+    const float3 light = liveLookup(p, s.normal, s.home, distance, least, random) + liveSunLight(p, s.normal, random.next2());
     return s.color * light * lp.history.w + s.emission * meFrame.exposure.y;
 }
 

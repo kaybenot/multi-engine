@@ -13,7 +13,7 @@ me_add_package(
 me_add_package_rendering(
     TARGET me_livelight
     DEFINE ME_LIVELIGHT_RENDERING
-    SOURCES render/LiveGround.cpp render/LiveScene.cpp render/LiveTree.cpp render/LiveLight.cpp
+    SOURCES render/LiveCarriers.cpp render/LiveGround.cpp render/LiveScene.cpp render/LiveTree.cpp render/LiveLight.cpp
     SHADERS
         livelight:csLiveSweep:compute
         livelight:csLiveArguments:compute
@@ -55,6 +55,7 @@ if(ME_BUILD_TESTS AND NOT EMSCRIPTEN)
     add_test(NAME livelight_tests COMMAND livelight_tests)
     add_test(NAME surface_cache_tests COMMAND livelight_tests --surface-cache)
     add_test(NAME surface_cache_tree_tests COMMAND livelight_tests --tree)
+    add_test(NAME screen_space_cabin_tests COMMAND livelight_tests --screen-space --only cabin)
 
     # Every kind of global illumination while the camera moves (docs/design/gi-in-motion.md): run by hand, minutes on a CPU driver.
     add_executable(gi_motion tests/GiMotion.cpp)
