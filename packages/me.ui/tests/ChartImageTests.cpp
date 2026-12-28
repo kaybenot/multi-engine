@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>  // ImDrawListSharedData
 
 #include "me/core/Performance.h"
 #include "me/ui/UiChartDraw.h"
@@ -475,6 +476,37 @@ void testLargeValues() {
     }
 }
 
+// The UI's own draw lists live as long as their ImGui context. A game closes its window (and the context) before the
+// program's statics are destroyed: a list left behind then reads the context's freed memory, a crash on exit.
+void testOwnDrawLists() {
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    for (int run = 0; run < 2; ++run) {  // (the second context often gets the first one's address)
+        ImGuiContext* context = ImGui::CreateContext();
+        ImGui::SetCurrentContext(context);
+        ImGuiIO& io = ImGui::GetIO();
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(W, H);
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        ImDrawListSharedData* shared = ImGui::GetDrawListSharedData();
+        const int registered = shared->DrawLists.Size;
+        ImDrawList& inner = ownDrawList(1);
+        ImDrawList& outer = ownDrawList(0);
+        CHECK(&inner != &outer && &ownDrawList(1) == &inner);  // one per index, kept
+        CHECK(inner._Data == shared && outer._Data == shared);
+        CHECK(shared->DrawLists.Size == registered + 2);
+        beginMaskList(inner, *ImGui::GetBackgroundDrawList(), ImVec4(0, 0, W, H));
+        inner.AddRectFilled(ImVec2(10, 10), ImVec2(50, 50), IM_COL32_WHITE);
+        CHECK(inner.VtxBuffer.Size == 4);
+        ImGui::EndFrame();
+        // ImGui's hooks run, then it destroys its shared data and asserts that no list is registered there anymore
+        ImGui::DestroyContext(context);
+    }
+    ImGui::SetCurrentContext(before);
+    ownDrawList(0);  // main's context has one too when it is destroyed
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--images") == 0) g_images = argv[i + 1];
@@ -492,6 +524,7 @@ int main(int argc, char** argv) {
     testCost();
     testRichText();
     testMasks();
+    testOwnDrawLists();
     ImGui::DestroyContext();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

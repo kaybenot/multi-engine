@@ -454,11 +454,9 @@ private:
 
     // A draw list for a masked subtree, set up like the real one (one per nesting depth, kept between frames).
     ImDrawList* maskList(ImDrawList* like) {
-        static std::vector<std::unique_ptr<ImDrawList>> pool;
-        if (static_cast<size_t>(maskDepth_) >= pool.size()) pool.push_back(std::make_unique<ImDrawList>(like->_Data));
-        ImDrawList* d = pool[static_cast<size_t>(maskDepth_++)].get();
-        beginMaskList(*d, *like, p_.clip);
-        return d;
+        ImDrawList& d = ownDrawList(static_cast<size_t>(++maskDepth_));  // (0 is drawIntoTexture's)
+        beginMaskList(d, *like, p_.clip);
+        return &d;
     }
 
     void content(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
@@ -854,18 +852,17 @@ bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, uint64_t frame, bool 
     const bool fresh = picture.texture != c.targetTexture || picture.size.x != w || picture.size.y != h || picture.stamp != d.stamp || !picture.complete ||
                        picture.passes == passes;  // (its last picture was queued in a frame that nobody rendered)
     if (!always && d.used <= 0.0f && !uiDocumentRenderDue(c, d.entity, frame, picture.request, fresh)) return true;
-    static ImDrawList* list = nullptr;  // (one at a time: built, converted, queued)
-    if (!list) list = IM_NEW(ImDrawList)(view.draw->_Data);
+    ImDrawList& list = ownDrawList(0);  // (one at a time: built, converted, queued)
     const ImVec4 clip(0.0f, 0.0f, w, h);
-    beginMaskList(*list, *view.draw, clip);
+    beginMaskList(list, *view.draw, clip);
     DrawParams p;
-    p.draw = list;
+    p.draw = &list;
     p.origin = ImVec2(0.0f, 0.0f);
     p.scale = d.scale;
     p.clip = clip;
     p.pixels = 1.0f;
     drawInstance(ui, p);
-    render::UiTextureDraw draw = textureDraw(*list, res);
+    render::UiTextureDraw draw = textureDraw(list, res);
     draw.renderTexture = c.targetTexture;
     draw.label = "UI " + std::to_string(d.entity);
     view.renderer->queueUiTexture(std::move(draw));

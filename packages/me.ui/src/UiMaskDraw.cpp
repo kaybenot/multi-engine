@@ -3,13 +3,35 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include <imgui_internal.h>  // context hooks
 
 #include "me/ui/UiMask.h"
 
 namespace me::ui {
 
+ImDrawList& ownDrawList(size_t index) {
+    using Lists = std::vector<std::unique_ptr<ImDrawList>>;
+    // never destroyed: when the program ends, nothing here may run after ImGui is gone (or be gone before ImGui's hook runs)
+    static auto& all = *new std::unordered_map<ImGuiContext*, Lists>;
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    const auto [it, added] = all.try_emplace(context);
+    if (added) {
+        ImGuiContextHook hook;
+        hook.Type = ImGuiContextHookType_Shutdown;
+        hook.Callback = [](ImGuiContext* gone, ImGuiContextHook*) { all.erase(gone); };
+        ImGui::AddContextHook(context, &hook);
+    }
+    Lists& lists = it->second;
+    while (lists.size() <= index) lists.push_back(std::make_unique<ImDrawList>(ImGui::GetDrawListSharedData()));
+    return *lists[index];
+}
+
 void beginMaskList(ImDrawList& list, const ImDrawList& like, const ImVec4& clip) {
-    list._Data = like._Data;  // (another ImGui context since the list was last used: tests)
+    IM_ASSERT(list._Data == like._Data);
     list._ResetForNewFrame();
     list._SetPixelDensity(like._InvFringeScale);
     list.Flags = like.Flags;
