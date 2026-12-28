@@ -46,7 +46,8 @@ public:
     };
 
     /// Once a frame. bodies: what moved, and what carrierOf() knows.
-    void update(std::span<const Body> bodies, float deltaTime);
+    /// cut: nothing begins a space of its own, since a scene that was just put there does not drive.
+    void update(std::span<const Body> bodies, float deltaTime, bool cut = false);
     /// 1 + the carrier an entity belongs to, 0: the world.
     uint32_t carrierOf(uint32_t entity) const {
         const auto it = members_.find(entity);
