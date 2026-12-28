@@ -55,6 +55,7 @@ private:
     bool drawRendererFeatures(std::vector<RendererFeatureEntry>& list);  // Rendering
     bool drawShaderWarmup(ShaderWarmupSettings& s);                      // Rendering > Shader Warmup
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
+    bool drawIcon(uint64_t& icon);                                       // Player > Icon
     bool drawLoadingScreen(LoadingScreenSettings& s);                    // Player > Loading screen
 
     MapsPanel& maps_;  // the Maps page

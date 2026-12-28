@@ -74,6 +74,9 @@ struct PlayerSettings {
     std::string productName;      // window title / shown to players; empty = project name
     std::string company;
     std::string version = "0.1.0";
+    // The game's picture in builds (a texture asset: .png, .jpg, ...): of its executable, window and taskbar button, and of
+    // the browser tab of a web build. The editor makes every size from it (editor/src/GameIcon.h). 0 = the system's own.
+    uint64_t icon = 0;
     int windowWidth = 1600;
     int windowHeight = 900;
     bool fullscreen = false;

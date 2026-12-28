@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "DotNetSdk.h"
+#include "GameIcon.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/PrefabInstances.h"
 #include "me/assets/Scene.h"
@@ -585,8 +586,9 @@ bool publishWebProject(const GameBuildInput& in, bool threads, const fs::path& g
 
 // The game's site: the published page, with the build with threads beside it when the project wants one
 // (threads/_framework; main.js takes it on pages that may use threads).
-bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const std::function<void(const std::string&)>& log,
-                    std::string* error) {
+// icon: the game's (Player > Icon), empty: none.
+bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const IconPicture& icon,
+                    const std::function<void(const std::string&)>& log, std::string* error) {
     std::error_code ec;
     const bool threads = in.project.settings.player.webThreads;
     fs::path page, threaded;
@@ -613,6 +615,11 @@ bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs:
     std::string escaped;
     for (char c : product) escaped += c == '<' ? std::string("&lt;") : c == '&' ? std::string("&amp;") : std::string(1, c);
     for (size_t at; (at = html.find("{{PRODUCT_NAME}}")) != std::string::npos;) html.replace(at, 16, escaped);
+    if (std::string why; icon.size > 0 && !writeIconPng(scaledIcon(icon, kGameIconFullSize), site / kGameIconFile, &why)) {
+        log("build:   warning: the page has no icon: " + why);
+    } else if (const size_t head = html.find("</head>"); icon.size > 0 && head != std::string::npos) {
+        html.insert(head, std::format("  <link rel=\"icon\" type=\"image/png\" href=\"{0}\">\n  <link rel=\"apple-touch-icon\" href=\"{0}\">\n", kGameIconFile));
+    }
     std::ofstream(site / "index.html", std::ios::binary) << html;
     uint64_t bytes = 0;
     for (auto it = fs::recursive_directory_iterator(site, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
@@ -756,6 +763,21 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             config.packages.push_back(std::move(copy));
         }
 
+    // the game's icon: a build without it (its file is gone, or is no picture) still works, with the system's icon
+    IconPicture icon;
+    if (p.settings.player.icon) {
+        std::string why = "its file is not in Assets";
+        if (in.icon.empty() || !readIcon(in.icon, icon, &why)) {
+            icon = {};
+            log("build: warning: the game has no icon (Project Settings > Player > Icon): " + why);
+        } else {
+            log("build: icon " + pathToUtf8(in.icon.filename()));
+            if (icon.size < kGameIconFullSize)
+                log(std::format("build: warning: the icon has {0} x {0} pixels and looks coarse where the system shows it large: {1} x {1} or more is best", icon.size,
+                                kGameIconFullSize));
+        }
+    }
+
     for (const Side& side : sides) {
         const bool client = std::string_view(side.label) == "client";
         if (in.serverOnly && client) continue;
@@ -765,6 +787,14 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         log(std::string("build: ") + side.label + " -> " + pathToUtf8(side.dir));
         if (client && localServer) log("build:   with a local server: the server's code (Game.Server.dll) goes to the players");
         if (!web && !copyFile(side.bin, side.exe, error)) return false;
+        if (icon.size > 0 && !web) {
+            // Windows: in the executable, where its window takes it from too; elsewhere the client loads icon.png for the window
+            std::string why;
+            bool ok = in.platform != hostPlatform() || setExecutableIcon(side.exe, icon, &why);
+            if (client && in.platform != GamePlatform::Windows)
+                ok = writeIconPng(scaledIcon(icon, in.platform == GamePlatform::MacOS ? 1024 : kGameIconFullSize), side.dir / kGameIconFile, &why) && ok;
+            if (!ok) log("build:   warning: the icon is not set: " + why);
+        }
         if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {  // the editor's own runtime fits only its platform
             if (!debugRuntime) {
                 const int crt = copyMsvcRuntime(side.dir);
@@ -977,7 +1007,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyFile(spawned, clientDir / "Content" / "SpawnedPrefabs.txt", error)) return false;
         log("build:   prefabs spawned from code (ProjectSettings/SpawnedPrefabs.txt)");
     }
-    if (web) return packSides() && publishWebGame(in, clientDir, out.clientExe.parent_path(), log, error);
+    if (web) return packSides() && publishWebGame(in, clientDir, out.clientExe.parent_path(), icon, log, error);
     return packSides();
 }
 

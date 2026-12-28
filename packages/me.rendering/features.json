@@ -506,6 +506,17 @@
       "cost": "CPU: by size, made in the background.",
       "code": ["RuntimeMeshes.Set"],
       "docs": ["packages/me.rendering/index"]
+    },
+    {
+      "id": "gameIcon",
+      "name": "The game's icon",
+      "area": "Graphics",
+      "what": "A picture of the project on the game's executable, window, taskbar button and browser tab.",
+      "when": "Every game that players get.",
+      "cost": "None.",
+      "on": {"Player.icon": {"not": ""}},
+      "settings": ["Player.icon"],
+      "docs": ["manual/08-editor"]
     }
   ],
   "notFeatures": ["Rendering.graphicsApi", "Rendering.fullTier", "Player.productName", "Player.company", "Player.version", "Player.prefsInGameFolder", "Player.debugHudInBuilds", "Player.infoLineInBuilds", "Player.remoteProfiler", "Player.remoteProfilerPort", "Player.packContent", "Player.contentCompression", "Player.webThreads", "Player.gameType", "Player.startMode", "Model", "LightBaking"]

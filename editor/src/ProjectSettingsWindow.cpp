@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <climits>
+#include <cmath>
 #include <cstring>
 
 #include <imgui.h>
@@ -229,6 +230,27 @@ void ProjectSettingsPanel::show(const std::string& page) {
     context_.editor.focusWindow("ProjectSettings");
 }
 
+bool ProjectSettingsPanel::drawIcon(uint64_t& icon) {
+    const bool changed = assets_.field("icon", icon, 1u << static_cast<uint32_t>(AssetType::Texture));
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted(tr("Icon"));
+    help(tr("The picture of the game in builds: of its executable (Windows, macOS), window, taskbar button and, in a web build, browser tab. "
+            "A square picture of 256 x 256 pixels or more, best with a transparent background; the build makes every size from it. "
+            "None: the system's icon."));
+    if (const AssetInfo* info = icon ? context_.editor.assets().find(icon) : nullptr) {
+        // as a folder, the taskbar and a title bar show it
+        const float scale = ImGui::GetFontSize() / 16.0f;
+        for (const float size : {48.0f, 32.0f, 16.0f}) {
+            const float side = std::round(size * scale);
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            assets_.drawPicture(info, at, ImVec2(at.x + side, at.y + side), 0.0f);
+            ImGui::Dummy(ImVec2(side, side));
+            if (size > 16.0f) ImGui::SameLine();
+        }
+    }
+    return changed;
+}
+
 bool ProjectSettingsPanel::drawLoadingScreen(LoadingScreenSettings& s) {
     bool changed = assets_.field("loadingScreen", s.document, 1u << static_cast<uint32_t>(AssetType::UiDocument));
     ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
@@ -322,6 +344,7 @@ void ProjectSettingsPanel::draw() {
         help(tr("Window title and the name of the game. Empty: the project name."));
         changed |= inputText(tr("Company"), s.player.company);
         changed |= inputText(tr("Version"), s.player.version, 32);
+        changed |= drawIcon(s.player.icon);
         ImGui::SeparatorText(tr("Game type"));
         {
             const char* types[] = {tr("Multiplayer (dedicated server)"), tr("Singleplayer (local server)"), tr("Both")};

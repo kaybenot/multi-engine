@@ -98,7 +98,7 @@ On the client, `Prefs` takes the place of a database: the player's local setting
 
 ## Building the game
 
-1. **File → Build Settings** (Ctrl+Shift+B): platform **Windows**. The game's name is in Project Settings → Player.
+1. **File → Build Settings** (Ctrl+Shift+B): platform **Windows**. The game's name and [icon](editor.md#the-games-icon) are in Project Settings → Player.
 2. **Build And Run** (Ctrl+B or F7). The editor compiles the scripts, assembles two folders and starts the server and as many clients as Play Settings says, each in its own window, over real UDP.
 
 ```
