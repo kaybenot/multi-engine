@@ -255,7 +255,11 @@ FieldWidget InspectorPanel::fieldWidget(const ComponentDesc& desc, const FieldDe
     } else if (isLight && f.name == "cookieSize") {
         widget.tooltip = "How many meters the cookie covers before it repeats.";
     } else if (isLight && (f.name == "twoSided" || f.name == "castShadows")) widget.kind = FieldWidget::Kind::Checkbox;
-    else if (isLight && f.name == "intensity") {
+    else if (isLight && f.name == "lensFlare") {
+        widget.kind = FieldWidget::Kind::Checkbox;
+        widget.tooltip = "The star and the ghosts that the lens makes of this light, where a volume has the Lens Flare effect on. Off: never. For lights without "
+                         "a lamp, that only brighten a place. A Lens Flare component on the light changes how they look.";
+    } else if (isLight && f.name == "intensity") {
         // physical units (scene version 2): what one unit means depends on the light
         if (desc.name == kDirectionalLightName) widget.tooltip = "Lux: a clear day ~100000, overcast ~10000, sunset ~1000, full moon ~0.3.";
         else if (desc.name == kAmbientLightName) widget.tooltip = "Lux reaching an upward surface from a sky of color 1 (the colors scale it).";

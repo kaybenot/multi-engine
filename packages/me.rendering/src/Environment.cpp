@@ -347,7 +347,7 @@ std::vector<EnvironmentParam> makeParams() {
     add(kLensFlare, "sun", "Sun", K::Float, ME_ENV_OFFSET(lensFlare.sun), 0, 4, "Multiplies the flares of directional lights.");
     add(kLensFlare, "lamps", "Lamps", K::Float, ME_ENV_OFFSET(lensFlare.lamps), 0, 100, "Multiplies the flares of point, spot and area lights.", {}, true);
     add(kLensFlare, "lights", "Lights", K::Enum, ME_ENV_OFFSET(lensFlare.lights), 0, 0,
-        "Which lights show a flare. A Lens Flare component on a light always decides for that light.", {"All", "With Component"});
+        "Which lights show a flare. A Lens Flare component on a light decides for that light, and a light whose own Lens Flare is off never shows one.", {"All", "With Component"});
     add(kLensFlare, "scale", "Scale", K::Float, ME_ENV_OFFSET(lensFlare.scale), 0.1f, 4, "Size of the elements.");
     add(kLensFlare, "maxLights", "Max Lights", K::Int, ME_ENV_OFFSET(lensFlare.maxLights), 0, 0, "The brightest lights in view get one; the last ones fade.");
     add(kLensFlare, "reach", "Reach", K::Float, ME_ENV_OFFSET(lensFlare.reach), 0, 1, "Lights outside the picture up to this far (in heights of the picture) still count, fading out.");
