@@ -3225,6 +3225,135 @@ static void testHostCoop() {
     std::filesystem::remove(idFile);
 }
 
+// Networks of platforms (me/net/TransportProvider.h, package me.steam): a game opened to friends takes them over UDP and
+// over the platform at once, "<scheme>:..." addresses go to the provider, and a taken port does not keep Steam's friends out.
+static void testTransportProviders() {
+    demo::NativeDemoModule module({.npcCount = 5, .areaSize = 40.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+
+    struct Forward final : ITransport {
+        ITransport& to;
+        TransportReach mine;
+        Forward(ITransport& t, TransportReach r) : to(t), mine(std::move(r)) {}
+        void send(ConnectionId c, Channel ch, std::span<const uint8_t> d) override { to.send(c, ch, d); }
+        bool poll(NetEvent& out) override { return to.poll(out); }
+        void disconnect(ConnectionId c) override { to.disconnect(c); }
+        void update() override { to.update(); }
+        void flush() override { to.flush(); }
+        bool reach(TransportReach& out) const override {
+            out = mine;
+            return true;
+        }
+    };
+    struct Platform final : ITransportProvider {
+        LoopbackNetwork net{11};
+        std::string asked;
+        bool running = true;
+        std::string_view scheme() const override { return "steam"; }
+        std::unique_ptr<ITransport> connect(const std::string& address, std::string* error) override {
+            asked = address;
+            if (!running && error) *error = "Steam is not running";
+            if (!running) return nullptr;
+            return net.connect();
+        }
+        std::unique_ptr<ITransport> listen(const TransportListenOptions&, std::string*) override {
+            if (!running) return nullptr;
+            return std::make_unique<Forward>(net.server(), TransportReach{{}, {}, "steam:42"});
+        }
+    };
+    Platform platform;
+    CHECK(transportProviderFor({&platform}, "steam:42") == &platform);
+    CHECK(!transportProviderFor({&platform}, "steamhost") && !transportProviderFor({&platform}, "code:K7QM2X") && !transportProviderFor({}, "steam:42"));
+    CHECK(mergeServerTransports({}) == nullptr);
+
+    auto udp = std::make_unique<LoopbackNetwork>(7);
+    bool portTaken = false;
+    ProjectSettings project;
+    project.player.gameType = GameType::Both;
+    GameSession::Setup setup;
+    setup.module = &module;
+    setup.components = &components;
+    setup.rpcs = &rpcs;
+    setup.gameType = GameType::Both;
+    setup.localServer = serverSettings(project, true);
+    setup.localClient = clientSettings(project, true);
+    setup.remoteClient = clientSettings(project);
+    setup.transportProviders = {&platform};
+    std::string udpAsked;
+    setup.connectRemote = [&](const std::string& address, std::string*) -> std::unique_ptr<ITransport> {
+        udpAsked = address;
+        return udp->connect();
+    };
+    setup.listenRemote = [&](uint16_t, std::string* why) -> std::unique_ptr<ITransport> {
+        if (portTaken) {
+            if (why) *why = "the port is taken";
+            return nullptr;
+        }
+        return std::make_unique<Forward>(udp->server(), TransportReach{"203.0.113.5:7777", "K7QM2X", {}});
+    };
+    GameSession session(std::move(setup));
+    std::string error;
+    session.begin(StartMode::Menu, {});
+    CHECK(session.startLocal(LocalGame{}, &error));
+    const float dt = 1.0f / 60.0f;
+    double time = 0.0;
+    std::vector<std::unique_ptr<ClientHost>> guests;
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            time += dt;
+            udp->setTime(time);
+            platform.net.setTime(time);
+            session.update(dt);
+            for (auto& guest : guests) guest->update(dt);
+        }
+    };
+    frames(60);
+    ClientHost* host = session.client();
+    CHECK(host && host->connected());
+    if (!host || !host->connected()) return;
+    CHECK(session.openToNetwork(0, &error));
+    TransportReach reach;
+    CHECK(session.networkReach(reach) && reach.joinCode == "K7QM2X" && reach.platformAddress == "steam:42" && reach.publicAddress == "203.0.113.5:7777");
+    CHECK(session.networkPlayers(*host) == 0 && session.connectedAddress(*host).empty());
+    // both networks count their connections from the same number: the server still tells the two friends apart
+    guests.push_back(std::make_unique<ClientHost>(udp->connect(), components, rpcs, clientSettings(project)));
+    guests.push_back(std::make_unique<ClientHost>(platform.net.connect(), components, rpcs, clientSettings(project)));
+    frames(180);
+    CHECK(guests[0]->connected() && guests[1]->connected() && guests[0]->id() != guests[1]->id());
+    CHECK(session.networkPlayers(*host) == 2);
+    guests.erase(guests.begin());  // one leaves, the other plays on
+    frames(120);
+    CHECK(session.networkPlayers(*host) == 1 && guests[0]->connected());
+    session.closeToNetwork();
+    frames(60);
+    CHECK(!guests[0]->connected() && host->connected() && session.networkPlayers(*host) == 0);
+    guests.clear();
+
+    portTaken = true;  // another program has the port: friends still come over the platform
+    CHECK(session.openToNetwork(0, &error));
+    reach = {};
+    CHECK(session.networkReach(reach) && reach.platformAddress == "steam:42" && reach.joinCode.empty());
+    session.closeToNetwork();
+    platform.running = false;
+    CHECK(!session.openToNetwork(0, &error) && error == "the port is taken");
+    portTaken = false;
+    reach = {};
+    CHECK(session.openToNetwork(0, &error) && session.networkReach(reach) && reach.platformAddress.empty());  // Steam off: UDP as ever
+    platform.running = true;
+
+    // joining: the address decides who opens the connection
+    CHECK(session.connect("steam:42", &error));
+    frames(5);
+    CHECK(platform.asked == "steam:42" && udpAsked.empty() && session.connectedAddress(*session.client()) == "steam:42");
+    CHECK(session.connect("192.168.1.10:7777", &error));
+    frames(5);
+    CHECK(udpAsked == "192.168.1.10:7777" && session.connectedAddress(*session.client()) == udpAsked);
+}
+
 // The local server's loop (Network > Local game > Server loop). AfterCommands: in one frame the client sends its
 // commands, the server ticks them and the client draws the result; Frame: the answer comes a frame later.
 // Thread: the server ticks on a thread of its own while the client (and a friend over the network) play.
@@ -9558,6 +9687,7 @@ int main(int argc, char** argv) {
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"network settings: every limit is a setting", testLimitsAreSettings},
         {"local game: host co-op (a second transport, guests)", testHostCoop},
+        {"local game: friends over a platform's network beside UDP", testTransportProviders},
         {"local game: server loops (frame, after commands, own thread)", testLocalServerLoops},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"split screen: parts, numbers and devices of the players (LocalPlayers)", testLocalPlayers},

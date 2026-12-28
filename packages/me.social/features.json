@@ -1,0 +1,25 @@
+{
+  "features": [
+    {
+      "id": "presence",
+      "name": "Status for friends",
+      "area": "Multiplayer",
+      "what": "What the player does, shown on Steam and Discord with one call.",
+      "when": "Any desktop game with the package me.steam or me.discord.",
+      "cost": "None.",
+      "code": ["Presence.Set"],
+      "docs": ["packages/me.social/index"]
+    },
+    {
+      "id": "joinFriends",
+      "name": "Joining friends from a platform",
+      "area": "Multiplayer",
+      "what": "Join buttons and invitations of Steam and Discord lead into the friend's game or server; the game can ask first or invite friends itself.",
+      "when": "Co-op with a host and games on servers.",
+      "cost": "None.",
+      "code": ["Joining."],
+      "settings": ["Social.joinAutomatically", "Social.shareIpAddress"],
+      "docs": ["packages/me.social/index"]
+    }
+  ]
+}

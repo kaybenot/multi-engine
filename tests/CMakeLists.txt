@@ -172,6 +172,10 @@ if(ME_WITH_DOTNET)
     add_test(NAME tutorial_snippets COMMAND dotnet ${PROJECT_SOURCE_DIR}/bin/tests/TutorialSnippets/TutorialSnippets.dll ${PROJECT_SOURCE_DIR})
     set_tests_properties(managed_tests account_service_tests tutorial_snippets PROPERTIES LABELS built WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(tutorial_snippets PROPERTIES COST 60)
+    # the C# of me.steam against its stand-in of Steam's library
+    if(TARGET fake_steam_api AND TARGET me_steam)
+        set_property(TEST managed_tests APPEND PROPERTY ENVIRONMENT "ME_TEST_NATIVE=$<TARGET_FILE:me_steam>;ME_TEST_FAKE_STEAM=$<TARGET_FILE:fake_steam_api>")
+    endif()
 endif()
 if(TARGET editor)
     # undo / redo of every window: the editor opens a new project in the temporary folder, changes a value in each window

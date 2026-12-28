@@ -1,0 +1,15 @@
+{
+  "features": [
+    {
+      "id": "discordStatus",
+      "name": "Discord status",
+      "area": "Multiplayer",
+      "what": "The game's status, pictures and links on the player's Discord profile, with a Join button when friends can join.",
+      "when": "Desktop games; needs an application id from discord.com/developers.",
+      "cost": "None.",
+      "on": { "Discord.applicationId": { "not": "" } },
+      "settings": ["Discord.applicationId", "Discord.image", "Discord.imageText", "Discord.registerLaunch", "Discord.buttons"],
+      "docs": ["packages/me.discord/index"]
+    }
+  ]
+}

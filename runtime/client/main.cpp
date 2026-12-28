@@ -15,7 +15,8 @@
 // writes them to FILE.csv (and the statistics of each metric to FILE.summary.csv) and quits.
 //
 // --connect: play on that server (a game with a dedicated server: Player > Game type multiplayer
-// or both), whatever Player > Start mode says.
+// or both), whatever Player > Start mode says. Also a friend's game: code:K7QM2X (Session.JoinCode) or an address on the
+// network of a platform (steam:76561197960287930 with package me.steam, which starts games with it).
 //
 // --pipeline-warnings: a warning in client.log for every pipeline compiled while the game is played
 // (also on with Project Settings > Player > Debug HUD in builds). --record-pipelines: appends the
@@ -110,6 +111,7 @@
 #include "me/scripting/DotNetHost.h"
 #else
 #include "me/net/EnetTransport.h"
+#include "me/net/TransportProvider.h"
 #endif
 #include "me/net/WebSocketTransport.h"
 #include "me/netcode/NetworkSettings.h"
@@ -367,7 +369,9 @@ ClientRun runClient(int argc, char** argv) {
     else if (!fileError.empty()) logWarn("{} (ignored)", fileError);
     std::string serverHost = connection.host;
     uint16_t serverPort = connection.port;
-    std::string serverUrl;  // --connect ws://... / wss://...: the whole address (not host:port)
+    std::string serverUrl;  // --connect ws://..., code:... or a platform's address (steam:...): the whole address (not host:port)
+    std::vector<ITransportProvider*> transportProviders;  // networks of platforms (package me.steam)
+    game.packages().each<ITransportProvider>([&](ITransportProvider& provider) { transportProviders.push_back(&provider); });
     bool connectArg = false;
     std::string userData;  // --user-data
     for (int i = 1; i + 1 < argc; ++i)
@@ -447,7 +451,10 @@ ClientRun runClient(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
             std::string address = argv[++i];
             if (std::string key = takeServerKey(address); !key.empty()) connection.serverKey = key;  // host:port#key
-            if (address.starts_with("ws://") || address.starts_with("wss://")) serverUrl = address;  // WebSocket (me.net.websocket)
+            // WebSocket (me.net.websocket), a friend's join code, a platform's network: not host:port
+            if (address.starts_with("ws://") || address.starts_with("wss://") || address.starts_with("code:") ||
+                transportProviderFor(transportProviders, address))
+                serverUrl = address;
             else parseHostPort(address, serverHost, serverPort);
             connectArg = true;
         }
@@ -638,8 +645,14 @@ ClientRun runClient(int argc, char** argv) {
         return connectEnet(host, port, settings, err);
 #endif
     };
-    // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP.
+    // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP, and over the networks of
+    // platforms the player is signed in to.
     const NetworkSettings& network = project.get<NetworkSettings>();
+    setup.transportProviders = transportProviders;
+    if (network.local.maxFriends != 0)
+        setup.providerListen.maxConnections =
+            static_cast<uint32_t>(std::min<uint64_t>(uint64_t{network.local.maxFriends} + network.maxPendingConnections, UINT32_MAX));
+    setup.providerListen.maxMessageBytes = size_t{network.security.maxMessageKilobytes} * 1024;
     setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
     setup.listenRemote = [defaultPort = network.port, maxFriends = network.local.maxFriends, pending = network.maxPendingConnections,
                           maxMessage = size_t{network.security.maxMessageKilobytes} * 1024,
@@ -684,9 +697,10 @@ ClientRun runClient(int argc, char** argv) {
     };
     GameSession session(std::move(setup));
     setSessionControl(&session);
-    // client.json's server key goes with the address (Session.Connect takes "host:port#key" too)
+    // client.json's server key goes with the address (Session.Connect takes "host:port#key" too); a friend's game has none
+    const bool toServer = serverUrl.empty() || serverUrl.starts_with("ws://") || serverUrl.starts_with("wss://");
     const std::string address = (serverUrl.empty() ? formatHostPort(serverHost, serverPort) : serverUrl) +
-                                (connection.serverKey.empty() ? "" : "#" + connection.serverKey);
+                                (toServer && !connection.serverKey.empty() ? "#" + connection.serverKey : "");
     session.loadingScreen()->present();  // the window shows it: the first map loads behind it
     if (connectArg && session.canConnect()) {
         session.connect(address);

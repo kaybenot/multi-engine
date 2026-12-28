@@ -44,6 +44,9 @@ internal static class Packages
     /// <summary>A loaded package assembly by its simple name (game assemblies referencing it get this instance).</summary>
     public static Assembly? Find(string? name) => name != null && s_loaded.TryGetValue(name, out var a) ? a : null;
 
+    /// <summary>The id of the package an assembly belongs to; null for the game's code.</summary>
+    public static string? IdOf(Assembly assembly) => s_instances.TryGetValue(assembly, out var instance) ? instance?.Id : null;
+
     private static IEnumerable<ManagedPackage> Instances()
     {
         foreach (var assembly in s_enabled)

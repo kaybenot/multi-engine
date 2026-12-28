@@ -315,6 +315,7 @@ internal static unsafe class EditorUi
                             ["name"] = p.Name,
                             ["section"] = p.Section,
                             ["type"] = p.Type.FullName,
+                            ["package"] = Runtime.Packages.IdOf(p.Type.Assembly) ?? "",  // whose translations its texts have
                         }).ToArray()),
                     }.ToJsonString();
                 case "page.settings":  // the section as the page left it (after OpDrawSettingsPage said "changed")

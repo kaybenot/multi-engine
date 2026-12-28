@@ -119,6 +119,12 @@ internal static partial class Program
         Test("auth: OpenID Connect (me.auth.oidc): JWKS, rotation, presets, PKCE, device code", () => AuthOidcProvider(root));
         Test("auth: webhook and PlayFab (me.auth.webhook)", AuthWebhookProvider);
         Test("auth: Steam (me.auth.steam): Web API, tickets, no SDK", AuthSteam);
+        Test("social: which address friends join with", SocialAddresses);
+        Test("social: status, joining, invitations", SocialJoining);
+        Test("discord: the status as Discord takes it, starting the game", DiscordActivities);
+        Test("discord: talking to the app", DiscordTalks);
+        Test("steam: texts, invitations, game builds", SteamTexts);
+        Test("steam: with a stand-in of Steam", SteamWithoutSteam);
         Test("auth: game builds: the client's settings without secrets, provider files", AuthBuildSides);
 
         var providers = new List<(string Name, string Connection)> { ("sqlite", $"Data Source={Path.Combine(root, "test.db")}") };

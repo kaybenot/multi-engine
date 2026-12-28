@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- C# part of package me.steam: Steam for games, a platform of package me.social (SocialPlatform). -->
+  <PropertyGroup>
+    <RootNamespace>MultiEngine</RootNamespace>
+    <AssemblyName>MultiEngine.Steam</AssemblyName>
+    <!-- every public type and member needs a /// comment: the package's API documentation comes from them -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591;CS1573;CS1572;CS1574</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\..\managed\Engine.Managed\Engine.Managed.csproj" Private="false" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\me.social\Managed\MultiEngine.Social.csproj" Private="false" />
+    <InternalsVisibleTo Include="MultiEngine.Auth.Steam" />
+    <InternalsVisibleTo Include="Engine.Managed.Tests" />
+  </ItemGroup>
+</Project>

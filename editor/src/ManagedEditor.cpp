@@ -115,6 +115,7 @@ struct GuiState {
     ImGuiErrorRecoveryState recovery{};
     std::vector<ImGuiErrorRecoveryState> windowRecovery;
     std::string window;  // the C# window being drawn (its type's full name)
+    std::string package;  // its settings page is being drawn: texts in the package's translation
 };
 GuiState g;
 std::string g_text;  // strings returned to C# (valid until the next call)
@@ -125,7 +126,11 @@ void resetState(bool toolbar) {
     g.horizontal = false;
     g.firstInRow = true;
     g.toolbar = toolbar;
+    g.package.clear();
 }
+
+// A package's settings page speaks the editor's language; the game's own C# keeps its texts as they are.
+const char* shown(const char* text) { return text && *text && !g.package.empty() ? trIn(g.package.c_str(), text) : text; }
 
 void closeGrid() {
     if (!g.grid) return;
@@ -150,14 +155,14 @@ void fieldRow(const char* label) {
         beforeItem();
         if (label && *label) {
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(label);
+            ImGui::TextUnformatted(shown(label));
             ImGui::SameLine();
         }
         ImGui::SetNextItemWidth(g.toolbar || g.horizontal ? ImGui::GetFontSize() * 8 : -FLT_MIN);
         return;
     }
     if (!g.grid) g.grid = ui::beginProperties(("##csgrid" + std::to_string(g.grids++)).c_str());
-    if (g.grid) ui::propertyRow(label);
+    if (g.grid) ui::propertyRow(shown(label));
     else ImGui::SetNextItemWidth(-FLT_MIN);
 }
 
@@ -194,6 +199,7 @@ const EditorGuiApi& guiApi() {
             if (!g.windowRecovery.empty()) g.windowRecovery.pop_back();
         };
         a.text = [](const char* text, int32_t style) {
+            text = shown(text);
             if (style == 4) {  // header
                 closeGrid();
                 ImGui::SeparatorText(text);
@@ -210,7 +216,7 @@ const EditorGuiApi& guiApi() {
         };
         a.helpBox = [](const char* text, int32_t kind) {
             closeGrid();
-            ui::helpBox(text, kind);
+            ui::helpBox(shown(text), kind);
         };
         a.separator = [] {
             closeGrid();
@@ -460,7 +466,7 @@ void EditorApp::refreshManagedEditor() {
     // pages of Project Settings: never one of the engine's sections (they have their own pages)
     const json known = ProjectSettings().toJson();
     for (const json& p : answer.value("pages", json::array())) {
-        ProjectSettingsPanel::ManagedPage page{p.value("name", ""), p.value("section", "")};
+        ProjectSettingsPanel::ManagedPage page{p.value("name", ""), p.value("section", ""), p.value("package", "")};
         if (page.name.empty() || page.section.empty()) continue;
         if (known.contains(page.section) || page.section == "Packages") {
             logError("{}: the section {} belongs to the engine: give the page a section of its own ([ProjectSettingsPage(..., Section = \"...\")])",
@@ -605,9 +611,11 @@ bool EditorApp::drawManagedSettingsPage(const std::string& page, ProjectSettings
     ImGuiErrorRecoveryState state;
     ImGui::ErrorRecoveryStoreState(&state);
     resetState(false);
+    g.package = it->package;
     ImGui::PushID("cs-settings");
     const int32_t result = editorCall(kDrawSettingsPage, 0, 0, request.c_str());
     closeGrid();
+    g.package.clear();
     ImGui::PopID();
     if (result & 4) ImGui::ErrorRecoveryTryToRecoverState(&state);
     if (!(result & 2)) return false;

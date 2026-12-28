@@ -105,6 +105,7 @@ if (Input.WasPressed(Key.O) && Session.IsLocal)
 - The port must be reachable by friends. On a LAN it is; for friends on the internet the game asks the host's router to forward the port (NAT-PMP, then UPnP; Project Settings → Network → Local game → **Forward the port on the router**, on by default). [Session.PublicAddress](api:Session.PublicAddress) then holds the address to give them (`198.51.100.4:7777`), and the log says it too, or why it failed. Routers with both turned off and carrier-grade NAT (some mobile and fiber providers) need a join code (below), port forwarding by hand or a VPN.
 - Friends' connections are encrypted, with a new host key every time (see [UDP transport](package:me.net.enet)). Friends who join with a code check the host's key, which they get from the rendezvous service.
 - In the editor's play mode `OpenToNetwork` returns `false`: test clients join the play server anyway.
+- **Join buttons on Steam and Discord.** With package [me.steam](package:me.steam) or [me.discord](package:me.discord) friends join from the platform, without typing an address, and on Steam without open ports: the game is then also open over Steam's network ([Session.PlatformAddress](api:Session.PlatformAddress), beside UDP). What friends see, and how a game asks before it leaves, is on the page of [me.social](package:me.social).
 
 ### Joining with a code (over the internet)
 

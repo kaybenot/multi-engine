@@ -157,7 +157,7 @@ instead of a public STUN server plus a rendezvous endpoint in `templates/service
 - The relay must be UDP too, and it needs the same state (which host, which guest). One process, one port to document.
 - Public STUN servers belong to someone else (rate limits, privacy: they see every player); a game's own service is one
   more small program its developer already runs next to the dedicated server or the account service.
-- Platform lobbies (Steam) stay possible: a transport of their own, through `ITransport`.
+- Platforms with a network of their own (Steam) listen beside UDP: an `ITransportProvider` gives them a transport and an address scheme ([Steam and Discord](steam-and-discord.md)).
 
 **Protocol** (`Rendezvous.h`, version 2; the service and the games must have the same version): fixed 164-byte datagrams
 starting with `FF FF 'M' 'R'`, which an ENet packet never starts with (peer id 0xFFF with session bits and the compressed
@@ -280,7 +280,7 @@ and tick already. Test: "unreliable messages are all sent (ENet)".
    the package's documentation): no game is needed, and both sides print the path and its quality.
 2. **Port prediction** for symmetric NAT on one side only (guessing the next port) is not attempted: those guests use the
    relay.
-3. **Steam:** games on Steam would get punching and relays from Steam Networking (a transport of its own).
+3. **Steam:** in since engine 0.11: games on Steam get punching and relays from Steam's network ([Steam and Discord](steam-and-discord.md)). Real connections through it are still to be tried.
 
 ## 7. Progress
 

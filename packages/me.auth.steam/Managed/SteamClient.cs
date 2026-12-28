@@ -1,179 +1,79 @@
-using System.Runtime.InteropServices;
+using MultiEngine.Steamworks;
 
 namespace MultiEngine.Authentication;
 
 /// <summary>
-/// The Steam client API (steam_api64.dll / libsteam_api.so / libsteam_api.dylib), loaded at run time
-/// through its flat C interface: the parts sign-in needs. The library is the developer's own copy of
-/// the Steamworks SDK (it is not part of the engine); <see cref="Load"/> says what is missing when it is
-/// not there.
+/// The part of Steam sign-in needs: a ticket for the Web API. Steam itself is package me.steam, which loads the developer's
+/// copy of the Steamworks SDK; <see cref="Load"/> says what is missing when it is not there.
 /// </summary>
-internal static unsafe class SteamClient
+internal static class SteamClient
 {
     public const int GetTicketForWebApiResponse = 168;  // k_iSteamUserCallbacks (100) + 68
     public const int MaxTicketBytes = 2560;
 
-    private static readonly object s_lock = new();
-    private static IntPtr s_library;
-    private static string? s_failure;
-    private static bool s_initialized;
-    private static IntPtr s_user, s_friends;
-    private static int s_pipe;
-
-    private static delegate* unmanaged[Cdecl]<IntPtr> s_userAccessor;
-    private static delegate* unmanaged[Cdecl]<IntPtr, byte*, uint> s_getTicketForWebApi;
-    private static delegate* unmanaged[Cdecl]<IntPtr, uint, void> s_cancelTicket;
-    private static delegate* unmanaged[Cdecl]<IntPtr, ulong> s_getSteamId;
-    private static delegate* unmanaged[Cdecl]<IntPtr, byte*> s_getPersonaName;
-    private static delegate* unmanaged[Cdecl]<int, void> s_runFrame;
-    private static delegate* unmanaged[Cdecl]<int, CallbackMsg*, byte> s_getNextCallback;
-    private static delegate* unmanaged[Cdecl]<int, void> s_freeLastCallback;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CallbackMsg
-    {
-        public int User;
-        public int Callback;
-        public byte* Param;
-        public int ParamSize;
-    }
-
     /// <summary>The library file name of this platform.</summary>
     public static string LibraryName => OperatingSystem.IsWindows() ? "steam_api64.dll" : OperatingSystem.IsMacOS() ? "libsteam_api.dylib" : "libsteam_api.so";
 
-    /// <summary>Where the library is in a Steamworks SDK folder.</summary>
-    public static string InSdk(string sdk) => Path.Combine(sdk, "redistributable_bin",
-        OperatingSystem.IsWindows() ? "win64" : OperatingSystem.IsMacOS() ? "osx" : "linux64", LibraryName);
-
-    /// <summary>Where to look for the library: the settings ("library", "sdkPath"), ME_STEAMWORKS_SDK, next to the game.</summary>
-    public static IEnumerable<string> Candidates(ProviderSettings settings)
+    /// <summary>The library named by the sign-in's own settings ("library", "sdkPath"), tried before those of Project Settings → Steam.</summary>
+    private static IEnumerable<string> Libraries(ProviderSettings settings)
     {
         if (settings.Text("library") is { } file) yield return file;
-        if (settings.Text("sdkPath") is { } sdk) yield return InSdk(sdk);
-        if (Environment.GetEnvironmentVariable("ME_STEAMWORKS_SDK") is { Length: > 0 } env) yield return InSdk(env);
-        yield return Path.Combine(AppContext.BaseDirectory, LibraryName);
-        if (Environment.ProcessPath is { } exe && Path.GetDirectoryName(exe) is { } dir) yield return Path.Combine(dir, LibraryName);
+        if (settings.Text("sdkPath") is { } sdk)
+            yield return Path.Combine(sdk, "redistributable_bin", OperatingSystem.IsWindows() ? "win64" : OperatingSystem.IsMacOS() ? "osx" : "linux64", LibraryName);
     }
 
-    /// <summary>Loads and starts the Steam API once. Throws <see cref="AuthException"/> ("steam_unavailable" / "steam_not_running") saying what is wrong.</summary>
+    /// <summary>
+    /// Starts Steam when it does not run yet. Throws <see cref="AuthException"/> ("steam_unavailable" / "steam_not_running")
+    /// saying what is wrong; it may be tried again, e.g. after the player started Steam.
+    /// </summary>
     public static void Load(ProviderSettings settings, uint appId)
     {
-        lock (s_lock)
+        switch (Steam.Start(appId, Libraries(settings)))
         {
-            if (s_initialized) return;
-            if (s_failure is not null) throw new AuthException(s_failure.StartsWith("Steam is not running", StringComparison.Ordinal) ? "steam_not_running" : "steam_unavailable", s_failure);
-            try
-            {
-                if (s_library == IntPtr.Zero) s_library = Open(settings);
-                // Steam needs the app id: steam_appid.txt next to the executable, or these variables (play mode, tests).
-                if (appId != 0 && Environment.GetEnvironmentVariable("SteamAppId") is null)
-                {
-                    Environment.SetEnvironmentVariable("SteamAppId", appId.ToString());
-                    Environment.SetEnvironmentVariable("SteamGameId", appId.ToString());
-                }
-                Init();
-                s_userAccessor = (delegate* unmanaged[Cdecl]<IntPtr>)Export("SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v022", "SteamAPI_SteamUser_v021");
-                s_getTicketForWebApi = (delegate* unmanaged[Cdecl]<IntPtr, byte*, uint>)Export("SteamAPI_ISteamUser_GetAuthTicketForWebApi");
-                s_cancelTicket = (delegate* unmanaged[Cdecl]<IntPtr, uint, void>)Export("SteamAPI_ISteamUser_CancelAuthTicket");
-                s_getSteamId = (delegate* unmanaged[Cdecl]<IntPtr, ulong>)Export("SteamAPI_ISteamUser_GetSteamID");
-                var friends = (delegate* unmanaged[Cdecl]<IntPtr>)Export("SteamAPI_SteamFriends_v017", "SteamAPI_SteamFriends_v016", "SteamAPI_SteamFriends_v015");
-                s_getPersonaName = (delegate* unmanaged[Cdecl]<IntPtr, byte*>)Export("SteamAPI_ISteamFriends_GetPersonaName");
-                var manualInit = (delegate* unmanaged[Cdecl]<void>)Export("SteamAPI_ManualDispatch_Init");
-                var pipe = (delegate* unmanaged[Cdecl]<int>)Export("SteamAPI_GetHSteamPipe");
-                s_runFrame = (delegate* unmanaged[Cdecl]<int, void>)Export("SteamAPI_ManualDispatch_RunFrame");
-                s_getNextCallback = (delegate* unmanaged[Cdecl]<int, CallbackMsg*, byte>)Export("SteamAPI_ManualDispatch_GetNextCallback");
-                s_freeLastCallback = (delegate* unmanaged[Cdecl]<int, void>)Export("SteamAPI_ManualDispatch_FreeLastCallback");
-                manualInit();
-                s_pipe = pipe();
-                s_user = s_userAccessor();
-                s_friends = friends();
-                if (s_user == IntPtr.Zero) throw new AuthException("steam_unavailable", "the Steam API gave no ISteamUser");
-                s_initialized = true;
-            }
-            catch (AuthException ex)
-            {
-                s_failure = ex.Message;
-                throw;
-            }
+            case SteamStart.Running: return;
+            case SteamStart.NoSteam: throw new AuthException("steam_not_running", Steam.Problem ?? "Steam is not running (start Steam and sign in)");
+            case SteamStart.NoLibrary:
+                throw new AuthException("steam_unavailable",
+                    $"{LibraryName}: {Steam.Problem} (Project Settings → Auth → steam → \"sdkPath\" or \"library\" work too)");
+            default: throw new AuthException("steam_unavailable", Steam.Problem ?? "the Steam API did not start");
         }
     }
-
-    private static IntPtr Open(ProviderSettings settings)
-    {
-        var tried = new List<string>();
-        foreach (string path in Candidates(settings))
-        {
-            tried.Add(path);
-            if (File.Exists(path) && NativeLibrary.TryLoad(path, out var handle)) return handle;
-        }
-        if (NativeLibrary.TryLoad(LibraryName, out var system)) return system;
-        throw new AuthException("steam_unavailable",
-            $"{LibraryName} (Steamworks SDK) not found. Download the SDK from partner.steamgames.com and set Project Settings → Auth → steam → " +
-            $"\"sdkPath\" (or \"library\", or the environment variable ME_STEAMWORKS_SDK). Looked in: {string.Join("; ", tried)}");
-    }
-
-    private static void Init()
-    {
-        // Steamworks 1.58+: SteamAPI_InitFlat(SteamErrMsg*) -> ESteamAPIInitResult; older SDKs: bool SteamAPI_Init().
-        if (NativeLibrary.TryGetExport(s_library, "SteamAPI_InitFlat", out var flat))
-        {
-            byte* message = stackalloc byte[1024];
-            message[0] = 0;
-            int result = ((delegate* unmanaged[Cdecl]<byte*, int>)flat)(message);
-            if (result == 0) return;
-            string text = Marshal.PtrToStringUTF8((IntPtr)message) ?? "";
-            throw new AuthException(result == 2 ? "steam_not_running" : "steam_unavailable",
-                result == 2 ? "Steam is not running (start Steam and sign in)" : $"the Steam API did not start ({result}): {text}");
-        }
-        var legacy = (delegate* unmanaged[Cdecl]<byte>)Export("SteamAPI_Init");
-        if (legacy() == 0) throw new AuthException("steam_not_running", "Steam is not running, or this game's app id is not owned (start Steam and sign in)");
-    }
-
-    private static IntPtr Export(params string[] names)
-    {
-        foreach (string name in names)
-            if (NativeLibrary.TryGetExport(s_library, name, out var address)) return address;
-        throw new AuthException("steam_unavailable", $"{LibraryName} has no {names[0]} (use a Steamworks SDK 1.57 or newer)");
-    }
-
-    /// <summary>The signed-in Steam user (SteamID64).</summary>
-    public static ulong SteamId => s_initialized ? s_getSteamId(s_user) : 0;
 
     /// <summary>The Steam user's persona name, or null.</summary>
-    public static string? PersonaName => s_initialized && s_friends != IntPtr.Zero ? Marshal.PtrToStringUTF8((IntPtr)s_getPersonaName(s_friends)) : null;
+    public static string? PersonaName => Steam.UserName;
 
-    /// <summary>Asks Steam for a ticket for the Web API; it comes in a callback (<see cref="Pump"/>).</summary>
-    public static uint RequestTicketForWebApi(string identity)
+    /// <summary>Asks Steam for a ticket for the Web API and waits for it, as hex.</summary>
+    public static async Task<string> TicketForWebApiAsync(string identity, TimeSpan patience, CancellationToken cancel)
     {
-        uint handle;
-        lock (s_lock)
+        // The answer may come before the handle is known here, and on another thread: the game reads Steam's messages too.
+        var answers = new System.Collections.Concurrent.ConcurrentQueue<byte[]>();
+        Action<int, byte[]> listener = (id, data) =>
         {
-            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(identity + "\0");
-            fixed (byte* p = utf8) handle = s_getTicketForWebApi(s_user, p);
+            if (id == GetTicketForWebApiResponse) answers.Enqueue(data);
+        };
+        Steam.MessageReceived += listener;
+        try
+        {
+            uint handle = Request(identity);
+            if (handle == 0) throw new AuthException("steam_unavailable", "Steam gave no ticket");
+            var deadline = DateTime.UtcNow + patience;
+            while (DateTime.UtcNow < deadline)
+            {
+                Steam.Pump();
+                while (answers.TryDequeue(out var data))
+                    if (ReadTicketResponse(data, handle) is { } hex) return hex;
+                await Task.Delay(20, cancel);
+            }
+            Cancel(handle);
         }
-        if (handle == 0) throw new AuthException("steam_unavailable", "Steam gave no ticket");
-        return handle;
+        finally { Steam.MessageReceived -= listener; }
+        throw new AuthException(RejectCodes.AuthUnavailable, "Steam did not send the ticket in time");
     }
 
-    /// <summary>One round of Steam callbacks; the ticket when GetTicketForWebApiResponse_t for <paramref name="handle"/> came.</summary>
-    public static string? Pump(uint handle)
+    private static unsafe uint Request(string identity)
     {
-        lock (s_lock)
-        {
-            s_runFrame(s_pipe);
-            string? found = null;
-            CallbackMsg msg;
-            while (s_getNextCallback(s_pipe, &msg) != 0)
-            {
-                try
-                {
-                    if (msg.Callback == GetTicketForWebApiResponse && found is null)
-                        found = ReadTicketResponse(new ReadOnlySpan<byte>(msg.Param, msg.ParamSize), handle);
-                }
-                finally { s_freeLastCallback(s_pipe); }
-            }
-            return found;
-        }
+        if (!SteamNative.Find("SteamUser", "GetAuthTicketForWebApi", out var self, out var f)) return 0;
+        fixed (byte* text = SteamNative.Utf8(identity)) return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, uint>)f)(self, text);
     }
 
     /// <summary>
@@ -193,9 +93,8 @@ internal static unsafe class SteamClient
     }
 
     /// <summary>Tells Steam a ticket is no longer needed.</summary>
-    public static void Cancel(uint handle)
+    private static unsafe void Cancel(uint handle)
     {
-        lock (s_lock)
-            if (s_initialized && handle != 0) s_cancelTicket(s_user, handle);
+        if (SteamNative.Find("SteamUser", "CancelAuthTicket", out var self, out var f)) ((delegate* unmanaged[Cdecl]<IntPtr, uint, void>)f)(self, handle);
     }
 }

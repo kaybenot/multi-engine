@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\..\managed\Engine.Managed\Engine.Managed.csproj" Private="false" />
     <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\me.auth\Managed\MultiEngine.Auth.csproj" Private="false" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\me.steam\Managed\MultiEngine.Steam.csproj" Private="false" />
     <InternalsVisibleTo Include="Engine.Managed.Tests" />
   </ItemGroup>
 </Project>
