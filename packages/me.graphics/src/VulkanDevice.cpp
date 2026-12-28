@@ -97,6 +97,16 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     maxLodBias_ = props.limits.maxSamplerLodBias;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;
+    // Mesa's CPU driver (lavapipe, still in its source of December 2026) keeps the count buffer of a draw with a count for the
+    // indirect draws after it that have none: after a count of 0 they draw nothing. There every indirect draw brings a count,
+    // one that limits nothing.
+    if (caps_.drawIndirectCount && driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE) {
+        everyDraw_ = createBuffer({sizeof(uint32_t), rhi::buffer_usage::Indirect, rhi::Memory::Upload, "Count of indirect draws without one"});
+        if (void* count = everyDraw_ ? mapped(everyDraw_) : nullptr) {
+            std::memcpy(count, &maxIndirectDraws_, sizeof(maxIndirectDraws_));
+            flush(everyDraw_, 0, sizeof(maxIndirectDraws_));
+        }
+    }
     if (resourceTables) {
         // the limits count every resource of a pipeline's layout: some are kept for its other sets. Devices with room for
         // few samplers (Metal's argument buffers: about a thousand) do without tables: a game would run out of them.
@@ -1299,6 +1309,10 @@ VkCommandBuffer VulkanContext::translate(VkCommandBuffer cmd, const rhi::Command
                     for (uint32_t i = 0; i < c.drawCount; ++i) vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, 1, c.stride);
                     break;
                 }
+                if (everyDraw_) {  // (see fillCaps)
+                    vkCmdDrawIndirectCount(cmd, vk(c.buffer), c.offset, vk(everyDraw_), 0, std::min(c.drawCount, maxIndirectDraws_), c.stride);
+                    break;
+                }
                 for (uint32_t i = 0; i < c.drawCount; i += maxIndirectDraws_)
                     vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, std::min(c.drawCount - i, maxIndirectDraws_), c.stride);
                 break;
@@ -1309,6 +1323,10 @@ VkCommandBuffer VulkanContext::translate(VkCommandBuffer cmd, const rhi::Command
                 if (c.drawCount > 1 && !caps_.multiDrawIndirect) {
                     for (uint32_t i = 0; i < c.drawCount; ++i)
                         vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, 1, c.stride);
+                    break;
+                }
+                if (everyDraw_) {  // (see fillCaps)
+                    vkCmdDrawIndexedIndirectCount(cmd, vk(c.buffer), c.offset, vk(everyDraw_), 0, std::min(c.drawCount, maxIndirectDraws_), c.stride);
                     break;
                 }
                 for (uint32_t i = 0; i < c.drawCount; i += maxIndirectDraws_)
