@@ -13,7 +13,7 @@ me_add_package(
 me_add_package_rendering(
     TARGET me_livelight
     DEFINE ME_LIVELIGHT_RENDERING
-    SOURCES render/LiveGround.cpp render/LiveScene.cpp render/LiveTree.cpp render/LiveLight.cpp
+    SOURCES render/LiveCarriers.cpp render/LiveGround.cpp render/LiveScene.cpp render/LiveTree.cpp render/LiveLight.cpp
     SHADERS
         livelight:csLiveSweep:compute
         livelight:csLiveArguments:compute

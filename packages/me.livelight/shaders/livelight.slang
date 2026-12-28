@@ -80,8 +80,9 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
     if (liveKeys[place] == 0 || !(m.count > 0.0))
         return;
     LiveRandom random = liveRandom(place, lp.table.z * 2 + 1);
-    const float3 n = liveUnpackNormal(m.normal);
-    const float3 anchor = m.anchor - lp.shift.xyz;
+    const uint home = liveHome(m);
+    const float3 facing = liveUnpackNormal(m.normal), n = liveTurnFromHome(facing, home);
+    const float3 anchor = liveFromHome(m.anchor, home);
     const float away = length(anchor - meFrame.cameraPos.xyz);
     // a young place gets more rays: what it says first is what others begin with.
     const uint rays = m.count < 8.0 ? 8u : 4u;
@@ -91,7 +92,7 @@ void csLiveUpdate(uint3 id : SV_DispatchThreadID)
         // somewhere in the cell on the same surface, where the anchor sees it: shadows inside of a cell come out soft
         // (of the whole cell, wherever the anchor is: around the anchor, a place at the edge of a sunlit spot would depend on
         // which ray made it)
-        float3 p = liveInCell(m, n, random.next2());
+        float3 p = liveFromHome(liveInCell(m, facing, random.next2()), home);
         if (!liveClear(liveAbove(anchor, n, m.size), liveAbove(p, n, m.size)))
             p = anchor;
         light += liveLampLight(p, n, uint(lp.cache.w), random);
@@ -164,6 +165,7 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
             float2 cocg = 0.0;
             float open = 0.0;  // the share of the sky: what it shows of itself in reflections
             bool moving = false;
+            const uint home = livePixelHome(fp, px.position);
             for (uint r = 0; r < rays; ++r)
             {
                 // Directions by how much they matter for the light on the surface in harmonics L0 + L1, (1 + 2 cos) / 4 pi (half of
@@ -208,7 +210,7 @@ void csLiveTrace(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint 
                         light = 0.0;
                     else if (newDay || !liveOnScreen(s, cone, light))
                         light = liveRadiance(s, px.depth + h.t, liveCoarse(h.t), random) * meFrame.exposure.x;
-                    moving = moving || (s.moves && h.t < lp.trace.z);
+                    moving = moving || (s.moves && s.home != home && h.t < lp.trace.z);  // (what moves along does not)
                 }
                 const float bright = meLuminance(light);
                 if (bright > most)
