@@ -1144,7 +1144,7 @@ void testCarriers() {
     constexpr float kStep = 1.0f / 60.0f;
     Pose car = Pose::of({10, 0, 0}, 0, 0, 0), truck = Pose::of({10, 0, -30}, 3.1f, 0, 0);
     const Vec3 seat{0.4f, 0.8f, 0.5f};
-    const auto frame = [&](float forward, float turn) {
+    const auto frame = [&](float forward, float turn, bool cut = false) {
         const Pose wasCar = car, wasTruck = truck;
         car = car * Pose::of({0, 0, -forward}, turn, 0, 0);
         truck = truck * Pose::of({0, 0, -0.2f}, 0, 0, 0);
@@ -1154,7 +1154,7 @@ void testCarriers() {
         const Pose inside{.at = seat};
         const LiveCarriers::Body bodies[] = {body(1, car, wasCar, {0.8f, 0.7f, 2.0f}), body(2, car * inside, wasCar * inside, {0.3f, 0.4f, 0.3f}),
                                              body(3, truck, wasTruck, {1.2f, 1.5f, 4.0f})};
-        carriers.update(bodies, kStep);
+        carriers.update(bodies, kStep, cut);
     };
     frame(0.0f, 0.0f);
     CHECK(carriers.carrierOf(1) == 0);  // (it stands: the world's)
@@ -1173,8 +1173,16 @@ void testCarriers() {
     // it stops: nothing changes hands
     for (int i = 0; i < 120; ++i) frame(0.0f, 0.0f);
     CHECK(carriers.carrierOf(1) == its && carriers[its - 1].id == id && !carriers[its - 1].moves);
+    // it is put somewhere else: that is no driving, and it begins anew when it does
+    frame(60.0f, 0.0f);
+    CHECK(carriers.carrierOf(1) == 0 && carriers.carrierOf(2) == 0);
+    frame(0.35f, 0.0f);
+    CHECK(carriers.carrierOf(1) != 0 && carriers.carrierOf(1) == carriers.carrierOf(2) && carriers[carriers.carrierOf(1) - 1].id != id);
     carriers.clear();
     CHECK(carriers.empty() && carriers.carrierOf(1) == 0);
+    // another scene, whose walls have the numbers of what was there
+    frame(1.5f, 0.0f, true);
+    CHECK(carriers.empty());
 }
 
 int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {

@@ -408,7 +408,7 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
             b.now.at = b.now.at + shift;
             b.before.at = b.before.at + shift;
         }
-        carriers_.update(bodies_, f.view->deltaTime);
+        carriers_.update(bodies_, f.view->deltaTime, f.view->cut);
     }
     scene_.carry(carriers_);
     v->clear = clear_;

@@ -1724,6 +1724,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         fi.viewProj = viewProjNoJitter;
         fi.preExposure = preExposure_;
         fi.sunLight = view.lighting.sunIntensity;
+        fi.sunFogIntensity = view.lighting.sunFogIntensity;
+        fi.lights = cl.sources();
         fi.time = view.time;
         fi.reset = cameraCut;
         if (build_.depthStarted) fi.depth = build_.depth;

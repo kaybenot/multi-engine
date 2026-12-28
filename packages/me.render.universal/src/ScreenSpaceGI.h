@@ -68,7 +68,7 @@ public:
     };
     // Adds the passes when the map and the quality level want it. False: off (placeholders bound).
     bool record(const Inputs& in);
-    // The light in the air in front of the camera, for the fog and transparent surfaces (shaders/ssgivolume.slang): one pass
+    // The light in the air in front of the camera, for the fog and transparent surfaces (shaders/ssgivolume.slang): passes
     // after record() and the opaque objects, for views that have some. False: not made (they take the light they take without GI).
     struct VolumeInputs {
         RenderGraph* graph = nullptr;
@@ -104,6 +104,7 @@ public:
     const float* frameData() const { return frameData_; }
 
 private:
+    static constexpr uint32_t kVolumeLevels = 4;  // (= LEVELS in shaders/ssgivolume.slang)
     struct Image {
         rhi::Texture image = {};
         rhi::TextureView view = {};
@@ -135,6 +136,7 @@ private:
         bool active = false;
         bool traced = false, changed = false;          // rays found last frame's light (not the screen); that was new in it
         Image volume;                                  // the light in the air (recordVolume)
+        Image volumeTiles[kVolumeLevels];              // the picture summed up in tiles for it, the smallest first
         Image probes, distances;                       // the memory of light (recordMemory)
         MemoryState memory;
     };
@@ -151,7 +153,7 @@ private:
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volume_ = {}, forget_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volumeTiles_ = {}, volumeReduce_ = {}, volume_ = {}, forget_ = {};
     LeanForms leanTrace_;
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;

@@ -96,6 +96,25 @@ void testLightsWithoutFlare() {
     flares(true, false);
     world.get<DirectionalLight>(sun)->lensFlare = 0;
     flares(false, false);
+
+    // how strongly the fog shows them: 1 in new lights, and any number arrives in the shaders' record beside the type
+    CHECK(l.sunFogIntensity == 1.0f);
+    for (const SceneLight& light : l.lights) CHECK(light.fogIntensity == 1.0f);
+    world.get<PointLight>(point)->fogIntensity = 0.25f;
+    world.get<SpotLight>(spot)->fogIntensity = 0.25f;
+    world.get<AreaLight>(area)->fogIntensity = 0.25f;
+    world.get<DirectionalLight>(second)->fogIntensity = 0.25f;
+    world.get<DirectionalLight>(sun)->fogIntensity = 0.0f;
+    collectLighting(world, l, nullptr);
+    CHECK(l.sunFogIntensity == 0.0f);
+    for (SceneLight light : l.lights) {
+        CHECK(light.fogIntensity == 0.25f);
+        for (const float strength : {0.0f, 0.25f, 1.0f, 40.0f}) {
+            light.fogIntensity = strength;
+            const float type = packLight(light).colorType[3], part = type - std::floor(type);
+            CHECK(static_cast<int>(type) == static_cast<int>(light.type) && std::abs(part / (1.0f - part) - strength) <= 1e-3f * strength);
+        }
+    }
 }
 
 void testLensLight(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {

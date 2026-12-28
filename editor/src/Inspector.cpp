@@ -259,6 +259,9 @@ FieldWidget InspectorPanel::fieldWidget(const ComponentDesc& desc, const FieldDe
         widget.kind = FieldWidget::Kind::Checkbox;
         widget.tooltip = "The star and the ghosts that the lens makes of this light, where a volume has the Lens Flare effect on. Off: never. For lights without "
                          "a lamp, that only brighten a place. A Lens Flare component on the light changes how they look.";
+    } else if (isLight && f.name == "fogIntensity") {
+        widget.tooltip = "How strongly volumetric fog shows this light: 1 as strong as it is, 0 not at all. For a light without a lamp, that only brightens a "
+                         "place, or a lamp whose glow in the air is too much. Surfaces are lit as before.";
     } else if (isLight && f.name == "intensity") {
         // physical units (scene version 2): what one unit means depends on the light
         if (desc.name == kDirectionalLightName) widget.tooltip = "Lux: a clear day ~100000, overcast ~10000, sunset ~1000, full moon ~0.3.";
