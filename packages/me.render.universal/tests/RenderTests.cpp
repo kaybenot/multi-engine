@@ -4328,6 +4328,7 @@ int main(int argc, char** argv) {
     testSunTransmittance();
     testLensGhosts();
     testLampLight();
+    testLightsWithoutFlare();
     testShaderVariants();
     testDepthOnlyVertices();
     testLeanCode();

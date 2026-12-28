@@ -239,9 +239,10 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         return f;
     };
     const ComponentId flareId = c.lensFlare.id;
-    auto flareOf = [&](EntityId e) {
+    auto flareOf = [&](EntityId e, uint32_t shown) {
         LightFlare flare;
-        if (flareId == kInvalidComponent) return flare;
+        if (!shown) flare = {true, 0.0f};
+        if (!shown || flareId == kInvalidComponent) return flare;
         if (const auto* f = static_cast<const LensFlare*>(world.get(flareId, e))) flare = {true, std::max(f->intensity, 0.0f), std::max(f->size, 0.0f), f->look};
         return flare;
     };
@@ -262,13 +263,13 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 out.sunPosition = f.position;
                 out.sunRight = f.right;
                 out.sunUp = f.up;
-                out.sunFlare = flareOf(e);
+                out.sunFlare = flareOf(e, sun->lensFlare);
                 first = false;
                 continue;
             }
             SceneLight l;
             l.id = e;
-            l.flare = flareOf(e);
+            l.flare = flareOf(e, sun->lensFlare);
             l.type = LightType::Directional;
             l.direction = f.forward;
             unpackLinear(sun->color, l.color);
@@ -294,7 +295,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const auto* p = static_cast<const PointLight*>(world.get(id, e));
             SceneLight l;
             l.id = e;
-            l.flare = flareOf(e);
+            l.flare = flareOf(e, p->lensFlare);
             l.type = LightType::Point;
             const Frame f = frameOf(e);
             l.position = f.position;
@@ -316,7 +317,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const Frame f = frameOf(e);
             SceneLight l;
             l.id = e;
-            l.flare = flareOf(e);
+            l.flare = flareOf(e, p->lensFlare);
             l.type = LightType::Spot;
             l.position = f.position;
             l.direction = f.forward;
@@ -339,7 +340,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             const Frame f = frameOf(e);
             SceneLight l;
             l.id = e;
-            l.flare = flareOf(e);
+            l.flare = flareOf(e, p->lensFlare);
             l.type = p->shape == static_cast<uint32_t>(AreaShape::Disc) ? LightType::Disc : LightType::Rect;
             l.position = f.position;
             l.direction = f.forward;

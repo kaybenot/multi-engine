@@ -179,7 +179,7 @@ struct EffectStats {
 
 enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
 
-// A LensFlare component next to a light (the Lens Flare effect of volumes).
+// A LensFlare component next to a light (the Lens Flare effect of volumes), or a light that shows none (its lensFlare is 0).
 struct LightFlare {
     bool set = false;        // the light has one
     float intensity = 1.0f;

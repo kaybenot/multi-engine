@@ -40,6 +40,8 @@ public partial struct DirectionalLight : IComponent
     [Sync(SyncMode.Reliable)] public float CookieSize;
     /// <summary>A texture whose pattern covers the light: shadows of leaves or clouds, a grating. It repeats every <see cref="CookieSize"/> meters around the entity and moves with it. <see cref="AssetRef.None"/>: none.</summary>
     [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
+    /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
+    [Sync(SyncMode.Reliable)] public uint LensFlare;
 
     /// <summary>A slightly warm white sun of 100000 lux that casts full shadows.</summary>
     public DirectionalLight()
@@ -51,6 +53,7 @@ public partial struct DirectionalLight : IComponent
         Mode = LightMode.Live;
         CookieSize = 10.0f;
         Cookie = AssetRef.None;
+        LensFlare = 1;
     }
 }
 
@@ -99,6 +102,8 @@ public partial struct PointLight : IComponent
     [Sync(SyncMode.Reliable)] public LightMode Mode;
     /// <summary>What the light casts: a texture as a panorama around it, or an .ies light profile of a real lamp (hanging along the entity's -Y). <see cref="AssetRef.None"/>: none.</summary>
     [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
+    /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never: for a light without a lamp, that only brightens a place. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
+    [Sync(SyncMode.Reliable)] public uint LensFlare;
 
     /// <summary>A white light reaching 10 m, without shadows.</summary>
     public PointLight()
@@ -110,6 +115,7 @@ public partial struct PointLight : IComponent
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
         Cookie = AssetRef.None;
+        LensFlare = 1;
     }
 }
 
@@ -135,6 +141,8 @@ public partial struct SpotLight : IComponent
     [Sync(SyncMode.Reliable)] public LightMode Mode;
     /// <summary>What the light casts: a texture as a picture over the cone, or an .ies light profile of a real lamp (around the forward axis). <see cref="AssetRef.None"/>: none.</summary>
     [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
+    /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never: for a light without a lamp, that only brightens a place. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
+    [Sync(SyncMode.Reliable)] public uint LensFlare;
 
     /// <summary>A white cone of about 20°–30° reaching 15 m, without shadows.</summary>
     public SpotLight()
@@ -148,6 +156,7 @@ public partial struct SpotLight : IComponent
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
         Cookie = AssetRef.None;
+        LensFlare = 1;
     }
 }
 
@@ -184,6 +193,8 @@ public partial struct AreaLight : IComponent
     [Sync(SyncMode.Reliable)] public float ShadowStrength;
     /// <summary>What is baked of it (lightmaps, light probes) and what is drawn every frame.</summary>
     [Sync(SyncMode.Reliable)] public LightMode Mode;
+    /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never: for a light without a lamp, that only brightens a place. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
+    [Sync(SyncMode.Reliable)] public uint LensFlare;
 
     /// <summary>A white 2 × 1 m one-sided rectangle reaching 15 m, without shadows.</summary>
     public AreaLight()
@@ -198,6 +209,7 @@ public partial struct AreaLight : IComponent
         CastShadows = 0;
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
+        LensFlare = 1;
     }
 }
 
