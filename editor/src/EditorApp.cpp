@@ -1853,7 +1853,8 @@ void EditorApp::drawModals() {
     if (ImGui::BeginPopupModal((std::string(tr("Recover unsaved changes")) + " " + ids[9]).c_str(), nullptr, flags)) {
         std::error_code ec;
         const bool unused = scenes_.recoveryCandidate().empty() ? recovery_.leftUnused() : scenes_.recoveryLeftUnused();
-        ImGui::TextUnformatted(unused ? tr("An AI assistant's editor closed itself because nobody used it any more.") : tr("The editor did not close normally last time."));
+        ImGui::TextUnformatted(unused ? tr("An AI assistant's editor closed itself because nobody used it any more.")
+                                      : tr("The editor did not close normally last time."));
         if (!scenes_.recoveryCandidate().empty())
             ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", scenes_.displayName(),
                                        formatFileTime(fs::last_write_time(scenes_.recoveryCandidate(), ec)))

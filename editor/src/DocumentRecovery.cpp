@@ -105,7 +105,10 @@ bool DocumentRecovery::writeCopies(bool unused) noexcept {
                     complete = false;  // not the project's
                     continue;
                 }
-                copies.push_back({{"window", tr("Code editor")}, {"kind", kScript}, {"file", pathToUtf8(relative.generic_u8string())}, {"state", host_.scriptText(script)}});
+                copies.push_back({{"window", tr("Code editor")},
+                                  {"kind", kScript},
+                                  {"file", pathToUtf8(relative.generic_u8string())},
+                                  {"state", host_.scriptText(script)}});
                 writtenScripts.push_back(script);
             }
         if (unused)

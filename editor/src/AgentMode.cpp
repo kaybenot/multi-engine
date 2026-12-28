@@ -94,7 +94,8 @@ bool EditorApp::closeUnused(UnusedEditor::Close why) {
 // goes on where the one that closed itself stopped; everything else is a question.
 void EditorApp::checkRecovery() {
     takenBack_ = json::array();
-    if (scenes_.checkRecovery(options_.background)) takenBack_.push_back(edit_.file().empty() ? std::string("a scene without a file") : relativePath(edit_.file()));
+    if (scenes_.checkRecovery(options_.background))
+        takenBack_.push_back(edit_.file().empty() ? std::string("a scene without a file") : relativePath(edit_.file()));
     if (recovery_.check().empty()) return;
     if (!options_.background || !recovery_.leftUnused() || !recovery_.filesAreOlder()) {
         openModal(Modal::Recovery);  // one question about the scene and the windows
