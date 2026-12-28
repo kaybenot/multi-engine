@@ -24,7 +24,7 @@ The engine has the same two sources: light probes, and the grid that a live GI m
 
 **How open a place is.** The first attempt compared the average light in a cell with the sky's average. In the open that made dark clouds around dark houses: the grid knows what is on the screen, and a dark house far away counted as if it were all around. Now each place on the screen says how much of the light it would get in the open its surface *receives*. A dark house in a field receives all of it, a white wall in a cellar nothing.
 
-**No sun through walls.** A cell of the grid near a wall reached through it, and the sunlight outside showed as stripes on the inside. The fog's passes now run after the opaque objects and know the depth: light is only taken from places the camera sees. A cell that is all behind a surface takes the place in front of it, because cells are blended.
+**No sun through walls.** A cell of the grid near a wall reached through it, and the sunlight outside showed as stripes on the inside. The fog's passes now run after the opaque objects and know the depth: light is only taken from places the camera sees. A cell just behind a surface takes the air in front of it, because cells are blended. (For cells farther behind see [Lanterns](#lanterns).)
 
 **Edges of beams.** The sun's shadow is taken at four places of a cell, others every frame, and the history is read at the cell's middle, not at the place that moves. When the sun changes by more than four times in one frame (day to night, a cut), the history is dropped: it would show the beams of a sun that is gone.
 
@@ -40,6 +40,31 @@ Light of a pixel, 1 = white.
 | In the open, a house 190 m away (400 m) | 0.025 | 0.073 (0.084 before) | 0.091 |
 
 A still camera: the fog adds at most 3 of 255 to how much a pixel changes from frame to frame (10 without fog, the noise of screen-space GI).
+
+## Lanterns
+
+A game at night, two lanterns in its haze: soft bright patches hung in the air around them, and walking past one drew a wide streak of light out of it, across the picture. Two faults (2026-12-28).
+
+**The streak: hidden cells kept the lantern's light.** A cell behind a surface used to take its light from the place just in front of that surface, however far behind it was. For a lantern that meant every cell behind it, down to the end of the grid, was lit like the air at its glass. Nobody sees those cells, until the camera moves: they are far away and hardly move in the picture while the lantern does, so they come out from behind it and show the light they kept (nine tenths of it per frame). Turning the camera uncovers nothing, so it left no streak. Now a hidden cell takes
+
+1. the air at its own distance in the column beside it, when the camera sees that far there (the edge of a post, a wall that runs away from the camera);
+2. else, when the surface is within the cell before it, the air in front of the surface (nothing comes through walls);
+3. else its own place: not seen now, and right when it comes into view.
+
+The bright rim, one cell wide, that the lantern had at rest came from the same cells and is gone too. What is left is the glow the lamp really has in that air; bloom adds the rest as before.
+
+**A lamp in the cell.** The light of a point grows with the square of the nearness, and a cell is long (0.8 m at 5 m) and thin. One place in it, another every frame, made it a hundred times brighter in one frame than in the next. Now the average along the cell's piece of the view ray is worked out exactly, and the cone, pattern and shadow of the lamp are asked at a place chosen by how much light comes from there (equi-angular sampling, Kulla and Fajardo 2012). The same number of shadow lookups as before.
+
+**The patches** were not the fog's: they came from the GI's light in the air ([ssgi.md, section 32](ssgi.md)).
+
+Test: `render_tests --gpu <prefix> --lanterns-only`: the same place reached by a cut, by turning and by walking, and squares of 12 pixels compared (1 = white, the sky is 0.08).
+
+| | before | now |
+|---|--:|--:|
+| Walking, against the picture at rest | 0.858 | 0.003 |
+| Turning, against the picture at rest | 0.013 | 0.002 |
+| Brightest spot in the air, at rest (0.004 without GI: the lamp's glow) | 0.017 | 0.004 |
+| Brightest spot on a pane in front of the camera | 0.174 | 0.0004 |
 
 ## Limits
 

@@ -116,22 +116,57 @@ struct FogPlace
 {
     float3 position;
     float3 front;      // where its view ray enters the cell
-    float3 direction;  // of the view ray
+    float3 origin;     // of the view ray
+    float3 direction;
+    float2 along;      // the piece of the ray in the cell (distances)
     float sun;         // how much of the sun gets into the cell past its shadow map (0..1)
 };
 
+// The place of a hidden cell: no part of it is in front of what the camera sees there. It is not seen itself, but the cells of the grid
+// are blended, and the camera may move and see it: it must not hold the light of another place.
+FogPlace fogHiddenPlace(uint2 cell, float slice, float2 at, float seen)
+{
+    const float start = meFogDistanceOf(slice), end = meFogDistanceOf(slice + 1.0);
+    FogPlace place;
+    float2 column = float2(cell) + at;
+    place.along = float2(start, end);
+    // Next to it the camera may see as far (the edge of a post, a wall running away from it): the air there is what it is blended with.
+    float farthest = start;
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const float2 beside = float2(cell) + 0.5 + float2((i & 1u) != 0u ? 1.0 : -1.0, (i & 2u) != 0u ? 1.0 : -1.0);
+        float3 origin;
+        const float3 direction = fogRay(beside, origin);
+        const float there = fogSeen(beside, origin) * 0.998 - 0.01;
+        if (there > farthest)
+        {
+            farthest = there;
+            column = beside;
+            place.along.y = min(end, there);
+        }
+    }
+    // Just behind a surface: the air in front of it, as the cell before. Farther behind it (a lantern, and the night behind it) the cell is
+    // a place of its own: with the light in front of the lantern it would show a streak as soon as the camera moves past.
+    const float before = meFogDistanceOf(max(slice - 1.0, 0.0));
+    if (farthest <= start && seen > before)
+        place.along = float2(before, seen);
+    place.direction = fogRay(column, place.origin);
+    place.position = place.origin + place.direction * lerp(place.along.x, place.along.y, fog.grid.w + 0.5);
+    place.front = place.origin + place.direction * place.along.x;
+    place.sun = fogSunShadow(place.position);
+    return place;
+}
+
 // Four places spread over the cell, others every frame: the sun's shadow at all of them (the edges of its beams would crawl with
 // one), everything else at the first. Only places the camera sees: a cell that a wall goes through would else bring the sunlight
-// behind the wall into the room. A cell all behind it is never seen, but the ones in front are blended with it: it takes the place
-// just in front of the wall.
+// behind the wall into the room.
 FogPlace fogPlace(uint2 cell, float slice)
 {
     static const float3 spread[4] = { float3(0.0, 0.0, 0.0), float3(0.25, 0.5, 0.5), float3(0.5, 0.25, 0.75), float3(0.75, 0.75, 0.25) };
-    const float start = meFogDistanceOf(slice);
-    FogPlace place;
-    place.position = place.front = place.direction = 0.0;
-    place.sun = 0.0;
-    float found = 0.0, farthest = -1.0;
+    const float start = meFogDistanceOf(slice), end = meFogDistanceOf(slice + 1.0);
+    FogPlace place = (FogPlace)0;
+    float found = 0.0, sun = 0.0, farthest = 0.0;
+    float2 deepest = 0.5;
     for (uint i = 0u; i < 4u; ++i)
     {
         const float3 at = frac(float3(fog.jitter.xy, fog.grid.w + 0.5) + spread[i]);
@@ -139,27 +174,59 @@ FogPlace fogPlace(uint2 cell, float slice)
         float3 origin;
         const float3 direction = fogRay(float2(cell) + at.xy, origin);
         const float seen = max(fogSeen(float2(cell) + at.xy, origin) * 0.998 - 0.01, 0.0);
-        const bool visible = seen >= distance;
-        if (visible)
-            place.sun += fogSunShadow(origin + direction * distance);
-        if (visible ? found < 0.5 : found < 0.5 && seen > farthest)
+        if (seen > farthest)
         {
             farthest = seen;
-            place.position = origin + direction * min(distance, seen);
-            place.front = origin + direction * min(start, seen);
-            place.direction = direction;
+            deepest = at.xy;
         }
-        found += visible ? 1.0 : 0.0;
+        if (seen < distance)
+            continue;
+        const float3 position = origin + direction * distance;
+        sun += fogSunShadow(position);
+        if (found < 0.5)
+        {
+            place.position = position;
+            place.front = origin + direction * start;
+            place.origin = origin;
+            place.direction = direction;
+            place.along = float2(start, min(end, seen));
+        }
+        found += 1.0;
     }
-    place.sun = found > 0.5 ? place.sun / found : fogSunShadow(place.position);
+    if (found < 0.5)
+        return fogHiddenPlace(cell, slice, deepest, farthest);
+    place.sun = sun / found;
     return place;
+}
+
+// Point and spot lights in the cell. Close to a light its light grows with the square of the nearness: taken at a single place of the cell, a
+// cell beside a lantern would be a hundred times brighter in one frame than in the next. So the average along the piece of the view ray is
+// worked out, and the place the rest is asked at (cone, pattern, shadow) lies where most of the light comes from (Kulla and Fajardo 2012).
+struct FogLightPlace
+{
+    float3 position;
+    float share;  // the average of 1 / distance^2 against that at the position
+};
+FogLightPlace fogLightPlace(MELight light, FogPlace place, float width)
+{
+    const float3 to = light.positionRange.xyz - place.origin;
+    const float middle = dot(to, place.direction);                           // where the ray is nearest to it
+    const float beside2 = max(dot(to, to) - middle * middle, 0.0);
+    const float beside = sqrt(beside2 + max(0.25 * width * width, 1e-4));    // (the cell is as wide as it is)
+    const float length = max(place.along.y - place.along.x, 1e-4);
+    const float first = atan((place.along.x - middle) / beside), last = atan((place.along.x + length - middle) / beside);
+    const float along = middle + beside * tan(lerp(first, last, fog.grid.w + 0.5));
+    FogLightPlace o;
+    o.position = place.origin + place.direction * along;
+    o.share = (last - first) / (beside * length) * max(beside2 + (along - middle) * (along - middle), 1e-4);  // (as meSampleLight's nearest)
+    return o;
 }
 
 // Light scattered by a unit of fog at a place towards the camera, per unit of
 // scattering coefficient: sun + ambient + local lights (pre-exposed). The ambient light is that of `front`, where the ray enters
 // the cell: without a depth buffer the place, somewhere in the cell, can be behind the wall the cell ends at, and the sky out there must
 // not light the room.
-float3 fogLight(FogPlace place)
+float3 fogLight(FogPlace place, float width)
 {
     const float3 p = place.position, d = place.direction;
     float g = fog.scatter.w;
@@ -191,9 +258,13 @@ float3 fogLight(FogPlace place)
             MELight light = meLights[meLightIndices[cluster.x + i]];
             if (!meIsLight(light) || light.params.w < -0.5)
                 continue;
-            MELightSample s = meSampleLight(b, light, p);
+            const uint type = uint(light.colorType.w);
+            FogLightPlace at = { p, 1.0 };
+            if (type == ME_LIGHT_POINT || type == ME_LIGHT_SPOT)
+                at = fogLightPlace(light, place, width);
+            MELightSample s = meSampleLight(b, light, at.position);
             if (any(s.radiance > 0))
-                local += s.radiance * fogPhase(dot(d, s.l), g) * fogLightShadow(light, p);
+                local += s.radiance * (at.share * fogPhase(dot(d, s.l), g) * fogLightShadow(light, at.position));
         }
     }
     return l + local * ME_FOG_PI * fog.mult.y;
@@ -207,6 +278,10 @@ void csInject(uint3 id : SV_DispatchThreadID)
         return;
     const FogPlace place = fogPlace(id.xy, float(id.z));
     float3 p = place.position;
+    float3 origin;
+    const float3 direction = fogRay(float2(id.xy) + 0.5, origin);
+    const float middleDistance = meFogDistanceOf(float(id.z) + 0.5);
+    const float3 middle = origin + direction * middleDistance;
 
     // density: height fog (with noise), local volumes
     float extinction = meFogDensity(p.y);
@@ -230,14 +305,16 @@ void csInject(uint3 id : SV_DispatchThreadID)
     }
     float4 result = float4(0, 0, 0, extinction);
     if (extinction > 0.0)
-        result.rgb = scattering * fogLight(place);
+    {
+        float3 besideOrigin;
+        const float3 beside = fogRay(float2(id.xy) + float2(1.5, 0.5), besideOrigin);
+        result.rgb = scattering * fogLight(place, length(besideOrigin + beside * middleDistance - middle));
+    }
 
     // last frame's value at the middle of the cell (reprojected), when it is there
     if (fog.mult.w > 0.0)
     {
-        float3 o;
-        const float3 middle = fogRay(float2(id.xy) + 0.5, o);
-        p = o + middle * meFogDistanceOf(float(id.z) + 0.5);
+        p = middle;
         float4x4 prev = meColumns(fog.prevViewProj[0], fog.prevViewProj[1], fog.prevViewProj[2], fog.prevViewProj[3]);
         float4 clip = mul(prev, float4(p, 1.0));
         if (clip.w > 1e-5)

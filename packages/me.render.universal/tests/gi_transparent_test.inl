@@ -30,7 +30,7 @@ void testGiOnTransparent(AppWindow& app, SceneRenderer& scene, const std::string
     view.lighting.sunIntensity = 100000.0f;
     view.environment.sky.type = static_cast<int32_t>(SkyType::Physical);
     view.environment.exposure.mode = 0;  // fixed
-    view.environment.exposure.fixedEV = 12.0f;
+    view.environment.exposure.fixedEV = 9.0f;  // (the room is dark: at 12 the cards were 3 of 255)
     view.environment.bloom.intensity = 0.0f;
     view.environment.ssgi.enabled = 1;
     scene.setShadowSettings(ShadowSettings{});
