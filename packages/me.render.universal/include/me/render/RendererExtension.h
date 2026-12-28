@@ -241,6 +241,15 @@ struct ExtensionTraceInputs {
     bool cut = false;         // nothing of the frames before belongs to this view
 };
 
+/// What moves with the camera in it or beside it, a car or a train: the light inside belongs to it, not to the places in the world it
+/// comes through.
+struct ExtensionHome {
+    uint32_t id = 0;       // never the same for two; 0: there is none
+    float toHome[3][4]{};  // render space -> its own space (rows, m)
+    Vec3 low, high;        // what is in it, in its space
+    float share = 0.0f;    // 0..1: how much its probes count (less when the camera is about to be too far away)
+};
+
 struct ExtensionShadowDraw {
     rhi::CommandList* cmd = nullptr;
     rhi::ResourceSet casterSet = {};
@@ -306,6 +315,9 @@ public:
     virtual void invalidateAsset(uint64_t /*asset*/) {}  // an asset changed on disk (0: all of them)
     virtual void dropTarget(uint32_t /*target*/) {}      // a render target is gone: what was kept for it
     virtual EffectPlayer* effects() { return nullptr; }
+    /// Before recordTracedMemory: what the camera rides in, which gets probes of its own. was: last frame's id for this view, kept while
+    /// it can be.
+    virtual ExtensionHome tracedHome(const ExtensionTraceInputs& /*in*/, uint32_t /*was*/) { return {}; }
 };
 
 /// A camera of this frame, for what an extension adds to the scene's objects near it (ExtensionType::items).

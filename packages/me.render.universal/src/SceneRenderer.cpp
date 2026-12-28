@@ -1543,8 +1543,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 si.traced = &traced;
                 si.trace = [&](RGTexture a, RGTexture b) { return build_.tracer->recordTracedLight(rays, a, b); };
             }
-            if (rays.frame && traced.memory)
+            if (rays.frame && traced.memory) {
+                si.findHome = [&](uint32_t was) { return build_.tracer->tracedHome(rays, was); };
                 si.traceMemory = [&](RGTexture probes, RGTexture distances, bool all) { return build_.tracer->recordTracedMemory(rays, probes, distances, all); };
+            }
             si.memoryReady = traced.memoryReady;
             ssgi_->record(si);
         }

@@ -49,7 +49,8 @@ constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing loo
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
-constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang)
+constexpr float kHomeBeside = 4.0f;  // m from the camera: a car this near gets probes of its own (tracedHome)
+constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 4;  // of screen-space GI's memory of light (me_lightmemory.slang)
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
 // What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..4).
@@ -733,6 +734,32 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
         };
     });
     return true;
+}
+
+// What the camera is in, or right beside: seen from outside, the light in a car matters too.
+ExtensionHome LiveLight::tracedHome(const ExtensionTraceInputs& in, uint32_t was) {
+    ExtensionHome home;
+    const std::shared_ptr<View> v = prepareView(in);
+    if (!v) return home;
+    float nearest = kHomeBeside;
+    const Vec3 eye = in.frame->camera;
+    for (uint32_t i = 0; i < LiveCarriers::kCount; ++i) {
+        const LiveCarriers::Carrier& c = carriers_[i];
+        if (c.id == 0) continue;
+        const LiveParams::Carrier& p = v->params.carriers[i];
+        const auto row = [&](int r) { return p.toHome[r][0] * eye.x + p.toHome[r][1] * eye.y + p.toHome[r][2] * eye.z + p.toHome[r][3]; };
+        const Vec3 at{row(0), row(1), row(2)};
+        const Vec3 out = at - Vec3{std::clamp(at.x, c.low.x, c.high.x), std::clamp(at.y, c.low.y, c.high.y), std::clamp(at.z, c.low.z, c.high.z)};
+        const float away = std::sqrt(lengthSq(out)), counts = away - (c.id == was ? 1.0f : 0.0f);  // (last frame's stays until another is clearly nearer)
+        if (away >= kHomeBeside || counts >= nearest) continue;
+        nearest = counts;
+        home.share = std::min(kHomeBeside - away, 1.0f);
+        home.id = c.id;
+        std::memcpy(home.toHome, p.toHome, sizeof(home.toHome));
+        home.low = c.low;
+        home.high = c.high;
+    }
+    return home;
 }
 
 // The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang). When it begins, all probes are new, and new ones

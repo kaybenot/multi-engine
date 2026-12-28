@@ -321,7 +321,8 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     }
 #endif
     const float gridKnown = memory.known * (1.0 - baked);
-    const float memoryCell = sp.memory.size.x * clamp(depth / (sp.memory.size.x * 7.0), 1.0, 4.0);  // from probe to probe about here
+    const float worldCell = sp.memory.size.x * clamp(depth / (sp.memory.size.x * 7.0), 1.0, 4.0);  // from probe to probe about here
+    const float memoryCell = lerp(worldCell, meFrame.lightMemoryHome[4].w, meMemoryInHome(meMemoryToHome(positionWS)) * meFrame.lightMemoryHome[3].w);
     // Leaves, folds of cloth, a grille: the texel shows another of them in every frame of a movement, and what the picture has around each is
     // another light every time. The grid has one for the place, whatever the material.
     float ragged = 0.0;

@@ -62,6 +62,7 @@ public:
         // screen-space GI. The function records the trace into the two images; false: the screen is traced.
         const ExtensionTracing* traced = nullptr;
         std::function<bool(RGTexture lightA, RGTexture lightB)> trace;
+        std::function<ExtensionHome(uint32_t was)> findHome;  // what the camera rides in (RendererExtension::tracedHome)
         bool memoryReady = false;  // these rays know all that stands there
         std::function<bool(RGTexture probes, RGTexture distances, bool all)> traceMemory;  // rays for the memory of light (RendererExtension::recordTracedMemory)
     };
@@ -115,7 +116,10 @@ private:
     struct MemoryState {
         bool placed = false;
         Vec3 origin;                  // world space of its grid's zero
-        int32_t corner[3][4] = {};    // each level's first probe
+        int32_t corner[4][4] = {};    // each level's first probe
+        uint32_t home = 0;            // what the last level rides along with (ExtensionHome::id), for how many frames, and how much it counts
+        uint32_t homeFrames = 0;
+        float homeShare = 0.0f;
         float light[7] = {};          // sun and sky of the last frame: what was found in other light is forgotten
         uint32_t frames = 0;          // since it began
         bool ready = false;           // the rays have known the whole scene
@@ -152,7 +156,7 @@ private:
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
     RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameDistances_;
-    float frameData_[4] = {}, memoryData_[16] = {};
+    float frameData_[4] = {}, memoryData_[40] = {};
     bool ready_ = false;
 };
 

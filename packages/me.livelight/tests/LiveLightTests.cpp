@@ -23,6 +23,7 @@
 
 #include "CodeGen.h"
 #include "Graph.h"
+#include "LiveCarriers.h"
 #include "LiveLightRendering.h"
 #include "StandardLitGraph.h"
 #include "SurfaceGraphs.h"
@@ -1045,6 +1046,10 @@ void testCabin(Stage& s, bool night) {
     }
     std::printf("\n  flicker %.2f %% a frame (worst %.2f %%), largest jump of the whole cabin %.2f %%, %.1f %% off a car that stands there\n", 100.0 * static_cast<double>(flicker), 100.0 * static_cast<double>(worst),
                 100.0 * static_cast<double>(jump), 100.0 * static_cast<double>(apartAll / static_cast<float>(places)));
+    if (!night && g_way != Way::None) {  // (at night the lamps it passes light it up: what is printed is mostly theirs)
+        CHECK(flicker < 0.01f);  // (13.9 % when the light stayed in the world and nobody asked what moves)
+        CHECK(apartAll / static_cast<float>(places) < (g_way == Way::Screen ? 0.25f : 0.1f));  // (screen space: 162 %, as bright as the street)
+    }
     if (!g_series.empty()) {
         std::ofstream out(g_series);
         for (const auto& b : seen) {
@@ -1129,6 +1134,47 @@ void testGround(Stage& s) {
     // half of what the wall sees is ground (as far as rays reach) that gives back 0.7 and 0.05 of the sun
     std::printf("  the wall over red ground: %.3f %.3f %.3f (about %.2f %.2f, a little less: rays end at 100 m)\n", static_cast<double>(is.x), static_cast<double>(is.y), static_cast<double>(is.z), 0.5 * 0.7 * 4.0, 0.5 * 0.05 * 3.8);
     CHECK(std::abs(is.x / 1.4f - 0.93f) < 0.12f && std::abs(is.y - 0.095f) < 0.05f);
+}
+
+// Who moves with whom (LiveCarriers.h), without a graphics card.
+void testCarriers() {
+    std::printf("what moves as one\n");
+    using Pose = LiveCarriers::Pose;
+    LiveCarriers carriers;
+    constexpr float kStep = 1.0f / 60.0f;
+    Pose car = Pose::of({10, 0, 0}, 0, 0, 0), truck = Pose::of({10, 0, -30}, 3.1f, 0, 0);
+    const Vec3 seat{0.4f, 0.8f, 0.5f};
+    const auto frame = [&](float forward, float turn) {
+        const Pose wasCar = car, wasTruck = truck;
+        car = car * Pose::of({0, 0, -forward}, turn, 0, 0);
+        truck = truck * Pose::of({0, 0, -0.2f}, 0, 0, 0);
+        const auto body = [](uint32_t entity, const Pose& now, const Pose& before, Vec3 half) {
+            return LiveCarriers::Body{entity, now, before, half * -1.0f, half, 1.0f};
+        };
+        const Pose inside{.at = seat};
+        const LiveCarriers::Body bodies[] = {body(1, car, wasCar, {0.8f, 0.7f, 2.0f}), body(2, car * inside, wasCar * inside, {0.3f, 0.4f, 0.3f}),
+                                             body(3, truck, wasTruck, {1.2f, 1.5f, 4.0f})};
+        carriers.update(bodies, kStep);
+    };
+    frame(0.0f, 0.0f);
+    CHECK(carriers.carrierOf(1) == 0);  // (it stands: the world's)
+    for (int i = 0; i < 60; ++i) frame(0.35f, 0.01f);
+    const uint32_t its = carriers.carrierOf(1);
+    CHECK(its != 0 && carriers.carrierOf(2) == its);                          // the seat goes with the car
+    CHECK(carriers.carrierOf(3) != 0 && carriers.carrierOf(3) != its);        // the truck does not
+    if (its == 0) return;
+    const uint32_t id = carriers[its - 1].id;
+    CHECK(carriers[its - 1].moves && !carriers[its - 1].young);
+    // a place on the seat stays the same place in the car's space, through a bend
+    const Vec3 at = carriers[its - 1].pose.inverse().place(car.place(seat));
+    for (int i = 0; i < 60; ++i) frame(0.35f, -0.02f);
+    CHECK(carriers.carrierOf(1) == its && carriers[its - 1].id == id);
+    CHECK(lengthSq(carriers[its - 1].pose.inverse().place(car.place(seat)) - at) < 0.01f * 0.01f);
+    // it stops: nothing changes hands
+    for (int i = 0; i < 120; ++i) frame(0.0f, 0.0f);
+    CHECK(carriers.carrierOf(1) == its && carriers[its - 1].id == id && !carriers[its - 1].moves);
+    carriers.clear();
+    CHECK(carriers.empty() && carriers.carrierOf(1) == 0);
 }
 
 int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {
@@ -1241,6 +1287,8 @@ int main(int argc, char** argv) {
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
+    if (only.empty() || only == "carriers") testCarriers();
+    if (only == "carriers") return me::testing::report("livelight_tests");
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
     if (gpu || !skip || !*skip || *skip == '0')
         if (testGpu(context, picture, only, gpu) != 0) return 1;
