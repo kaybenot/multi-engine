@@ -76,6 +76,8 @@ private:
     bool traces_ = false, patches_ = false;  // this view: live light's rays from the pixels, the surface cache
     uint64_t alignment_ = 256;
     LiveScene scene_;
+    LiveCarriers carriers_;
+    std::vector<LiveCarriers::Body> bodies_;  // for them, in the cache's space
     Frame frames_[rhi::Device::kFramesInFlight];
     uint32_t frameIndex_ = 0;
     std::vector<std::pair<std::shared_ptr<LiveGround>, uint64_t>> grounds_;  // kept while views show them

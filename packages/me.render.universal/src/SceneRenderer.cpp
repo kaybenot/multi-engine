@@ -801,6 +801,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool generate = generateFrames_ && !capture_.active && post_ && !view.orthographic && FrameGeneration::instance().frames() > 0;
     const bool wantMotionBlur = effects_ && post_ && !capture_.active && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
     const bool objectMotion = temporal || generate || wantMotionBlur;
+    // What moved is wanted without those too: light worked out over many frames (screen space, surface cache, rays) follows
+    // it by its motion, and a shadow cascade kept from an earlier frame is drawn anew where it holds it.
+    const GlobalIlluminationChoice bounced = globalIlluminationOf(view.environment, quality_);
+    const bool wantMoved = objectMotion || bounced.screenSpace || bounced.surfaceCache || bounced.rayTraced ||
+                           (shadowSettings_.cascadeUpdate == CascadeUpdate::Staggered && sunShadowsHere(view.lighting));
     if (!wantMotionBlur) target.pastViews.clear();
     float jitterX = 0.0f, jitterY = 0.0f;
     uint32_t phase = 0;
@@ -910,13 +915,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.renderHeight = height_;
     // --- moving items (motion vectors): entities whose transform changed since this target's last frame
     std::vector<SceneInstance> prevInstances;
-    findMovingItems(target, items, objectMotion, cameraCut, prevInstances);
+    findMovingItems(target, items, wantMoved, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
     for (const MaterialHandle m : itemMaterials_) markMaterialUsed(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     finishDrawnItems();
-    planShapeMotion(target, frameIndex, objectMotion);
+    planShapeMotion(target, frameIndex, wantMoved);
     planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
