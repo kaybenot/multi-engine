@@ -29,9 +29,16 @@ const std::vector<std::string>& files();
 /// Whether AMD's files are on this computer (nothing is loaded).
 bool installed();
 
+/// The same for Direct3D 12, which frame generation presents with where it can (FsrPresenter.h).
+const Library& direct3DLibrary(std::string* why = nullptr);
+const std::vector<std::string>& direct3DFiles();
+bool direct3DInstalled();
+
 /// How many versions of an effect this device can run (its create descriptor's type).
 uint64_t versions(VulkanContext& context, uint64_t createType);
+#ifndef ME_FSR_DIRECT3D
 VkDeviceContext deviceContext(VulkanContext& context);
+#endif
 const char* resultText(ffxReturnCode_t code);
 /// A texture of the renderer; `state`: FFX_API_RESOURCE_STATE_COMPUTE_READ (ShaderReadOnly) or _UNORDERED_ACCESS (General).
 FfxApiResource resource(VulkanContext& context, const FrameImage& image, uint32_t state);

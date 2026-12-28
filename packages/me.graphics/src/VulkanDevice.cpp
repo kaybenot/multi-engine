@@ -97,6 +97,16 @@ void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     maxLodBias_ = props.limits.maxSamplerLodBias;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;
+    // Mesa's CPU driver (lavapipe, still in its source of December 2026) keeps the count buffer of a draw with a count for the
+    // indirect draws after it that have none: after a count of 0 they draw nothing. There every indirect draw brings a count,
+    // one that limits nothing.
+    if (caps_.drawIndirectCount && driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE) {
+        everyDraw_ = createBuffer({sizeof(uint32_t), rhi::buffer_usage::Indirect, rhi::Memory::Upload, "Count of indirect draws without one"});
+        if (void* count = everyDraw_ ? mapped(everyDraw_) : nullptr) {
+            std::memcpy(count, &maxIndirectDraws_, sizeof(maxIndirectDraws_));
+            flush(everyDraw_, 0, sizeof(maxIndirectDraws_));
+        }
+    }
     if (resourceTables) {
         // the limits count every resource of a pipeline's layout: some are kept for its other sets. Devices with room for
         // few samplers (Metal's argument buffers: about a thousand) do without tables: a game would run out of them.
@@ -1153,13 +1163,90 @@ void VulkanContext::legacyBarrier(VkCommandBuffer cmd, const uint8_t* d) {
 
 // ================================================================================ command lists
 
-void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
+void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) { translate(cmd, list, nullptr); }
+
+// What stays bound from one pass to the next. A command that replaces an earlier one entirely takes it out; the others keep
+// their order, so that binding them again gives the same state.
+void VulkanContext::keepState(rhi::cmd::Op op, const uint8_t* d) {
+    using namespace rhi::cmd;
+    const auto replaces = [&](const RecordedCommand& old) {
+        if (old.op != op) return false;
+        switch (op) {
+            case Op::BindPipeline: return rhi::readCmd<BindPipeline>(d).point == rhi::readCmd<BindPipeline>(old.data).point;
+            case Op::BindSets: {
+                const auto a = rhi::readCmd<BindSets>(d), b = rhi::readCmd<BindSets>(old.data);
+                return a.point == b.point && a.firstSet <= b.firstSet && a.firstSet + a.setCount >= b.firstSet + b.setCount;
+            }
+            case Op::PushConstants: {
+                const auto a = rhi::readCmd<PushConstants>(d), b = rhi::readCmd<PushConstants>(old.data);
+                return a.stages == b.stages && a.offset <= b.offset && a.offset + a.size >= b.offset + b.size;
+            }
+            case Op::BindVertexBuffers: {
+                const auto a = rhi::readCmd<BindVertexBuffers>(d), b = rhi::readCmd<BindVertexBuffers>(old.data);
+                return a.first <= b.first && a.first + a.count >= b.first + b.count;
+            }
+            default: return true;  // the index buffer, the viewport, the scissor: one each
+        }
+    };
+    std::erase_if(boundState_, replaces);
+    boundState_.push_back({op, d});
+}
+
+VkCommandBuffer VulkanContext::translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t* split) {
     using namespace rhi::cmd;
     rhi::CommandList::Reader reader(list);
     Op op;
     const uint8_t* d;
     skipGraphics_ = skipCompute_ = false;
-    while (reader.next(op, d)) {
+    const uint32_t perPart = split ? std::max(1u, (frameWork_ + frameParts_ - 1) / frameParts_) : 0;
+    uint32_t work = 0, inPart = 0;
+    bool rendering = false;
+    size_t next = 0;  // in again_
+    boundState_.clear();
+    again_.clear();
+    for (;;) {
+        if (next < again_.size()) {  // a new part: first what was bound, then the command it begins with
+            op = again_[next].op;
+            d = again_[next++].data;
+        } else {
+            if (!reader.next(op, d)) break;
+            if (split) {
+                switch (op) {
+                    case Op::BindPipeline:
+                    case Op::BindSets:
+                    case Op::PushConstants:
+                    case Op::BindVertexBuffers:
+                    case Op::BindIndexBuffer:
+                    case Op::SetViewport:
+                    case Op::SetScissor: keepState(op, d); break;
+                    case Op::Barrier:
+                    case Op::BeginRendering:
+                    case Op::BeginLabel:
+                        if (!rendering && inPart >= perPart) {
+                            vkEndCommandBuffer(cmd);
+                            cmd = beginPart((*split)++);
+                            inPart = 0;
+                            again_ = boundState_;
+                            again_.push_back({op, d});
+                            next = 0;
+                        }
+                        if (op == Op::BeginRendering) rendering = true, ++inPart, ++work;
+                        if (next < again_.size()) continue;
+                        break;
+                    case Op::EndRendering: rendering = false; break;
+                    case Op::Dispatch:
+                    case Op::DispatchIndirect:
+                    case Op::CopyBuffer:
+                    case Op::CopyBufferToTexture:
+                    case Op::CopyTextureToBuffer:
+                    case Op::CopyTexture:
+                    case Op::BuildBottomLevel:
+                    case Op::BuildTopLevel:
+                    case Op::Native: ++inPart, ++work; break;
+                    default: break;
+                }
+            }
+        }
         switch (op) {
             case Op::BindPipeline: {
                 const auto c = rhi::readCmd<BindPipeline>(d);
@@ -1223,6 +1310,10 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                     for (uint32_t i = 0; i < c.drawCount; ++i) vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, 1, c.stride);
                     break;
                 }
+                if (everyDraw_) {  // (see fillCaps)
+                    vkCmdDrawIndirectCount(cmd, vk(c.buffer), c.offset, vk(everyDraw_), 0, std::min(c.drawCount, maxIndirectDraws_), c.stride);
+                    break;
+                }
                 for (uint32_t i = 0; i < c.drawCount; i += maxIndirectDraws_)
                     vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, std::min(c.drawCount - i, maxIndirectDraws_), c.stride);
                 break;
@@ -1233,6 +1324,10 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
                 if (c.drawCount > 1 && !caps_.multiDrawIndirect) {
                     for (uint32_t i = 0; i < c.drawCount; ++i)
                         vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, 1, c.stride);
+                    break;
+                }
+                if (everyDraw_) {  // (see fillCaps)
+                    vkCmdDrawIndexedIndirectCount(cmd, vk(c.buffer), c.offset, vk(everyDraw_), 0, std::min(c.drawCount, maxIndirectDraws_), c.stride);
                     break;
                 }
                 for (uint32_t i = 0; i < c.drawCount; i += maxIndirectDraws_)
@@ -1493,6 +1588,8 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
             case Op::ObjectTag: break;  // for the Frame Debugger only
         }
     }
+    if (split) frameWork_ = work;
+    return cmd;
 }
 
 }  // namespace me::render

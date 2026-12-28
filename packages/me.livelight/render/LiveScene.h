@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "LiveCarriers.h"
 #include "LiveGround.h"
 #include "LiveTree.h"
 #include "me/render/RendererExtension.h"
@@ -68,6 +69,10 @@ public:
         float radius;
     };
     const std::vector<Moved>& moved() const { return moved_; }
+    /// The objects that moved, and those that belong to a carrier: render space, this frame's (what comes before a build()).
+    const std::vector<LiveCarriers::Body>& bodies() const { return bodies_; }
+    /// Which carrier each object of this view belongs to: after gather(), before build().
+    void carry(const LiveCarriers& carriers);
 
     struct Stats {
         uint32_t instances = 0, meshes = 0, waiting = 0, characters = 0;
@@ -78,6 +83,7 @@ public:
 
 private:
     std::vector<Moved> moved_;
+    std::vector<LiveCarriers::Body> bodies_;
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
@@ -158,6 +164,7 @@ private:
         MeshKey mesh{};
         // what follows
         float radius = 0;  // around its position
+        Vec3 low, high;    // of its mesh, scaled
         float rows[12] = {};
         float color[3] = {};
         Mesh* entry = nullptr;  // of meshes_
@@ -168,6 +175,8 @@ private:
         float distance = 0;
         bool valid = false, posed = false, moves = false, seen = false;
         bool waited = false;  // for its structure, in the last frame
+        float was[6] = {};    // where it was in the last frame, in this one's render space, and its yaw, pitch, roll (when it moves)
+        uint32_t carrier = 0;  // LiveCarriers::carrierOf
     };
     struct Items {
         std::vector<Kept> now, last;  // last: only filled when items changed their places in the list
@@ -175,6 +184,7 @@ private:
         std::unordered_map<uint64_t, uint32_t> byEntity;  // of `last`, made when it is needed
         Vec3 origin;
         uint64_t frame = 0;
+        uint32_t carriers = 0;  // LiveCarriers::version() of Kept::carrier
     };
     struct Look {
         uint64_t frame = 0;

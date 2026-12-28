@@ -11,11 +11,13 @@
 //       app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, ...); });
 //   }
 //   app.shutdown();
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "me/render/Hdr.h"
@@ -71,6 +73,15 @@ public:
     bool init(const AppWindowSettings& settings, std::string* error);
     void shutdown();
 
+    // Before pollEvents(): waits for the GPU as endFrame() would have to, so that the frame is made from input read after
+    // the wait instead of before it. Returns how long it took in milliseconds (0: the GPU was not the limit).
+    double waitForFrame();
+    // Frames are handed to the GPU one at a time: endFrame() waits for the end of the frame before right before it submits
+    // (recording still runs beside the GPU's work). A present needs the GPU for a moment, and with the next frame queued
+    // already it may get it only after that frame: two pictures reach the display together, then none for two frames.
+    // False when the graphics API does not do it. Without effect while a frame generator is active.
+    bool holdSubmits(bool on);
+    WindowBackend::Held held() const;  // the last endFrame()'s wait for that
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);
@@ -163,6 +174,12 @@ private:
     HdrOutput hdrAsked_ = HdrOutput::Off;
     bool hdrDisplayChanged_ = true;  // an event said so: the driver is asked again
     int memorySampleIn_ = 0;
+    void takeGpuTimes();
+    struct SentFrame {
+        uint64_t number = UINT64_MAX;  // rhi::Device::frameNumber()
+        uint64_t frame = 0;            // perf::frames() while it ran
+    };
+    SentFrame sent_[rhi::Device::kFramesInFlight * 2];  // which frame of the statistics the GPU's times belong to
     std::function<bool(const SDL_Event&)> uiFilter_;
     std::function<void()> beforeNewFrame_;
     bool offscreen_ = false;
@@ -183,6 +200,8 @@ private:
     bool uiBackend_ = false;
     bool sdl_ = false;
     bool quit_ = false;
+    std::vector<std::pair<std::chrono::steady_clock::time_point, uint32_t>> shown_;  // when a frame was presented, its pictures: the last half second
+    std::chrono::steady_clock::time_point presented_{};  // when the last picture was handed to the display
 };
 
 // UI textures (Dear ImGui) for code that draws images in windows (previews, thumbnails, UI

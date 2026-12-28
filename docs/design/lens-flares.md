@@ -21,7 +21,7 @@ It runs before temporal anti-aliasing, which then smooths the edges of near thin
 
 ## Lens flares
 
-**Which lights.** Every light with its lux at the camera: the sun after atmosphere and fog, point, spot and area lights from their lumens, distance and direction. Those whose brightest element would show below 1/2000 of white are left out, the rest is sorted and the brightest `maxLights` drawn; the last ones fade towards the first that is left out, so nothing pops.
+**Which lights.** Every light with its lux at the camera: the sun after atmosphere and fog, point, spot and area lights from their lumens, distance and direction. A light whose own `lensFlare` is 0 is left out (since 0.10.1): a fill light stands for no lamp, and a star in empty air gives it away. The default stays on, because most lights are lamps. Those whose brightest element would show below 1/2000 of white are left out, the rest is sorted and the brightest `maxLights` drawn; the last ones fade towards the first that is left out, so nothing pops.
 
 **What covers them.** A compute pass takes 48 depth taps over the light's disk (at least a few pixels) and compares them with a depth in front of the lamp. The result stays on the GPU: the vertex shader of the elements reads it. The usual ways, occlusion queries or reading back, are late by a frame or more and WebGPU has no conditional use of them. Transparent things do not cover.
 

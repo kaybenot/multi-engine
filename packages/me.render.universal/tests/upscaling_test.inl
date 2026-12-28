@@ -81,6 +81,7 @@ struct WatchingGenerator final : VulkanFrameGenerator {
     }
     VkResult present(VulkanContext& context, VkQueue queue, const VkPresentInfoKHR& info) override {
         ++presented;
+        FrameGeneration::instance().shown(1 + (counts.empty() ? 0 : counts.back()));
         return VulkanFrameGenerator::present(context, queue, info);
     }
     std::vector<TemporalFrame> frames;
@@ -404,6 +405,41 @@ void testUpscaling(AppWindow& app, SceneRenderer& scene, const std::string& outP
         CHECK(second.frames[second.frames.size() - 2].frame + 1 == g.frame);
     }
     CHECK(second.presented > 0 && second.markers > 0 && second.swapchains == 1);
+    // a frame sent in many submissions (a generator with a queue of its own gets in between them) is the same picture: what
+    // one pass leaves bound for the next is bound again
+    {
+        VulkanContext& context = *vulkanContext(device);
+        QualityLevel q = native;
+        q.antiAliasing = AntiAliasing::None;
+        const auto picture = [&](uint32_t parts) {
+            context.setFrameParts(parts);
+            for (int i = 0; i < 3; ++i) {  // (the first one counts the work the next ones divide)
+                x = -0.1f;
+                show(q, 1);
+            }
+            device.waitIdle();
+            return readback(device, scene.colorImage(), W, H);
+        };
+        const Image whole = picture(0);
+        CHECK(context.lastFrameParts() == 1);
+        const Image parts = picture(8);
+        std::printf("  a frame in %u submissions\n", context.lastFrameParts());
+        CHECK(context.lastFrameParts() > 3 && context.lastFrameParts() <= 9);
+        int most = 0;  // (the noise that hides banding changes from frame to frame)
+        for (size_t i = 0; i < whole.rgba.size(); ++i) most = std::max(most, std::abs(whole.rgba[i] - parts.rgba[i]));
+        CHECK(most <= 2);
+        context.setFrameParts(0);
+    }
+    // the statistic of what the display gets counts the new frames too: here four pictures for every drawn frame
+    const auto shownPerDrawn = [&](uint32_t frames) {
+        const auto start = std::chrono::steady_clock::now();
+        double seconds = 0;
+        int drawn = 0;
+        for (; seconds < 0.8; ++drawn, seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()) show(native, frames);
+        return perf::current(perf::id(perf::Stat::ShownFps)) * seconds / drawn;
+    };
+    const double four = shownPerDrawn(3);
+    CHECK(four > 2.5 && four < 6.0);  // (frames differ in length: the statistic looks at the last half second)
     // HDR turned on and off while frames are generated, at the window's resolution and under it: the pictures handed over fit the
     // frame and can be copied (a generator that presents through another API does that)
     HdrState hdr;
@@ -431,6 +467,8 @@ void testUpscaling(AppWindow& app, SceneRenderer& scene, const std::string& outP
     show(native, 0);
     show(native, 0);
     CHECK(generation.active() == nullptr && second.frames.size() == prepared && second.swapchains == 0);
+    const double one = shownPerDrawn(0);
+    CHECK(one > 0.6 && one < 1.5);
     // a generator whose swapchain cannot be made: the game goes on without it, and it is not asked every frame
     second.broken = true;
     second.attempts = 0;

@@ -59,6 +59,45 @@ void testLampLight() {
     CHECK(std::abs(up - down) < 1e-4f && std::abs(up - std::exp(-0.15f)) < 1e-3f);
 }
 
+// The lights' own switch: on in new lights and in scenes saved without it; off, no flare whatever a LensFlare component says.
+void testLightsWithoutFlare() {
+    std::printf("lights without a lens flare\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    const auto entity = [&] {
+        const EntityId e = world.create();
+        world.add<Transform>(e);
+        return e;
+    };
+    const EntityId sun = entity(), second = entity(), point = entity(), spot = entity(), area = entity();
+    world.add<DirectionalLight>(sun);
+    world.add<DirectionalLight>(second);
+    world.add<PointLight>(point);
+    world.add<SpotLight>(spot);
+    world.add<AreaLight>(area);
+    SceneLighting l;
+    const auto flares = [&](bool sunShows, bool othersShow) {
+        collectLighting(world, l, nullptr);
+        const auto shows = [](const LightFlare& f) { return !f.set || f.intensity > 0.0f; };
+        CHECK(shows(l.sunFlare) == sunShows && l.lights.size() == 4);
+        for (const SceneLight& light : l.lights) CHECK(shows(light.flare) == othersShow);
+    };
+    flares(true, true);
+    world.get<PointLight>(point)->lensFlare = 0;
+    world.get<SpotLight>(spot)->lensFlare = 0;
+    world.get<AreaLight>(area)->lensFlare = 0;
+    world.get<DirectionalLight>(second)->lensFlare = 0;
+    flares(true, false);
+    world.add<LensFlare>(point)->intensity = 2.0f;
+    flares(true, false);
+    world.get<DirectionalLight>(sun)->lensFlare = 0;
+    flares(false, false);
+}
+
 void testLensLight(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("light shafts and lens flares\n");
     constexpr uint64_t kDot = 0x1e45'0001ull, kOwnLook = 0x1e45'0002ull;
@@ -382,6 +421,11 @@ void testLensCameras(AppWindow& app, SceneRenderer& scene, const std::string& ou
     std::printf("  brighter: %.2f where the lamp is seen, %.2f where it is not, %.2f in the render texture\n", left, right, texture);
     CHECK(left > 0.5 && std::abs(right) < 0.01 && texture > 0.5);
     world.get<LensFlare>(lamp)->intensity = 0.0f;
+    CHECK(std::abs(added(before, draw(monitor), 0, W)) < 0.01);
+    // the light's own switch: none, though the component wants one
+    world.get<LensFlare>(lamp)->intensity = 1.0f;
+    CHECK(added(before, draw(monitor), 0, W / 2) > 0.5);
+    world.get<PointLight>(lamp)->lensFlare = 0;
     CHECK(std::abs(added(before, draw(monitor), 0, W)) < 0.01);
     app.device().waitIdle();
     frame.dropGameView();

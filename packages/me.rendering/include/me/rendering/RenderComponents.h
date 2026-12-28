@@ -91,6 +91,7 @@ struct DirectionalLight {
     uint32_t mode = 0;            // LightMode
     float cookieSize = 10.0f;     // meters: the cookie repeats every so far
     uint64_t cookie = 0;          // AssetId of a texture: a pattern over the light (leaves, clouds, a grating); it moves with the entity
+    uint32_t lensFlare = 1;       // 0: never a lens flare
 };
 
 // Local lights. Their Transform places them (position; spot and area lights shine along the
@@ -101,6 +102,8 @@ struct DirectionalLight {
 // Unlike the sun they are ordinary positioned entities: clients receive them by distance.
 // Shadows are off by default: a shadow-casting point or area light renders the scene 6 times
 // (a spot light once) whenever something in its range changes.
+// Where a volume has the Lens Flare effect on, every light shows one, the sun too. `lensFlare` = 0 takes it from a light that
+// stands for no lamp; how a light's flare looks is the LensFlare component's.
 struct PointLight {
     uint32_t color = 0xFFFFFFFF;  // RGBA8 (sRGB)
     float intensity = 1000000.0f; // lumens
@@ -109,6 +112,7 @@ struct PointLight {
     float shadowStrength = 1.0f;
     uint32_t mode = 0;            // LightMode
     uint64_t cookie = 0;          // AssetId of a texture: a panorama around the light, or an .ies light profile (its lamp hangs along the entity's -Y)
+    uint32_t lensFlare = 1;       // 0: never a lens flare (a light without a lamp, that only brightens a place)
 };
 
 struct SpotLight {
@@ -121,6 +125,7 @@ struct SpotLight {
     float shadowStrength = 1.0f;
     uint32_t mode = 0;            // LightMode
     uint64_t cookie = 0;          // AssetId of a texture: a picture over the cone, or an .ies light profile around the forward axis
+    uint32_t lensFlare = 1;       // 0: never a lens flare
 };
 
 enum class AreaShape : uint32_t { Rectangle = 0, Disc = 1 };
@@ -137,6 +142,7 @@ struct AreaLight {
     uint32_t castShadows = 0;     // shadows from the light's center (like a point light)
     float shadowStrength = 1.0f;
     uint32_t mode = 0;            // LightMode
+    uint32_t lensFlare = 1;       // 0: never a lens flare
 };
 
 // How a bake of the scene's light treats an entity. Without it: every Static entity with a model is baked with a lightmap,
@@ -322,7 +328,7 @@ struct Decal {
 };
 
 /// Next to a light: how the Lens Flare effect of volumes shows it (docs/design/lens-flares.md). Works also where the effect
-/// is set to lights with this component only.
+/// is set to lights with this component only. The light's own `lensFlare` = 0 wins over it.
 struct LensFlare {
     float intensity = 1.0f;  // a multiplier; 0: this light shows none (a light that only fills a room)
     float size = 0.1f;       // meters: how big the lamp is. The flare fades while something covers this much of it (directional lights: not used)

@@ -13,7 +13,7 @@ static const uint MEMORY_RAYS = 64;
 static const uint MEMORY_CYCLE = 32;    // turns after which a probe's rays are the same again. The light it shows is the mean of a whole
                                         // cycle, which does not change while nothing in the scene does
 static const float MEMORY_TURNS = 256.0;  // counted at most: how far a probe sees is averaged over as many
-static const float MEMORY_QUICK = 4.0;  // turns of the averages that notice a change of the light
+static const float MEMORY_CHANGED = 2.0;  // turns in a row that find another light than a cycle ago: then it is measured anew
 struct MemoryRay
 {
     float3 light;  // YCoCg, nits
@@ -41,14 +41,25 @@ float3 memoryDirection(uint i, uint seed)
     return float3(cos(around) * r, z, sin(around) * r);
 }
 
+// Where a probe is, in render space.
+float3 memoryPlace(int3 cell, int level)
+{
+    const float3 at = (float3(cell) + 0.5) * meMemorySize(level);
+    return level == ME_MEMORY_HOME ? meMemoryFromHome(at) : at - meFrame.lightMemory.xyz;
+}
+
 // The light other surfaces send to a surface: one of the eight probes around it, picked by how near they are, that sees the place.
 float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
 {
-    for (int level = 0; level < ME_MEMORY_LEVELS; ++level)
+    const float3 atHome = meMemoryToHome(p);
+    for (int k = meMemoryInHome(atHome) > 0.0 ? -1 : 0; k < ME_MEMORY_HOME; ++k)
     {
-        const float size = meFrame.lightMemory.w * float(1 << level);
-        const float3 at = (p + n * (0.25 * size) + meFrame.lightMemory.xyz) / size - 0.5;
-        const float3 first = meFrame.lightMemoryCorner[level].xyz;
+        const bool home = k < 0;
+        const int level = home ? ME_MEMORY_HOME : k;
+        const float size = meMemorySize(level);
+        const float3 here = home ? atHome : p + meFrame.lightMemory.xyz, facing = home ? meMemoryTurnHome(n) : n;
+        const float3 at = (here + facing * (0.25 * size)) / size - 0.5;
+        const float3 first = home ? meFrame.lightMemoryHome[5].xyz : meFrame.lightMemoryCorner[level].xyz;
         if (any(at < first) || any(at > first + float(ME_MEMORY_PROBES - 1)))
             continue;
         const int3 base = int3(floor(at));
@@ -58,11 +69,11 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
         {
             const int3 o = int3(i & 1, (i >> 1) & 1, i >> 2);
             const float3 t = select(o == 1, f, 1.0 - f);
-            const float3 to = (float3(base + o) + 0.5) * size - meFrame.lightMemory.xyz - p;
-            weight[i] = t.x * t.y * t.z * saturate(2.0 * dot(to, n) / size + 0.2) * probeGrid[meMemoryProbeTexel(base + o, level, 1)].w;
+            const float3 to = (float3(base + o) + 0.5) * size - here;
+            weight[i] = t.x * t.y * t.z * saturate(2.0 * dot(to, facing) / size + 0.2) * probeGrid[meMemoryProbeTexel(base + o, level, 1)].w;
             all += weight[i];
         }
-        for (int k = 0; k < 3 && all > 1e-4; ++k)
+        for (int tries = 0; tries < 3 && all > 1e-4; ++tries)
         {
             float pick = random.next() * all;
             int taken = 0;
@@ -76,7 +87,7 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
                     break;
             }
             const int3 cell = base + int3(taken & 1, (taken >> 1) & 1, taken >> 2);
-            if (liveClear(p, (float3(cell) + 0.5) * size - meFrame.lightMemory.xyz))
+            if (liveClear(p, memoryPlace(cell, level)))
             {
                 const float4 light = probeGrid[meMemoryProbeTexel(cell, level, 0)];
                 const float2 chroma = probeGrid[meMemoryProbeTexel(cell, level, 1)].xy;
@@ -95,17 +106,33 @@ float3 memoryBounced(float3 p, float3 n, inout LiveRandom random)
 [numthreads(64, 1, 1)]
 void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
 {
-    const uint index = group.x * 8u + (lp.table.z & 7u);
+    const uint index = group.x;
     const int side = ME_MEMORY_PROBES;
     const int3 place = int3(int(index) % side, (int(index) / side) % side, (int(index) / (side * side)) % side);
     const int level = int(index) / (side * side * side);
-    const int3 corner = int3(round(meFrame.lightMemoryCorner[level].xyz));
+    const bool home = level == ME_MEMORY_HOME;
+    const int3 corner = int3(round(home ? meFrame.lightMemoryHome[5].xyz : meFrame.lightMemoryCorner[level].xyz));
     const int3 cell = corner + ((place - corner) & (side - 1));
+    const float size = meMemorySize(level);
+    if (home)  // only what something in the car or beside its walls asks for
+    {
+        const float3 middle = (float3(cell) + 0.5) * size, beside = 1.3 * size;
+        if (size <= 0.0 || any(middle < meFrame.lightMemoryHome[3].xyz - beside) || any(middle > meFrame.lightMemoryHome[4].xyz + beside))
+            return;
+    }
     const int3 at = meMemoryProbeTexel(cell, level, 0), part = int3(0, 0, ME_MEMORY_PROBES * ME_MEMORY_LEVELS);
+    // An eighth of the probes has its turn in a frame. One that is new has it in every frame until its cycle is whole: in half a second
+    // instead of four it knows all the light it will ever find, before anyone has stopped to look at it.
+    const float met = probeGrid[at + 2 * part].z;
+    // Only for what shines through leaves and curtains (rays of their own find the light in front) a quarter of the probes that know their
+    // light is enough. New and changed ones do not wait there either.
+    // The few that ride along have it every other frame: around them everything changes, and all they show is an average over the way.
+    const uint turnOf = meFrame.lightMemoryCorner[0].w > 0.5 ? 31u : home ? 1u : 7u;
+    if (met >= float(MEMORY_CYCLE) && (index & turnOf) != (lp.table.z & turnOf))
+        return;
     memoryTurn = min(uint(max(probeGrid[at + 2 * part].w, 0.0) + 0.5), MEMORY_CYCLE - 1u);
-    const float size = meFrame.lightMemory.w * float(1 << level);
     const uint seed = liveHash(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ uint(cell.z) * 83492791u ^ uint(level) * 977u);
-    const float3 from = (float3(cell) + 0.5) * size - meFrame.lightMemory.xyz, direction = memoryDirection(thread, seed);
+    const float3 from = memoryPlace(cell, level), direction = memoryDirection(thread, seed);
 
     MemoryRay ray;
     ray.light = 0.0;
@@ -142,7 +169,9 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     const float turns = gTurns;
     // how far it sees: a texel for each thread, from the rays around its direction
     const int2 texel = int2(thread % uint(ME_MEMORY_OCTA), thread / uint(ME_MEMORY_OCTA));
-    const float3 toward = meOctDecode((float2(texel) + 0.5) / float(ME_MEMORY_OCTA));
+    float3 toward = meOctDecode((float2(texel) + 0.5) / float(ME_MEMORY_OCTA));
+    if (home)
+        toward = meMemoryTurnBack(toward);
     float3 seen = 0.0;
     for (uint j = 0; j < MEMORY_RAYS; ++j)
     {
@@ -159,7 +188,7 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         return;
     float4 light = 0.0;
     float2 chroma = 0.0;
-    float sky = 0.0, inside = 0.0;
+    float sky = 0.0, inside = 0.0, under = 0.0;
     for (uint i = 0; i < MEMORY_RAYS; ++i)
     {
         const float4 basis = float4(0.282095, 0.488603 * memoryDirection(i, seed)) * (4.0 * LIVE_PI / float(MEMORY_RAYS));
@@ -167,10 +196,14 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
         chroma += gMemory[i].light.yz * basis.x;
         sky += gMemory[i].sky / float(MEMORY_RAYS);
         inside += gMemory[i].inside / float(MEMORY_RAYS);
+        under += memoryDirection(i, seed).y < -0.2 ? gMemory[i].sky / (0.4 * float(MEMORY_RAYS)) : 0.0;
     }
-    float4 about = float4(chroma, sky, clamp(1.0 - 4.0 * inside, 0.001, 1.0));
-    // Turns since the light was last another one; y, z: the light of the last few turns, and what the same rays found a cycle ago.
-    const float3 watched = probeGrid[at + 2 * part].xyz;
+    // One that sees the sky beneath it is under the ground or beyond the edge of the world: as bright as day, and beside the thin floor of a
+    // hall it lit up the foot of every wall. It counts only where there is no other.
+    const float valid = clamp(1.0 - 4.0 * inside, 0.001, 1.0) * lerp(1.0, 0.002, smoothstep(0.2, 0.5, under));
+    float4 about = float4(chroma, sky, valid);
+    // How many turns in a row the same rays found more light (or less: below 0) than a cycle ago.
+    const float watched = probeGrid[at + 2 * part].y;
     const uint turn = memoryTurn;
     const float cycle = float(MEMORY_CYCLE);
     const float ago = turns >= cycle ? probeDistances[memoryKept(cell, level, turn, 0)].x : light.x;
@@ -178,19 +211,33 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     about = clamp(about, -60000.0, 60000.0);
     probeDistances[memoryKept(cell, level, turn, 0)] = light;
     probeDistances[memoryKept(cell, level, turn, 1)] = about;
-    const float share = 1.0 / min(turns + 1.0, MEMORY_QUICK);
-    const float quick = turns > 0.0 ? lerp(watched.y, light.x, share) : light.x, before = turns > 0.0 ? lerp(watched.z, ago, share) : light.x;
-    float counted = turns + 1.0;
-    if (turns >= cycle && abs(quick - before) > 0.2 * max(quick, before))
-        counted = MEMORY_QUICK;  // a lamp switched, a door opened: what was found before counts no more
+    // A lamp switched, a door opened: turn after turn finds more light than the same rays did a cycle ago, or less. The probe then has a turn
+    // in every frame, as a new one, until all of its cycle has seen the light as it is now. What it shows is never anything else than what
+    // its rays found. (Once the mean was thrown away: a few turns are a poor guess where one ray in hundreds brings most of the light, and a
+    // wall lit up in an instant. Then the older turns were scaled by the change: compared with the next ones, they were a change again, and
+    // the light of a hall pulsed for ever, once in a cycle.)
+    float counted = turns + 1.0, changed = 0.0, had = min(met + 1.0, cycle);
+    if (turns >= cycle && abs(light.x - ago) > 0.2 * max(light.x, ago))
+        changed = light.x > ago ? max(watched, 0.0) + 1.0 : min(watched, 0.0) - 1.0;
+    if (abs(changed) >= MEMORY_CHANGED && met >= cycle)
+    {
+        had = 0.0;
+        changed = 0.0;
+        counted = min(counted, 1.5 * cycle);  // (how far it sees follows faster as well)
+    }
     if (counted > cycle)
     {
+        const float4 shown = probeGrid[at], shownAbout = probeGrid[at + part];
         light = about = 0.0;
         for (uint k = 0; k < MEMORY_CYCLE; ++k)
         {
             light += probeDistances[memoryKept(cell, level, k, 0)] / cycle;
             about += probeDistances[memoryKept(cell, level, k, 1)] / cycle;
         }
+        // Towards it bit by bit: the first whole cycle can lie far from what was shown, and in one step a wall would light up at once.
+        const float rate = 0.2;
+        light = lerp(shown, light, rate);
+        about = lerp(shownAbout, about, rate);
     }
     else if (turns > 0.0)
     {
@@ -201,5 +248,5 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     }
     probeGrid[at] = light;
     probeGrid[at + part] = about;
-    probeGrid[at + 2 * part] = float4(min(counted, MEMORY_TURNS), quick, before, float((turn + 1u) % MEMORY_CYCLE));
+    probeGrid[at + 2 * part] = float4(min(counted, MEMORY_TURNS), changed, had, float((turn + 1u) % MEMORY_CYCLE));
 }

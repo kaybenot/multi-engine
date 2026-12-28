@@ -1,7 +1,9 @@
 #pragma once
 // AMD FSR Frame Generation: AMD's library stands in for the window's swapchain and shows a new frame before every drawn
-// one (me/render/FrameGeneration.h, VulkanAddon.h).
+// one (me/render/FrameGeneration.h, VulkanAddon.h). On Direct3D 12 where the driver shares pictures with it
+// (FsrPresenter.h), else with AMD's swapchain for Vulkan.
 #include <atomic>
+#include <memory>
 #include <string>
 
 #include "FsrLibrary.h"
@@ -9,8 +11,13 @@
 
 namespace me::render::fsr {
 
+class FsrPresenter;
+
 class FsrFrameGenerator final : public VulkanFrameGenerator {
 public:
+    FsrFrameGenerator();
+    ~FsrFrameGenerator() override;
+    static void requestDevice(VulkanDeviceRequest& request);
     const char* id() const override { return "fsr"; }
     const char* name() const override { return "FSR Frame Generation"; }
     bool available(rhi::Device& device, std::string* reason) override;
@@ -35,12 +42,15 @@ private:
     void configure(bool on, const FfxApiResource& picture);
     static VkResult submitShared(uint32_t count, const VkSubmitInfo* submits, VkFence fence);
 
+    std::unique_ptr<FsrPresenter> direct3D_;  // presents through Direct3D 12; null: through Vulkan, with what follows
+    bool useDirect3D_ = false;                // it can, on the device last asked about
     ffxContext swapchainContext_ = nullptr;  // AMD's swapchain
     ffxContext generator_ = nullptr;         // what makes the frames
     ffxQueryDescSwapchainReplacementFunctionsVK functions_{};
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkSwapchainCreateInfoKHR info_{};
     uint32_t maxRenderWidth_ = 0, maxRenderHeight_ = 0;
+    uint64_t presents_ = 0;    // of AMD's swapchain, when last asked
     uint64_t frame_ = 0;       // AMD's frame number: one more for every prepared frame
     bool prepared_ = false;    // the frame about to be presented has what new frames are made of
     bool on_ = false;          // configured to generate

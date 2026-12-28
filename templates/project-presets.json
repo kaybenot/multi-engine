@@ -1,0 +1,58 @@
+{
+  "presets": [
+    {
+      "id": "standard",
+      "name": "Most 3D games",
+      "what": "Balanced for most 3D games: forward lighting, soft and steady edges (TAA), quality levels from Low to Ultra.",
+      "when": "Mixed or not decided yet. Also open worlds of terrain, grass and water, which gain nothing from deferred lighting."
+    },
+    {
+      "id": "realistic",
+      "name": "Realistic and detailed",
+      "what": "For realistic scenes on desktop graphics cards: deferred lighting, light that bounces between surfaces, contact shadows.",
+      "when": "Dense models, many plants, curtains or lamps, interiors with realistic light. Not for browsers or weak computers. Deferred lighting saves 3 to 7 ms at 1440p on an RTX 3070 in a hall full of plants and curtains and costs up to 0.3 ms in a plain scene; with MSAA it is mostly slower, so keep TAA. The bounced light (surface cache) is the expensive part, a few ms: turn it off in the volume profiles when the game does not need it.",
+      "packages": {"me.render.deferred": true},
+      "settings": {
+        "Rendering": {
+          "renderPath": "deferred",
+          "shadows": {"contactShadows": {"enabled": true}}
+        }
+      },
+      "files": {
+        "Assets/Volumes/Day.volume": {"effects": {"surfaceCache": {"enabled": true}}},
+        "Assets/Volumes/Sunset.volume": {"effects": {"surfaceCache": {"enabled": true}}},
+        "Assets/Volumes/Night.volume": {"effects": {"surfaceCache": {"enabled": true}}},
+        "Assets/Volumes/Interior.volume": {"effects": {"surfaceCache": {"enabled": true}}}
+      }
+    },
+    {
+      "id": "stylized",
+      "name": "Stylized or low-poly",
+      "what": "For clean shapes and simple colors: forward lighting and sharp edges that do not blur in motion (MSAA).",
+      "when": "Low-poly, cartoon and similar looks with simple geometry. MSAA does not calm shimmer inside surfaces or cut-out leaves: with fine textures or many plants take standard (TAA).",
+      "settings": {
+        "Rendering": {
+          "renderPath": "clusteredForward",
+          "qualityLevels": {
+            "Medium": {"antiAliasing": "msaa2"},
+            "High": {"antiAliasing": "msaa4"},
+            "Ultra": {"antiAliasing": "msaa4"}
+          }
+        }
+      }
+    },
+    {
+      "id": "light",
+      "name": "Browser and weak computers",
+      "what": "For games in a browser, laptops and old computers: starts with the quality level Medium, cheaper shadows over a shorter distance.",
+      "when": "The game must run in a browser or without a real graphics card. The desktop then looks closer to the browser too, which has at most 2 sun shadow cascades. Forward lighting: in browsers deferred lighting lacks the patterns of lamps.",
+      "settings": {
+        "Rendering": {
+          "renderPath": "clusteredForward",
+          "defaultQuality": 1,
+          "shadows": {"cascadeCount": 2, "cascadeResolution": 1024, "distance": 80, "atlasSize": 2048, "maxLocalShadows": 8}
+        }
+      }
+    }
+  ]
+}

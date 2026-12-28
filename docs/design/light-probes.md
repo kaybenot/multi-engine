@@ -47,8 +47,10 @@ Three textures in the frame set (bindings 26 to 28): a table (RGBA32F: cells, vo
 **Probes at walls and in them.**
 
 - A probe closer to a surface than 0.2 cells is measured a little off it. A wall 2 cm away is a cliff between two texels: which side a place is on was lost there, and corners of rooms showed bright dots.
-- A probe inside a wall takes the light of its neighbours, so that filtered cells may read it. If those stand on both sides of the wall its cells are guarded, and it is asked last.
-- Surfaces ask from 0.2 cells in front of them.
+- A probe inside a wall takes the light of its neighbours, so that filtered cells may read it. If those stand on both sides of the wall, or are not alike (the brightest has over four times the light of the darkest, for the lamps or any light of the day), its cells are guarded, and it is asked last. Around a pillar or beside an arch the probes of the sunlit and of the shaded side see each other past it: their mixture inside the pillar made the shaded side up to 16 times too bright.
+- Surfaces ask from 0.2 cells in front of them, and from 0.3 cells nearer to the camera (at most half the way). What the camera sees has free air before it: that tells the sides of a curtain or a leaf apart where the normals of its folds point to both. Places that a ray met are asked without it.
+- "In front of" goes by the surface's shape (`mePlaceNormal`): a normal map bends it by 11 degrees at most, and only the direction of the light uses the whole bump.
+- What shines through leaves and cloth is asked for behind them: along the shape's normal turned round, and away from the camera. With the bumped normal and the step towards the camera both, single threads of a curtain took it from the wrong side: 5 stops between neighbours, like torn foil (`testWoven`).
 
 ## 5. Measured
 
@@ -63,7 +65,22 @@ A house of 8 x 6 m with outer walls of 10 cm and an inner one of 5 cm, light of 
 
 - The house takes 227 KB at 1 m (1183 places) and 846 KB at 0.6 m.
 - The picture that is drawn matches the same lookup on the CPU to 0.005 (forward, deferred, 3000 km from the origin and turned).
+- Probes whose light is still uncertain (*Noise*, 5 %) get 4 times and then 16 times as many paths (*Most Samples*). A probe that found no light knows nothing of its error, so the errors of its neighbours count too. What is uncertain after that leans on the probes it sees, the more its error is of how much they differ.
 - Paths per probe: with 512 neighbouring probes differ visibly (blotches on plain walls), with 4096 they do not. On an RTX 3070, 6076 probes took 3.3 s with 4096 and 11.8 s with 32768 (the editor at 120 frames/s), so 4096 is the default. The time on the card grows with the paths, but the bake keeps to its portion of every frame, shows the time that is left and can be cancelled.
+
+### Against the path tracer: Intel Sponza at noon
+
+14 258 probes every 1 m, followDay, places of the photorealistic demo without ambient occlusion. Stops from the path tracer: middle, mean of the darkest and of the brightest tenth of the picture (blocks of 4 x 4 pixels out of the sun).
+
+| Place | Before (128 day samples, 16 suns) | Now (512, up to 16 times as many, the sun of the bake) |
+|---|---|---|
+| arcade | +0.44, -1.39, +2.11 | +0.38, -0.54, +1.69 |
+| aisle with curtains | +0.81, -1.14, +3.83 | +0.14, -0.69, +2.15 |
+| gallery | +0.17, -1.41, +1.48 | +0.18, -0.83, +1.28 |
+| under the tree | +0.78, -2.33, +5.37 | +0.30, -1.87, +2.77 |
+| a door deep inside | +0.02, -3.76, +3.01 | +0.16, -0.93, +1.52 |
+
+What is left on folds and leaves is not a leak: with exact rays from every place to its probes it stays the same. A fold is darker than the probe a meter in front of it, which is the part of ambient occlusion and screen-space GI. The test `testCurtain` holds a curtain between sun and shade and a dark dead end against the path tracer, spot by spot.
 
 ## 6. The bake
 

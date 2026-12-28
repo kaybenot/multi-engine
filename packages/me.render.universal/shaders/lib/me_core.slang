@@ -98,7 +98,11 @@ struct MEFrame
     float4 lightPatterns;    // x = pixels along a side of the decals' maps, y = their last mip
     // the memory of light of screen-space global illumination (me_lightmemory.slang; binding 39), for leaves
     float4 lightMemory;      // xyz = its grid space - render space, w = from probe to probe in the first level (m; 0: there is none)
-    float4 lightMemoryCorner[3]; // xyz = each level's first probe
+    float4 lightMemoryCorner[3]; // xyz = each level's first probe; [0].w = 1: only for what shines through (rays find the light in front)
+    // the level that rides along with what the camera is in or beside, a car or a train: [0..2] = render space -> its own space (rows, m),
+    // [3] xyz = lower end of what is in it, w = how much it counts, [4] xyz = upper end, w = from probe to probe (0: there is none),
+    // [5] xyz = its first probe
+    float4 lightMemoryHome[6];
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

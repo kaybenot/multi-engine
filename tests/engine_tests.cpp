@@ -28,10 +28,12 @@
 #include "me/assets/Scene.h"
 #include "me/core/EngineVersion.h"
 #include "me/core/FrameLimiter.h"
+#include "me/core/FramePacer.h"
 #include "me/core/Hash.h"
 #include "me/core/Input.h"
 #include "me/core/InputControls.h"
 #include "me/core/Log.h"
+#include "me/core/FrameReport.h"
 #include "me/core/Performance.h"
 #include "me/core/PortableMath.h"
 #include "me/net/BitStream.h"
@@ -6142,6 +6144,72 @@ static void testFuturePackageMetric() {
     CHECK(!c.frames.empty() && c.counter(c.frames.back(), static_cast<uint32_t>(n)) >= 10);
 }
 
+static void testFrameReport() {
+    const auto near = [](float a, double b) { return std::abs(a - b) < 1e-3; };
+    // a value that comes late goes to its own frame, the others keep theirs
+    const perf::MetricId late = perf::metric("Test: late", perf::Unit::Milliseconds, perf::Kind::Value, "Tests");
+    const uint64_t first = perf::frames();
+    for (int i = 0; i < 6; ++i) {
+        if (i >= 2) perf::setPast(late, first + static_cast<uint64_t>(i) - 2, 10.0 + i - 2);  // two frames later, as the GPU's times
+        perf::frame();
+    }
+    for (uint32_t i = 0; i < 4; ++i) CHECK(perf::valueAt(late, first + i) == 10.0f + static_cast<float>(i));
+    CHECK(perf::value(late) == 13.0f);                   // the last one known
+    CHECK(perf::valueAt(late, perf::frames()) == 0.0f);  // the frame now running has none
+    perf::setPast(late, first + 5000, 99.0);             // a frame that never was: only the value from now on
+    CHECK(perf::valueAt(late, first + 3) == 13.0f && perf::current(late) == 99.0);
+    CHECK(first == 0 || perf::valueAt(late, first - 1) == 0.0f);  // before the metric existed
+
+    // the statistics of real frames in parts: they make up the frame
+    for (int i = 0; i < 10; ++i) {
+        busyWait(1.0);
+        perf::add(perf::Stat::CpuRender, 0.25);
+        perf::add(perf::Stat::WaitGpu, 0.5);
+        perf::frame();
+    }
+    perf::FrameParts parts[5];
+    CHECK(perf::frameParts(parts) == 5);
+    for (int i = 0; i < 5; ++i) {
+        const uint64_t f = perf::frames() - 3 - 5 + static_cast<uint64_t>(i);
+        CHECK(near(parts[i].draw, 0.25) && near(parts[i].waitGpu, 0.5) && near(parts[i].frame(), perf::valueAt(perf::Stat::FrameTime, f)));
+    }
+
+    // what limits the frame rate
+    const auto of = [](float game, float waitGpu, float waitDisplay, float waitLimit, float gpu, float idle) {
+        perf::FrameParts p;
+        p.game = game;
+        p.waitGpu = waitGpu;
+        p.waitDisplay = waitDisplay;
+        p.waitLimit = waitLimit;
+        p.gpuScene = gpu;
+        p.gpuIdle = idle;
+        const perf::FrameParts same[3] = {p, p, p};
+        return perf::frameReport(same);
+    };
+    using Limit = perf::FrameLimit;
+    CHECK(of(1.5f, 15, 0, 0, 16.3f, 0.2f).limit == Limit::Gpu);
+    CHECK(of(16, 0, 0, 0, 5, 11).limit == Limit::Cpu);
+    CHECK(of(1, 0, 15, 0, 5, 11).limit == Limit::Display);
+    CHECK(of(1, 0, 0, 15, 5, 11).limit == Limit::FrameRate);
+    CHECK(of(1, 15, 0, 0, 0, 0).limit == Limit::Gpu);  // without GPU times (WebGPU): from the wait
+    const perf::FrameReport lost = of(1.2f, 17.8f, 0, 0, 16.6f, 2.4f);
+    CHECK(lost.limit == Limit::Neither && near(lost.frameMs, 19) && perf::frameLimitText(lost).find("2.4 ms") != std::string::npos);
+    CHECK(perf::frameReport({}).limit == Limit::Unknown && perf::frameLimitText({}).empty());
+
+    // frames in turns of 5 and 15 ms: the average hides it, the report does not
+    perf::FrameParts turns[10];
+    for (int i = 0; i < 10; ++i) {
+        turns[i].game = i % 2 ? 15.0f : 5.0f;
+        turns[i].motionError = i % 2 ? 4.0f : -4.0f;
+        turns[i].present = i % 2 ? 20.0f : 4.0f;  // the pictures come in pairs
+    }
+    const perf::FrameReport uneven = perf::frameReport(turns);
+    CHECK(near(uneven.frameMs, 10) && near(uneven.unevenMs, 10) && near(uneven.longestMs, 15) && near(uneven.motionMs, 4) && near(uneven.motionMostMs, 4));
+    CHECK(near(uneven.average.present, 12) && near(uneven.presentUnevenMs, 16));
+    // a card that is busy nearly all the time is the limit, whatever the main thread waited for
+    CHECK(of(1, 0, 15, 0, 15, 1).limit == Limit::Gpu);
+}
+
 static void testPerformance() {
     namespace fs = std::filesystem;
     // built-in statistics have their fixed ids and names
@@ -9153,6 +9221,62 @@ static void testDisplayPrefs() {
     CHECK(frameRateLimit() == 0);
 }
 
+// The pacer against a made-up GPU: a frame's GPU time swings around `gpu`, the CPU needs `cpu` from the input to the submit.
+static void testFramePacer() {
+    constexpr int64_t kMs = 1'000'000;
+    struct Result { double frame = 0, delay = 0; };  // the average frame time and input to picture, ms
+    auto run = [](bool paced, int64_t gpu, int64_t cpu, int64_t swing) {
+        FramePacer pacer;
+        constexpr int kFrames = 4000, kWarm = 400;
+        int64_t now = 0, gpuFree = 0, end[2] = {}, input = 0, from = 0;
+        double sum = 0;
+        for (int i = 0; i < kFrames; ++i) {
+            const int64_t blocked = std::max<int64_t>(end[i % 2] - now, 0);
+            now += blocked;
+            if (paced) now += pacer.delay(blocked);
+            if (i == kWarm) from = now;
+            input = now;
+            now += cpu;
+            gpuFree = std::max(gpuFree, now) + gpu + (i * 7919 % 201 - 100) * swing / 100;
+            end[i % 2] = gpuFree;
+            if (i >= kWarm) sum += static_cast<double>(gpuFree - input) * 1e-6;
+        }
+        return Result{static_cast<double>(now - from) * 1e-6 / (kFrames - kWarm), sum / (kFrames - kWarm)};
+    };
+    for (const int64_t gpu : {4 * kMs, 14 * kMs, 33 * kMs}) {
+        const Result plain = run(false, gpu, kMs, kMs), paced = run(true, gpu, kMs, kMs);
+        CHECK(paced.frame < plain.frame * 1.02);                                // no frames are lost
+        CHECK(paced.delay < plain.delay - static_cast<double>(gpu) * 1e-6 + 4.5);  // about a whole GPU frame less
+    }
+    const Result slowCpu = run(true, 5 * kMs, 12 * kMs, kMs);  // the CPU is the limit: nothing sleeps
+    CHECK(slowCpu.frame < 12.05);
+
+    // Frames handed over one at a time (AppWindow::holdSubmits): the wait stands before the submit and says how early it came.
+    auto held = [](int64_t gpu, int64_t cpu, int64_t swing) {
+        FramePacer pacer;
+        constexpr int kFrames = 4000, kWarm = 400;
+        constexpr int64_t kWake = 100'000;  // from the GPU's end to the next frame's start
+        int64_t now = 0, end = 0, wait = 0, from = 0;
+        double sum = 0;
+        for (int i = 0; i < kFrames; ++i) {
+            now += pacer.delay(wait);
+            if (i == kWarm) from = now;
+            const int64_t input = now;
+            now += cpu;
+            wait = std::max<int64_t>(end - now, 0);
+            now += wait + kWake;
+            end = now + gpu + (i * 7919 % 201 - 100) * swing / 100;
+            if (i >= kWarm) sum += static_cast<double>(end - input) * 1e-6;
+        }
+        return Result{static_cast<double>(now - from) * 1e-6 / (kFrames - kWarm), sum / (kFrames - kWarm)};
+    };
+    for (const int64_t gpu : {4 * kMs, 14 * kMs, 33 * kMs}) {
+        const Result one = held(gpu, kMs, kMs);
+        CHECK(one.frame < static_cast<double>(gpu) * 1e-6 * 1.02 + 0.15);  // only the moment between two frames is lost
+        CHECK(one.delay < static_cast<double>(gpu) * 1e-6 + 4.5);
+    }
+}
+
 // The frame rate limit's arithmetic, on a made-up clock.
 static void testFrameLimiter() {
     constexpr int64_t kMs = 1'000'000;
@@ -9465,6 +9589,7 @@ int main(int argc, char** argv) {
         {"profiler", testProfiler},
         {"profiler details", testProfilerDetails},
         {"performance", testPerformance},
+        {"frame report", testFrameReport},
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
         {"package manifest license", testPackageManifestLicense},
@@ -9499,6 +9624,7 @@ int main(int argc, char** argv) {
         {"input controls", testInputControls},
         {"display settings in the player's prefs", testDisplayPrefs},
         {"the frame rate limit", testFrameLimiter},
+        {"the frame pacer", testFramePacer},
         {"system schedule (phases, order)", testSystemSchedule},
         {"portable math (the same bits on every platform)", testPortableMath},
         {"world storage (sparse pages, handles, views)", testWorldStorage},

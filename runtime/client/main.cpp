@@ -52,7 +52,8 @@
 // F9 starts / stops a profiler recording (package me.profiler), written to Profiles/client-*.meprof.
 // F3 shows the debug overlay: the game's name, where it plays and the FPS (always there with Project Settings >
 // Player > Name and FPS in builds), the graphics API, adapter and tier and why they were chosen, and the cells
-// of a streaming map (an open world) around the camera.
+// of a streaming map (an open world) around the camera. Pressed again it adds graphs of the last frames: where the time of
+// each went on the CPU and the GPU, and how even the movement is (me/render/FrameGraphs.h). The third time hides it all.
 //
 // Where it plays (GameSession, docs/design/singleplayer.md): a game with a local server
 // (singleplayer / both) runs the server in this process and plays through an in-memory network;
@@ -79,6 +80,7 @@
 #include <format>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
@@ -89,11 +91,14 @@
 
 #include "me/assets/AssetManager.h"
 #include "me/render/ClientFrame.h"
+#include "me/render/FrameGeneration.h"
+#include "me/render/FrameGraphs.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/FrameLimiter.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
+#include "me/core/FramePacer.h"
 #include "me/core/Performance.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
@@ -428,6 +433,14 @@ ClientRun runClient(int argc, char** argv) {
     }
     bool pipelineWarnings = project.player.debugHudInBuilds;
     std::filesystem::path recordPipelines;
+    // 0: waits for the GPU after the input was read, 1: before it, 2: and sleeps until a frame would not stand in the GPU's
+    // queue, 3: and hands it over only when the GPU is done with the one before (without: two pictures at once on Windows, then none)
+    bool lowLatencyKey = false;
+#ifdef _WIN32
+    int lowLatency = 3;
+#else
+    int lowLatency = 2;
+#endif
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--pipeline-warnings") == 0) pipelineWarnings = true;
         else if (std::strcmp(argv[i], "--record-pipelines") == 0 && i + 1 < argc) recordPipelines = rhi::pipeline_cache::utf8Path(argv[++i]);
@@ -445,6 +458,8 @@ ClientRun runClient(int argc, char** argv) {
             else if (hdr.output != render::HdrOutput::Off) g_display.hdr = hdr.output;
         }
         else if (std::strcmp(argv[i], "--fps-limit") == 0 && i + 1 < argc) setFrameRateLimit(std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--low-latency") == 0 && i + 1 < argc) lowLatency = std::atoi(argv[++i]);  // to compare
+        else if (std::strcmp(argv[i], "--low-latency-key") == 0) lowLatencyKey = true;  // F8 goes through them while the game runs
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
         else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
@@ -536,7 +551,7 @@ ClientRun runClient(int argc, char** argv) {
     input.focused = background ? 0 : 1;  // the background: the player's devices never reach it (tools simulate theirs)
     render::InputCollector inputCollector;
     bool toggleProfile = false;
-    bool debugOverlay = false;  // F3: graphics, the cells of a streaming map
+    int debugOverlay = 0;  // F3: 1 graphics, the cells of a streaming map; 2 the graphs of the frame times too
 
     // The session: one client (offline first: it connects once it has somewhere to go and its
     // credential, package me.auth: the player may have to sign in first, in the game's own UI) and,
@@ -687,8 +702,31 @@ ClientRun runClient(int argc, char** argv) {
     render::ClientFrame frame;
     frame.configure({&renderer, &game.packages(), "Client", false});
     FrameLimiter limiter;
+    FramePacer pacer;
+    // from reading the input to the GPU's end of the frame made from it; only known when the GPU is the limit
+    const perf::MetricId inputDelay = perf::metric("Input to picture", perf::Unit::Milliseconds, perf::Kind::Value, "Frame");
+    int64_t inputAt[rhi::Device::kFramesInFlight] = {};
     for (;;) {
         co_await NextFrame{};  // (the browser: the next animation frame; the desktop: at once)
+#ifndef __EMSCRIPTEN__
+        // The GPU first, then the input: the other way round every frame shows input that is a wait older.
+        // (Frame generators bring a wait of their own, in pollEvents.)
+        if (lowLatency > 0 && !render::FrameGeneration::instance().active()) {
+            const bool holds = app.holdSubmits(lowLatency > 2);
+            double blocked = app.waitForFrame();
+            if (holds && lowLatency > 2) blocked += app.held().ms;  // the wait stands before the submit then
+            else if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0 && blocked > 0.05)
+                perf::set(inputDelay, static_cast<double>(steadyNs() - read) * 1e-6);
+            if (lowLatency > 1) {
+                if (const int64_t sleep = pacer.delay(static_cast<int64_t>(blocked * 1e6)); sleep > 0) {
+                    ME_PROFILE_WAIT("Wait for GPU (before the input)");
+                    const int64_t from = steadyNs();
+                    SDL_DelayPrecise(static_cast<Uint64>(sleep));
+                    perf::add(perf::Stat::WaitGpu, static_cast<double>(steadyNs() - from) * 1e-6);
+                }
+            }
+        }
+#endif
         // the frame rate limit, before the input is read (waiting after it would add to the input's delay)
         int32_t fpsLimit = frameRateLimit();
         if (background) fpsLimit = fpsLimit > 0 ? std::min(fpsLimit, backgroundFps) : backgroundFps;  // the user's own programs keep the machine
@@ -703,6 +741,8 @@ ClientRun runClient(int argc, char** argv) {
 #endif
         }
         limiter.started(steadyNs(), fpsLimit);
+        // (read by the frame whose slot this one takes, and then by this one)
+        const int64_t readBefore = std::exchange(inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight], steadyNs());
         if (!app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
@@ -712,7 +752,12 @@ ClientRun runClient(int argc, char** argv) {
             input.focused = 0;
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
+        if (lowLatencyKey && e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F8 && !e.key.repeat) {
+            lowLatency = (lowLatency + 1) % 4;
+            app.holdSubmits(lowLatency > 2);
+            logInfo("low latency: {}", lowLatency);
+        }
+        if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = (debugOverlay + 1) % 3;
     }))
             break;
         if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
@@ -789,19 +834,23 @@ ClientRun runClient(int argc, char** argv) {
         // The corner stays empty in a game build unless the project wants the line, the player pressed F3 or records a profile.
         const profiling::Controller* control = profiling::controller();
         const bool recording = control && control->recording();
-        const bool infoLine = project.player.infoLineInBuilds || debugOverlay;
+        const bool infoLine = project.player.infoLineInBuilds || debugOverlay != 0;
         if (infoLine || recording) {
             ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
             ImGui::SetNextWindowBgAlpha(0.45f);
             ImGui::Begin("##overlay", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
             if (infoLine) {
-                ImGui::Text("%s  |  %s  |  %.0f FPS", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate);
+                // with frame generation: the frames the game draws, and all that the display gets
+                std::string shown;
+                if (perf::Stats all; upscalingInfo().generatedFrames > 0 && perf::stats(perf::Stat::ShownFps, perf::framesIn(1.0), all))
+                    shown = std::format(" drawn, {:.0f} FPS shown", all.average);
+                ImGui::Text("%s  |  %s  |  %.0f FPS%s", game.config().productName().c_str(), status.c_str(), ImGui::GetIO().Framerate, shown.c_str());
                 if (host && host->connected() && !host->map().empty()) ImGui::TextDisabled("%s #%u", host->map().c_str(), host->instanceId());
             }
             if (recording)
                 ImGui::TextColored(ImVec4(1, 0.35f, 0.3f, 1), "REC profiler (F9 stops and saves)");
-            if (debugOverlay) {  // F3: what draws the game and why (support asks for this first)
+            if (debugOverlay != 0) {  // F3: what draws the game and why (support asks for this first)
                 const GraphicsInfo& g = graphicsInfo();
                 ImGui::Separator();
                 ImGui::Text("%s, tier %s", g.api.c_str(), g.tier == GraphicsInfo::Tier::Full ? "Full" : "Compat");
@@ -817,10 +866,18 @@ ClientRun runClient(int argc, char** argv) {
                 perf::Stats gpu;  // over a second, like the FPS: single frames differ too much to be read
                 if (perf::stats(perf::Stat::GpuFrame, perf::framesIn(1.0), gpu) && gpu.average > 0)
                     ImGui::TextDisabled("GPU %.1f ms on average, up to %.1f ms", gpu.average, gpu.max);
+                if (perf::Stats idle; perf::stats(perf::Stat::GpuTotal, perf::framesIn(1.0), gpu) && gpu.average > 0 &&
+                                      perf::stats(perf::Stat::GpuIdle, perf::framesIn(1.0), idle))
+                    ImGui::TextDisabled("with the UI %.1f ms, then idle for %.1f ms", gpu.average, idle.average);
+                if (const UpscalingInfo& up = upscalingInfo(); up.generatedFrames > 0)
+                    ImGui::TextDisabled("frame generation: %s, %u new per drawn frame", up.frameGenerator.c_str(), up.generatedFrames);
+                else if (!frameGenerationProblem().empty()) ImGui::TextDisabled("frame generation: off, %s", frameGenerationProblem().c_str());
                 ImGui::TextDisabled("%u draws, %llu triangles", stats.drawCalls, static_cast<unsigned long long>(stats.triangles));
+                if (debugOverlay == 1) ImGui::TextDisabled("F3 again: graphs of the frame times");
             }
             ImGui::End();
         }
+        if (debugOverlay == 2) render::drawFrameGraphs(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + 10, vp->Pos.y + vp->Size.y - 10));
         // A game that connects by itself (Start mode: auto) has no menu to say why nothing happens: no server, a lost
         // connection. Not while signing in: the game's login screen is there. With Start mode: menu it is up to the game.
         const bool waitingForServer = session.mode() == SessionMode::Remote && project.player.startMode == StartMode::Auto &&
@@ -833,7 +890,7 @@ ClientRun runClient(int argc, char** argv) {
             ImGui::TextUnformatted(status.c_str());
             ImGui::End();
         }
-        if (debugOverlay && host && host->cellStreamer())
+        if (debugOverlay != 0 && host && host->cellStreamer())
             render::drawStreamingOverlay(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y), *host->cellStreamer(),
                                          host->streamingCenter());
         // The people on this screen (C#: LocalPlayers), each with a client and a part of the picture.
@@ -900,7 +957,15 @@ ClientRun runClient(int argc, char** argv) {
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that
         // frame needs compiles side by side, docs/design/pipeline-cache.md).
-        app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { frame.renderGameView(cmd, index); });
+        if (lowLatencyKey) ImGui::GetForegroundDrawList()->AddText({12.0f, 12.0f}, IM_COL32(255, 220, 80, 255), std::format("F8: low latency {}", lowLatency).c_str());
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t index) {
+            if (lowLatency == 0 && readBefore != 0 && app.device().frameTimes().waitGpuMs > 0.05)  // the wait was just now
+                perf::set(inputDelay, static_cast<double>(steadyNs() - readBefore) * 1e-6);
+            frame.renderGameView(cmd, index);
+        });
+        if (const auto held = app.held(); held.ms > 0.05)  // (the frame before this one is done just then; it had the next slot)
+            if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0)
+                perf::set(inputDelay, static_cast<double>(held.untilNs - read) * 1e-6);
         if (automation.running()) automation.afterFrame(app);  // screenshots read this frame
         if (!recorded.empty() && perf::frames() % 600 == 0) {  // about every 10 s
             if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);

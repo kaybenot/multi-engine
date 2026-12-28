@@ -77,6 +77,7 @@ add_library(me_editor SHARED
     src/EditorSettings.cpp
     src/I18n.cpp
     src/Platform.cpp
+    src/ProjectPresets.cpp
     src/ProjectTools.cpp
     src/CrashHandler.cpp
     src/Thumbnails.cpp

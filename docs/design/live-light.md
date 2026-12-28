@@ -2,7 +2,7 @@
 
 Part 12 of the lighting plan. Builds on [screen-space GI](ssgi.md) (accumulation, filter, how materials read it), [light probes](light-probes.md) (what is known of a place before any ray went there) and the renderer extensions.
 
-Status: done (package `me.livelight`, package ABI 87). Measured on an NVIDIA RTX 3070 (section 8); AMD and Intel cards were not tried.
+Status: works, **experimental** since 2026-12-27 (package `me.livelight`, package ABI 87): the [surface cache](surface-cache-gi.md) is calmer and cheaper, and the faults in section 11 are left as they are for now. Measured on an NVIDIA RTX 3070 (section 8); AMD and Intel cards were not tried.
 
 ## 1. Decision
 
@@ -207,3 +207,12 @@ A closed corner of Sponza (the red door), which the sun reaches only after sever
 - **Probes hold baked lights**: a place that starts with their light has those lights twice for its first frames.
 - **Plants with their own renderer** are not in the scene for rays; terrain vegetation neither shadows nor reflects.
 - **Cards without ray queries.** A ray per pixel through a tree in a compute shader is too slow. The [surface cache](surface-cache-gi.md) needs far fewer rays and runs there.
+
+## 11. Known faults (2026-12-27)
+
+Why the method counts as experimental. All measured in the photorealistic demo at noon, High, 2560 × 1440, RTX 3070, against the path tracer, unless it says otherwise.
+
+- **Halls lit through a small opening are too dark**: the red door by 1.2 stops in the middle of its places (1.8 before the wider limit of *Dark halls* above), the aisle by 0.5. On a software renderer the same view is only 0.3 to 0.6 stops too dark at its walls. The difference is not explained; TAA, the size of the picture, exposure and ambient occlusion are not the cause.
+- **Their light shifts slowly at rest**, in soft patches of 30 to 100 pixels between reddish and pale: 13 % of the picture at the door, 19 % in the aisle, brightened. The wider limit made this worse (3.6 and 10.2 % before): the two faults pull against each other.
+- **The vault above the door is too bright** by about 0.5 stops on the software renderer, and too dark on the card.
+- **Leaves flicker while the camera turns**: 12 % from frame to frame in `gi_motion --path turn` (software renderer).

@@ -801,11 +801,18 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool generate = generateFrames_ && !capture_.active && post_ && !view.orthographic && FrameGeneration::instance().frames() > 0;
     const bool wantMotionBlur = effects_ && post_ && !capture_.active && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
     const bool objectMotion = temporal || generate || wantMotionBlur;
+    // What moved is wanted without those too: light worked out over many frames (screen space, surface cache, rays) follows
+    // it by its motion, and a shadow cascade kept from an earlier frame is drawn anew where it holds it.
+    const GlobalIlluminationChoice bounced = globalIlluminationOf(view.environment, quality_);
+    const bool wantMoved = objectMotion || bounced.screenSpace || bounced.surfaceCache || bounced.rayTraced ||
+                           (shadowSettings_.cascadeUpdate == CascadeUpdate::Staggered && sunShadowsHere(view.lighting));
     if (!wantMotionBlur) target.pastViews.clear();
     float jitterX = 0.0f, jitterY = 0.0f;
+    uint32_t phase = 0;
     if (temporal) {
-        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : 8u;
-        const uint32_t i = target.frame++ % phases + 1;
+        const uint32_t phases = upscaler ? std::max(upscaler->jitterPhases(static_cast<float>(outWidth) / static_cast<float>(width_)), 1u) : PostProcess::kTemporalPhases;
+        phase = target.frame++ % phases;
+        const uint32_t i = phase + 1;
         temporalFrame.jitterX = halton(i, 2) - 0.5f;
         temporalFrame.jitterY = halton(i, 3) - 0.5f;
         jitterX = (halton(i, 2) - 0.5f) * 2.0f / static_cast<float>(width_);
@@ -908,13 +915,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     build_.renderHeight = height_;
     // --- moving items (motion vectors): entities whose transform changed since this target's last frame
     std::vector<SceneInstance> prevInstances;
-    findMovingItems(target, items, objectMotion, cameraCut, prevInstances);
+    findMovingItems(target, items, wantMoved, cameraCut, prevInstances);
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     surfaceJobs_.clear();
     for (const MaterialHandle m : itemMaterials_) markMaterialUsed(m);
     planPosed(frameIndex);  // which items are skinned or come deformed, where their vertices go
     finishDrawnItems();
-    planShapeMotion(target, frameIndex, objectMotion);
+    planShapeMotion(target, frameIndex, wantMoved);
     planMotionDraws();
     // --- renderer extensions (terrains, water, effects, ...): what they need of this view
     ExtensionFrame extensionFrame;
@@ -933,6 +940,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.farPlane = view.farPlane;
     extensionFrame.quality = &quality_;
     extensionFrame.ambientOcclusion = effects_ && effects_->wantsAO(view.environment, quality_) && !view.orthographic;
+    // (all there are, not only those in view: what is behind a curtain has to be known when it comes into view)
+    extensionFrame.leaves = std::ranges::any_of(materials_, [&](const GpuMaterial& m) {
+        return m.alive && m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.surface == SurfaceType::Leaves;
+    });
     extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
@@ -1488,7 +1499,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             wantSSGI || wantSSR || wantTraced ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
         // SSGI accumulates over frames before the opaque objects: the motion vectors (camera, then moving
         // objects) right after the prepass, which has every opaque surface then; TAA uses the same ones
-        if (pyramid && (wantSSGI || wantTraced)) recordMotionVectors();
+        if (pyramid && (wantSSGI || wantTraced || (wantSSR && deferred))) recordMotionVectors();
         ExtensionTraceInputs rays;  // what an extension that finds light with rays gets
         if (pyramid && wantTraced) {
             for (ExtensionSlot& s : extensions_)
@@ -1532,8 +1543,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 si.traced = &traced;
                 si.trace = [&](RGTexture a, RGTexture b) { return build_.tracer->recordTracedLight(rays, a, b); };
             }
-            if (rays.frame && traced.memory)
+            if (rays.frame && traced.memory) {
+                si.findHome = [&](uint32_t was) { return build_.tracer->tracedHome(rays, was); };
                 si.traceMemory = [&](RGTexture probes, RGTexture distances, bool all) { return build_.tracer->recordTracedMemory(rays, probes, distances, all); };
+            }
             si.memoryReady = traced.memoryReady;
             ssgi_->record(si);
         }
@@ -1548,7 +1561,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
-                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal);
+                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal, deferred, build_.motion, cameraCut);
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
@@ -1912,6 +1925,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             t.prevViewProj = prevViewProj;
             t.jitterX = jitterX * 0.5f;
             t.jitterY = jitterY * 0.5f;
+            t.phase = phase;
             t.preExposure = preExposure_;
             t.sharpness = quality_.taaSharpness;
             t.reset = cameraCut;

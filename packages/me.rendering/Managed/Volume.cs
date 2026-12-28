@@ -206,12 +206,14 @@ public enum SurfaceCacheQuality
 {
     /// <summary>Off: the next simpler way the map allows lights it.</summary>
     Off = 0,
-    /// <summary>Patches of about 32 pixels, 4 rays each per frame.</summary>
-    Low = 1,
-    /// <summary>Patches of about 24 pixels, 8 rays each per frame.</summary>
-    Medium = 2,
-    /// <summary>Patches of about 16 pixels, 16 rays each per frame.</summary>
-    High = 3,
+    /// <summary>Patches of about 48 pixels, 8 rays each per frame: soft light for little time.</summary>
+    VeryLow = 1,
+    /// <summary>Patches of about 32 pixels, 12 rays each per frame.</summary>
+    Low = 2,
+    /// <summary>Patches of about 24 pixels, 16 rays each per frame, looked up at half the resolution.</summary>
+    Medium = 3,
+    /// <summary>Patches of about 16 pixels, 24 rays each per frame.</summary>
+    High = 4,
 }
 
 /// <summary>A way to find the light from the surroundings (<see cref="GraphicsSettings.GlobalIllumination"/>).</summary>
@@ -225,7 +227,7 @@ public enum GlobalIlluminationMethod
     ScreenSpace = 2,
     /// <summary>Light kept on patches of the surfaces in view (<see cref="GraphicsSettings.SurfaceCache"/>).</summary>
     SurfaceCache = 3,
-    /// <summary>Rays from the pixels (<see cref="GraphicsSettings.LiveLight"/>); needs a graphics card with ray tracing.</summary>
+    /// <summary>Experimental: rays from the pixels (<see cref="GraphicsSettings.LiveLight"/>); needs a graphics card with ray tracing.</summary>
     RayTraced = 4,
 }
 
@@ -257,7 +259,7 @@ public enum RenderPathMethod
     Deferred = 1,
 }
 
-/// <summary>Quality of live light from ray tracing (<see cref="GraphicsSettings.LiveLight"/>).</summary>
+/// <summary>Quality of live light from ray tracing, which is experimental (<see cref="GraphicsSettings.LiveLight"/>).</summary>
 public enum LiveLightQuality
 {
     /// <summary>Off: the map's bake, light probes, screen-space GI and reflections.</summary>
@@ -454,7 +456,8 @@ public static class GraphicsSettings
     /// <summary>
     /// Live light from ray tracing for this player: <see cref="LiveLightQuality.Off"/> turns it off, Low / Medium / High
     /// choose its quality; null = the quality level's setting. It only runs where the map's environment turns it on (the
-    /// Live Light effect of volumes) and the graphics card can (<see cref="LiveLightSupported"/>).
+    /// Live Light effect of volumes) and the graphics card can (<see cref="LiveLightSupported"/>). Experimental: dark halls can
+    /// come out too dark and their light can shift slowly; <see cref="SurfaceCache"/> is the calmer choice.
     /// </summary>
     public static LiveLightQuality? LiveLight
     {
@@ -480,7 +483,7 @@ public static class GraphicsSettings
 
     /// <summary>
     /// The surface cache (light kept on patches of the surfaces in view, brought up to date with a few rays each per frame)
-    /// for this player: <see cref="SurfaceCacheQuality.Off"/> turns it off, Low / Medium / High choose its quality; null =
+    /// for this player: <see cref="SurfaceCacheQuality.Off"/> turns it off, Very Low to High choose its quality; null =
     /// the quality level's setting. It only runs where the map or <see cref="GlobalIllumination"/> choose it.
     /// </summary>
     public static SurfaceCacheQuality? SurfaceCache
@@ -488,6 +491,33 @@ public static class GraphicsSettings
         get { float v = NativeGetShadowOverride(6); return v < 0 ? null : (SurfaceCacheQuality)(int)(v + 0.5f); }
         set => NativeSetShadowOverride(6, value is null ? -1f : (float)(int)value.Value);
     }
+
+    /// <summary>
+    /// How many pixels of a 1080p picture a patch of the surface cache covers along a side (very low 48, low 32, medium 24, high 16):
+    /// larger patches are fewer, cost less and give softer light. 0 = its quality's, null = the quality level's setting.
+    /// </summary>
+    public static int? SurfaceCachePatchPixels { get => GetNumber(13); set => SetNumber(13, value); }
+
+    /// <summary>
+    /// Rays of a patch of the surface cache per frame (very low 8, low 12, medium 16, high 24): fewer cost less and settle more
+    /// slowly. 0 = its quality's, null = the quality level's setting.
+    /// </summary>
+    public static int? SurfaceCacheRays { get => GetNumber(14); set => SetNumber(14, value); }
+
+    /// <summary>
+    /// The most rays all patches of the surface cache shoot in a frame (very low 32,000, low 64,000, medium 96,000, high 160,000; up
+    /// to 262,144): the upper end of its cost while the camera moves. 0 = its quality's, null = the quality level's setting.
+    /// </summary>
+    public static int? SurfaceCacheFrameRays { get => GetNumber(15); set => SetNumber(15, value); }
+
+    /// <summary>
+    /// Pixels look up the surface cache at 1 / so much of the resolution: 1, 2, 4 or 8 (very low and low 4, medium and high 2).
+    /// 0 = its quality's, null = the quality level's setting.
+    /// </summary>
+    public static int? SurfaceCacheResolution { get => GetNumber(16); set => SetNumber(16, value); }
+
+    private static int? GetNumber(int which) { float v = NativeGetShadowOverride(which); return v < 0 ? null : (int)(v + 0.5f); }
+    private static void SetNumber(int which, int? value) => NativeSetShadowOverride(which, value is null ? -1f : Math.Max(value.Value, 0));
 
     /// <summary>The graphics card has what <see cref="SurfaceCache"/> needs. It does not need ray tracing units, but is faster with them.</summary>
     public static bool SurfaceCacheSupported => NativeSurfaceCache() != 0;

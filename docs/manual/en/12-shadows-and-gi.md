@@ -71,16 +71,16 @@ Light that bounces from surface to surface can be found in several ways, and non
 | **Baked** ([lightmaps](package:me.lightmaps), [light probes](package:me.lightprobes)) | costs almost nothing in the game, no noise, any number of bounces | nothing may move; baking takes time | every card, browsers |
 | **Screen Space** ([SSGI](#indirect-light-ssgi)) | small shapes, contact; no preparation | knows only what is on screen, unless [Live Light](package:me.livelight) is in the project | every card, browsers |
 | **Surface Cache** ([below](#surface-cache-gi)) | light from everywhere, calm picture, few rays | things smaller than a patch only from the screen; follows changes in about a second | desktop cards, faster with ray tracing |
-| **Ray Traced** ([Live Light](#live-light-ray-tracing)) | the finest live light, characters give light back, reflections | needs ray tracing, some grain | cards with ray tracing |
+| **Ray Traced**, experimental ([Live Light](#live-light-ray-tracing)) | small shapes, characters give light back, reflections | not finished: dark halls too dark, light that shifts slowly; needs ray tracing | cards with ray tracing |
 
 Where to start:
 
 - **Nothing moves, or phones and browsers matter**: bake, with SSGI for moving things.
 - **Rooms, doors, a day cycle, generated or changing worlds**: Surface Cache.
-- **Strong cards, many characters, polished surfaces**: Ray Traced, with Surface Cache for everyone else.
+- **Strong cards, many characters, polished surfaces**: Surface Cache as well. Ray Traced is made for this, but is still experimental.
 - **Mostly open country**: SSGI is often enough.
 
-**How to choose.** Turn on the effects you want on the map: with several of them on, the finest the player's card can do runs. Or name one: the map's environment → **Global Illumination → Method**. Where the card or the quality level cannot do the named one, the next simpler one runs: Ray Traced, Surface Cache, Screen Space, bake.
+**How to choose.** Turn on the effects you want on the map: with several of them on, the first of Ray Traced, Surface Cache and Screen Space that the player's card can do runs. Leave Live Light off if you do not want the experimental one. Or name one: the map's environment → **Global Illumination → Method**. Where the card or the quality level cannot do the named one, the next simpler one runs: Ray Traced, Surface Cache, Screen Space, bake.
 
 A quality level can name another method (*Project Settings → Quality → Global illumination*), and so can the player:
 
@@ -113,7 +113,7 @@ Without SSGI the diffuse light of the surroundings comes from the sky (or the `A
 
 **Limitations (screen space by definition) and how to live with them:**
 
-- **With the package [Live Light](package:me.livelight) in the project** SSGI asks rays for the light that is not on screen: a few of them every frame keep a grid of probes around the camera (up to 32 m away). Nothing has to be turned on for it (the *Live Light* effect stays off), and the light stays the same when you turn away from a bright court. It works on desktop cards, faster with ray tracing units. Leaves and cloth take their light from the same grid. The next point is about projects and devices without it.
+- **With the package [Live Light](package:me.livelight) in the project** SSGI asks rays for the light that is not on screen: a few of them every frame keep a grid of probes around the camera (up to 32 m away). Nothing has to be turned on for it (the *Live Light* effect stays off), and the light stays the same when you turn away from a bright court. It works on desktop cards, faster with ray tracing units. Leaves and cloth take their light from the same grid. So does the light that shines through them (material type *Leaves*, *Translucency*), also with the surface cache and ray traced light: a curtain in front of a sunlit yard glows. The next point is about projects and devices without it.
 - SSGI knows only what is on screen (and was in the previous frame). Light from something outside the view (a sunlit wall behind the camera) does not arrive; turning the camera towards it adds it within a few frames. Directions outside the view get the sky in the proportion in which the view is open — dark in a closed room, the sky in the open. If a map needs light from behind the camera, bake it (light probes, lightmaps) or choose the surface cache or ray traced light.
 - A cave: dark deep inside as long as its walls are on screen. When the camera looks only at the bright mouth from the dark inside, some sky light comes back (the screen shows mostly the bright mouth).
 - The first frame after a camera cut / map change looks as without SSGI; the result settles within ~30 frames. When the light changes (a lamp, a window, something passing by) the bounced light follows within about half a second: it goes through the previous frame's image.
@@ -148,7 +148,7 @@ Ambient occlusion darkens the light of the surroundings where things are close t
 
 The surfaces in view are covered with patches, about 24 pixels wide on Medium. Each keeps the light that reaches it from all sides, and a few rays per patch and frame keep it up to date. Pixels only look at the patches around them. So light also comes from the wall behind the camera and through a door that just opened, and the picture stays calm, because a patch remembers many frames. It is part of the package [Live Light](package:me.livelight).
 
-**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
+**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. It is *Very low* on every level, as the finer ones add little and take several times as long. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
 
 | Setting | What it does |
 |---|---|
@@ -159,6 +159,17 @@ The surfaces in view are covered with patches, about 24 pixels wide on Medium. E
 | Settle Frames | how many frames a patch averages at least; while its light stays the same it averages longer. Fewer: follows changes faster; more: calmer |
 | Small Detail | how much things smaller than a patch shade what is next to them (looked up on the screen) |
 
+**To make it cheaper (or finer),** every number of a quality can be set on its own, per quality level (*Project Settings → Quality*) or by the game for the player. 0 leaves it to the quality:
+
+| Setting | In the game: `GraphicsSettings.` | Very low | Low | Medium | High |
+|---|---|---|---|---|---|
+| Surface cache patch size (pixels of a 1080p picture) | `SurfaceCachePatchPixels` | 48 | 32 | 24 | 16 |
+| Surface cache rays, of a patch per frame | `SurfaceCacheRays` | 8 | 12 | 16 | 24 |
+| Surface cache rays per frame, at most | `SurfaceCacheFrameRays` | 32,000 | 64,000 | 96,000 | 160,000 |
+| Surface cache resolution | `SurfaceCacheResolution` | a quarter | a quarter | half | half |
+
+Larger patches save the most: twice the size is about a quarter of the patches. The rays per frame bound the cost while the camera turns. The resolution is what separates Low from Medium.
+
 Good to know:
 
 - For the first moments on a map SSGI runs, until what the rays need is built. On cards without ray tracing the engine builds it itself, and animated characters do not give light back there.
@@ -167,9 +178,11 @@ Good to know:
 
 ## Live light (ray tracing)
 
+> **Experimental.** Ray traced light is not finished. Known faults: halls that get their light through a small opening come out up to about a stop too dark, their light shifts slowly in soft patches with the camera at rest, and leaves flicker while the camera turns. For a game choose the [surface cache](#surface-cache-gi); use ray traced light to try it out.
+
 SSGI knows only what is on screen. On graphics cards with ray tracing the package [Live Light](package:me.livelight) finds the light with rays instead: from the sunlit wall behind the camera, through a door that just opened, from a lamp around the corner. Smooth surfaces also reflect what is not on screen.
 
-**How to turn it on:** the map's environment → **Live Light → Enabled**. Quality per quality level: *Project Settings → Quality → Live light* (off on Low). In the game: `GraphicsSettings.LiveLight`, and `GraphicsSettings.LiveLightSupported` says whether the card can.
+**How to turn it on:** the map's environment → **Live Light → Enabled**. Quality per quality level: *Project Settings → Quality → Live light (experimental)* (off on Low). In the game: `GraphicsSettings.LiveLight`, and `GraphicsSettings.LiveLightSupported` says whether the card can.
 
 It is an addition for strong cards. What each player sees:
 
@@ -199,13 +212,15 @@ What gets baked: every entity marked **Static** that has a model. To change that
 - **Mode**: *Lightmap* (as without the component), *Light probes* (it shadows and bounces light, but gets no lightmap: small or finely shaped things), *Excluded* (the bake does not see it).
 - **Resolution**: times the lightmap texels per meter. 2 is twice as fine each way, 0.5 half.
 
+A model with *Cast shadows* off casts none in the bake either: the light of lamps and the sun goes through it, so a lamp may stand inside the glass of its lantern.
+
 The **Light sources** view shows what is marked. How the sources work together: `docs/design/base-light.md` in the engine's repository.
 
 ## Reflections of the surroundings
 
 Every surface reflects its surroundings: non-metals weakly when seen head-on (about 4%) and more and more at grazing angles, metals in the metal's color. Smoothness decides how sharp the reflection is. The engine builds it in layers:
 
-1. **Screen Space Reflections** (map environment → *Screen Space Reflections*): what is on screen — sharp on smooth surfaces, more and more blurred on rough ones (from *Min Smoothness* on, 0.2 by default). It cannot show what is not in the view (e.g. things behind the camera).
+1. **Screen Space Reflections** (map environment → *Screen Space Reflections*): what is on screen — sharp on smooth surfaces, more and more blurred on rough ones (from *Min Smoothness* on, 0.2 by default; with the render path Clustered Forward they fade out between smoothness 0.5 and 0.3). It cannot show what is not in the view (e.g. things behind the camera).
 2. **Reflection probes** (below): in the boxes you place, what is around them, wherever the camera looks.
 3. **The surroundings from SSGI** (with *Screen Space GI* on): where the surroundings are closed (a room), the reflection has their light and color from the reflection direction (blurred, without detail), not the sky.
 4. **The sky** (the sky's cubemap, blurred by roughness): where the surroundings are open, and without SSGI.

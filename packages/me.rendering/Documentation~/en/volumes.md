@@ -112,14 +112,20 @@ How bright a flare is follows from the light that reaches the camera and from th
 | Parameter | Meaning |
 |---|---|
 | Look | a **Lens Flare** asset; none = a real 50 mm photo lens |
-| Lights | *All*, or *With Component*: only lights with a `LensFlare` component |
+| Lights | *All*, or *With Component*: only lights with a `LensFlare` component. A light whose own *Lens Flare* is off never shows one |
 | Max Lights | the brightest ones get a flare (16) |
 | Reach | how far outside the picture a light still counts, in heights of the picture |
 | Scale | the size of the elements |
 
 **A look of your own.** Create → Lens Flare makes a `.lensflare` file from one of the engine's looks: *Photo Lens* and *Old Lens* are worked out from the glass of real lenses, *Anamorphic Lens* has oval ghosts and a blue line across, *Glow and Halo* is quiet. In its inspector you add, hide, sort and change elements: a shape (ghost, ring, glow, starburst, streak or a **texture**), its place on the line from the light through the middle of the picture, size, color, colored edges. The views show every change at once. The file is JSON, so tools and AI assistants can write it.
 
-**One light.** The [LensFlare](api:LensFlare) component next to a light gives it a look, a strength and the size of its lamp; an *Intensity* of 0 takes the flare from a light that only fills a room.
+**A light without a star.** Every light has a *Lens Flare* checkbox, on by default. Turn it off (C#: `LensFlare = 0`) on lights that stand for no lamp and only brighten a place, so no star hangs in the air:
+
+```csharp
+World.Add(fill, new PointLight { Intensity = 300, Range = 4, LensFlare = 0 });
+```
+
+**One light.** The [LensFlare](api:LensFlare) component next to a light gives it a look, a strength and the size of its lamp.
 
 ```csharp
 // client: blinded for a moment

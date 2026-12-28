@@ -7,6 +7,7 @@ add_library(me_core ${ME_LIBRARY_TYPE}
     src/core/InputControls.cpp
     src/core/Profiler.cpp
     src/core/Performance.cpp
+    src/core/FrameReport.cpp
     src/core/JobSystem.cpp
     src/core/SerialJobs.cpp
     src/core/ContentPackage.cpp

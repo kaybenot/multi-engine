@@ -54,4 +54,16 @@ void FrameGeneration::failed(FrameGenerator* generator, const std::string& why) 
     logWarn("frame generation: {} cannot run: {}", generator ? generator->name() : "?", why);
 }
 
+void FrameGeneration::shown(uint32_t pictures) {
+    shown_ += pictures;
+    counted_ = true;
+}
+
+uint32_t FrameGeneration::takeShown() {
+    const uint32_t pictures = counted_ ? shown_ : 1;
+    shown_ = 0;
+    counted_ = false;
+    return pictures;
+}
+
 }  // namespace me::render

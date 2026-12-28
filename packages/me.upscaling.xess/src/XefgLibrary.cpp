@@ -20,9 +20,7 @@ const FgLibrary& fgLibrary(std::string* why) {
             tried = true;
             void* latency = native::open(folder / "libxell.dll", &problem);  // first: frame generation looks for it
             void* frames = latency ? native::open(folder / "libxess_fg.dll", &problem) : nullptr;
-            void* d3d = frames ? native::open("d3d12.dll", &problem) : nullptr;
-            void* dxgi = d3d ? native::open("dxgi.dll", &problem) : nullptr;
-            if (dxgi) {
+            if (frames) {
                 bool all = true;
                 const auto load = [&all](void* from, auto& function, const char* name) {
                     function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(native::symbol(from, name));
@@ -35,6 +33,7 @@ const FgLibrary& fgLibrary(std::string* why) {
                 ME_XEFG_LOAD(frames, xefgSwapChainD3D12TagFrameResource);
                 ME_XEFG_LOAD(frames, xefgSwapChainTagFrameConstants);
                 ME_XEFG_LOAD(frames, xefgSwapChainGetProperties);
+                ME_XEFG_LOAD(frames, xefgSwapChainGetLastPresentStatus);
                 ME_XEFG_LOAD(frames, xefgSwapChainSetEnabled);
                 ME_XEFG_LOAD(frames, xefgSwapChainSetPresentId);
                 ME_XEFG_LOAD(frames, xefgSwapChainSetNumInterpolatedFrames);
@@ -47,8 +46,6 @@ const FgLibrary& fgLibrary(std::string* why) {
                 ME_XEFG_LOAD(latency, xellSleep);
                 ME_XEFG_LOAD(latency, xellAddMarkerData);
 #undef ME_XEFG_LOAD
-                load(d3d, lib.createDevice, "D3D12CreateDevice");
-                load(dxgi, lib.createFactory, "CreateDXGIFactory2");
                 lib.loaded = all;
             }
             if (!lib.loaded) {

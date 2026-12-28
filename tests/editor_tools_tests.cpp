@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <fstream>
 #include <map>
@@ -49,6 +50,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/ContentPackage.h"
 #include "me/core/VirtualFiles.h"
+#include "me/packages/Package.h"
 #include "me/editor/Platform.h"
 #include "me/editor/OrmMap.h"
 #include "me/editor/StandardLit.h"
@@ -654,6 +656,89 @@ static void testNewProjectGameTypes() {
     std::string text = "{{GAME_INTRO}}\n{{GAME_START}}";
     fillAiGuide(text, "Solo", GameType::Singleplayer);
     CHECK(text.find("Session.StartLocal") != std::string::npos && text.find("SaveGames.SaveAsync") != std::string::npos);
+    fs::remove_all(parent, ec);
+}
+
+// The presets of new projects (templates/project-presets.json): each makes a project whose settings, packages and volume
+// profiles are what the preset says, with no key the engine does not know, and has a Polish name and description.
+static void testProjectPresets() {
+    namespace fs = std::filesystem;
+    const fs::path engine = ME_SOURCE_DIR, parent = fs::temp_directory_path() / "me_editor_tests_presets";
+    std::error_code ec;
+    fs::remove_all(parent, ec);
+    std::string error;
+    const std::vector<ProjectPreset> presets = loadProjectPresets(engine, &error);
+    if (!error.empty()) std::printf("  %s\n", error.c_str());
+    CHECK(presets.size() >= 4 && presets.front().id == kDefaultProjectPreset);
+    PackageCatalog catalog;
+    catalog.scanEngine(engine / "packages", {});
+    json polish;
+    CHECK(scene::readJson(engine / "editor" / "locales" / "pl.json", polish, &error));
+    // every key of a patch must be one the settings have (levels of a list by name)
+    const std::function<bool(const json&, const json&)> known = [&](const json& patch, const json& full) {
+        for (const auto& [key, value] : patch.items()) {
+            json at;
+            if (full.is_array()) {
+                for (const json& item : full)
+                    if (item.value("name", std::string()) == key) at = item;
+            } else if (full.is_object() && full.contains(key)) {
+                at = full[key];
+            }
+            if (at.is_null() || (value.is_object() && !known(value, at))) {
+                std::printf("  not a setting: %s\n", key.c_str());
+                return false;
+            }
+            if (!value.is_object() && value.type() != at.type() && !(value.is_number() && at.is_number())) return false;
+        }
+        return true;
+    };
+    for (const ProjectPreset& p : presets) {
+        std::printf("  %s\n", p.id.c_str());
+        CHECK(!p.what.empty() && !p.when.empty());
+        CHECK(polish["strings"].contains(p.name) && polish["strings"].contains(p.what));
+        Project made, project;
+        CHECK(createProject(engine, parent, p.id, GameType::Multiplayer, made, &error, p.id));
+        CHECK(Project::load(parent / p.id, project, &error));
+        for (const auto& [name, values] : p.settings.items()) {
+            CHECK(name == RenderingSettings::kSection);  // another section: check its keys here too
+            const json saved = project.settings.get<RenderingSettings>().write();
+            CHECK(known(values, saved));
+            json again = saved;
+            CHECK(patchSettings(again, values, saved).empty() && again == saved);  // what it asked for is what was saved
+        }
+        for (const auto& [id, on] : p.packages) CHECK(catalog.find(id) && project.settings.packages.enabled.at(id) == on);
+        for (const auto& [path, values] : p.files.items()) {
+            json file;
+            CHECK(scene::readJson(project.root / path, file, &error));
+            json again = file;
+            again.merge_patch(values);
+            CHECK(again == file);
+            VolumeProfile profile;
+            std::vector<std::string> warnings;
+            profile.read(file, &warnings);
+            CHECK(warnings.empty() && profile.overrides.size() > 5);
+        }
+        std::ifstream in(project.root / "AGENTS.md", std::ios::binary);
+        const std::string agents((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(agents.find("preset **" + p.id + "**") != std::string::npos && agents.find("{{") == std::string::npos);
+        // the render path of a preset works: its package is on
+        if (project.settings.get<RenderingSettings>().renderPath == RenderPath::Deferred) CHECK(project.settings.packages.enabled["me.render.deferred"]);
+    }
+    CHECK(!fs::exists(parent / "standard" / "ProjectSettings" / "Rendering.json"));  // follows the engine's defaults
+    Project project;
+    CHECK(Project::load(parent / "realistic", project, &error));
+    CHECK(project.settings.get<RenderingSettings>().renderPath == RenderPath::Deferred);
+    CHECK(Project::load(parent / "stylized", project, &error));
+    const RenderingSettings stylized = project.settings.get<RenderingSettings>();
+    CHECK(stylized.qualityLevels.size() == 4 && stylized.qualityLevels[2].antiAliasing == AntiAliasing::MSAA4 &&
+          stylized.qualityLevels[0].antiAliasing == AntiAliasing::FXAA);
+    // a preset that is not there: a reason with the ones that are, and no folder left behind
+    CHECK(!createProject(engine, parent, "Nothing", GameType::Both, project, &error, "vr"));
+    CHECK(error.find("standard, realistic") != std::string::npos && !fs::exists(parent / "Nothing"));
+    // an older project that gets its AGENTS.md later: nobody knows its preset
+    std::string text = "{{BASE_SETTINGS}}";
+    fillAiGuide(text, "Old", GameType::Both);
+    CHECK(text.find("preset") == std::string::npos && text.find("starting point") != std::string::npos);
     fs::remove_all(parent, ec);
 }
 
@@ -2159,6 +2244,7 @@ int main() {
                           {"themes", testThemes},
                           {"translation domains", testTranslationDomains},
                           {"new projects by game type", testNewProjectGameTypes},
+                          {"presets of new projects", testProjectPresets},
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
                           {"feature lists of the packages", testEngineFeatureLists},

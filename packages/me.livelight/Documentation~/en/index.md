@@ -4,15 +4,17 @@ Light from the surroundings and reflections, found with rays in every frame. A d
 
 The package has two ways to find that light:
 
-- **Live Light** traces rays from the pixels. The finest light, and reflections. It needs a graphics card with ray tracing.
+- **Live Light** (experimental) traces rays from the pixels. Light down to small shapes, and reflections. It needs a graphics card with ray tracing.
 - **Surface Cache GI** keeps the light on patches of the surfaces in view and needs far fewer rays. It is calmer, softer, and runs on desktop cards without ray tracing too.
 
-Turn both on, and every player gets the finest one the card can do. On the rest (browsers, old cards) the map's bake, light probes, screen-space GI and reflections show. [Shadows and global illumination](shadows-and-gi.md) says which method suits what, and how a quality level or the player chooses another.
+Start with the surface cache. With both on, cards with ray tracing run Live Light and the others the surface cache. On the rest (browsers, old cards) the map's bake, light probes, screen-space GI and reflections show. [Shadows and global illumination](shadows-and-gi.md) says which method suits what, and how a quality level or the player chooses another.
 
 ## Turning it on
 
+> **Experimental.** Ray traced light is not finished. Known faults: halls that get their light through a small opening come out up to about a stop too dark, their light shifts slowly in soft patches with the camera at rest, and leaves flicker while the camera turns. For a game choose the [surface cache](#surface-cache); use ray traced light to try it out.
+
 1. In the map's environment (a Volume or an environment profile) add **Live Light** and turn on **Enabled**.
-2. Choose the quality per quality level: **Project Settings > Quality > Live light**. It is off on *Low*.
+2. Choose the quality per quality level: **Project Settings > Quality > Live light (experimental)**. It is off on *Low*.
 
 | Setting | |
 |---|---|
@@ -31,7 +33,7 @@ Objects that stand still are joined into groups for rays, which makes rays throu
 ## Surface cache
 
 1. In the map's environment add **Surface Cache GI** and turn on **Enabled**.
-2. Quality per quality level: **Project Settings > Quality > Surface cache**. *Low* on the lower levels, *Medium* on High, *High* on Ultra.
+2. Quality per quality level: **Project Settings > Quality > Surface cache**. *Very low* on every level: the finer ones add little and take several times as long. Its patch size, rays and resolution can also be set one by one ([the numbers](shadows-and-gi.md#surface-cache-gi)).
 
 | Setting | |
 |---|---|

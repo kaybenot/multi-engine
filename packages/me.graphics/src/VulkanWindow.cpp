@@ -111,6 +111,12 @@ public:
         context_.setHdrOutput(hdr_.active ? output : HdrOutput::Off, state.peak, state.paperWhite);
         return hdr_.active == state.active;
     }
+    double waitForFrame() override { return context_.waitForFrame(); }
+    bool holdSubmits(bool on) override {
+        context_.holdSubmits(on);
+        return true;
+    }
+    Held held() const override { return context_.held(); }
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override {
         // frame generation: turned on or off, the swapchain is made again through its library (or without it)
         FrameGenerator* wanted = context_.offscreen() ? nullptr : FrameGeneration::instance().requested();

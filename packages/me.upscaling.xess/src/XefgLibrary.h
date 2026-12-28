@@ -77,8 +77,15 @@ struct FgProperties {
     uint32_t maxFrames = 0;
 };
 
+struct FgPresentStatus {
+    uint32_t framesPresented = 0;  // by the last present: the drawn and the new ones
+    FgResult result = FgResult::Ok;
+    uint32_t enabled = 0;
+};
+
 // what Intel's library was built with
-static_assert(sizeof(void*) == 8 && sizeof(FgInit) == 72 && sizeof(FgResource) == 40 && sizeof(FgConstants) == 152 && sizeof(FgProperties) == 40);
+static_assert(sizeof(void*) == 8 && sizeof(FgInit) == 72 && sizeof(FgResource) == 40 && sizeof(FgConstants) == 152 && sizeof(FgProperties) == 40 &&
+              sizeof(FgPresentStatus) == 12);
 
 using FgLog = void (*)(const char* message, int32_t level, void* user);
 
@@ -90,6 +97,7 @@ struct FgLibrary {
     FgResult (*xefgSwapChainD3D12TagFrameResource)(FgContext*, ID3D12CommandList*, uint32_t, const FgResource*) = nullptr;
     FgResult (*xefgSwapChainTagFrameConstants)(FgContext*, uint32_t, const FgConstants*) = nullptr;
     FgResult (*xefgSwapChainGetProperties)(FgContext*, FgProperties*) = nullptr;
+    FgResult (*xefgSwapChainGetLastPresentStatus)(FgContext*, FgPresentStatus*) = nullptr;
     FgResult (*xefgSwapChainSetEnabled)(FgContext*, uint32_t) = nullptr;
     FgResult (*xefgSwapChainSetPresentId)(FgContext*, uint32_t) = nullptr;
     FgResult (*xefgSwapChainSetNumInterpolatedFrames)(FgContext*, uint32_t) = nullptr;
@@ -102,10 +110,6 @@ struct FgLibrary {
     decltype(&::xellSetSleepMode) xellSetSleepMode = nullptr;
     decltype(&::xellSleep) xellSleep = nullptr;
     decltype(&::xellAddMarkerData) xellAddMarkerData = nullptr;
-
-    // Windows' own, loaded here so that the engine does not need Direct3D 12 to start
-    PFN_D3D12_CREATE_DEVICE createDevice = nullptr;
-    HRESULT(WINAPI* createFactory)(UINT, REFIID, void**) = nullptr;
 
     bool loaded = false;
     explicit operator bool() const { return loaded; }

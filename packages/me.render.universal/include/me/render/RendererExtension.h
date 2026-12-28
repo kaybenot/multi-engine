@@ -136,6 +136,7 @@ struct ExtensionFrame {
     float farPlane = 1000.0f;
     const QualityLevel* quality = nullptr;
     bool reflections = false;    // screen-space reflections are on in this view
+    bool leaves = false;         // there are materials that light shines through (SurfaceType::Leaves: leaves, curtains)
     bool ambientOcclusion = false;  // GTAO runs and darkens creases, also of light an extension finds (RendererExtension::tracesLight)
     const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame (or nullptr)
     ExtensionCulling* culling = nullptr;  // prepare(): takes parts for occlusion culling; stays valid for the draws of this view
@@ -208,7 +209,8 @@ struct ExtensionTracing {
     bool light = false;        // the light from the surroundings (replaces screen-space GI and every bake on opaque surfaces)
     bool reflections = false;
     bool sunShadows = false;   // of opaque surfaces
-    bool memory = false;       // the light around the camera, for screen-space GI where the picture has none (recordTracedMemory)
+    bool memory = false;       // the light around the camera (recordTracedMemory): for screen-space GI where the picture has none, and with
+                               // `light` for what shines through leaves and curtains
     bool memoryReady = false;  // memory: everything that stands there is known to the rays
     // light: its image has 1 / divisor of the render resolution in each axis; how it is accumulated and filtered
     uint32_t divisor = 2;
@@ -237,6 +239,15 @@ struct ExtensionTraceInputs {
     float preExposure = 1.0f;
     Mat4 invProj;             // of the (jittered) projection the depth was drawn with
     bool cut = false;         // nothing of the frames before belongs to this view
+};
+
+/// What moves with the camera in it or beside it, a car or a train: the light inside belongs to it, not to the places in the world it
+/// comes through.
+struct ExtensionHome {
+    uint32_t id = 0;       // never the same for two; 0: there is none
+    float toHome[3][4]{};  // render space -> its own space (rows, m)
+    Vec3 low, high;        // what is in it, in its space
+    float share = 0.0f;    // 0..1: how much its probes count (less when the camera is about to be too far away)
 };
 
 struct ExtensionShadowDraw {
@@ -304,6 +315,9 @@ public:
     virtual void invalidateAsset(uint64_t /*asset*/) {}  // an asset changed on disk (0: all of them)
     virtual void dropTarget(uint32_t /*target*/) {}      // a render target is gone: what was kept for it
     virtual EffectPlayer* effects() { return nullptr; }
+    /// Before recordTracedMemory: what the camera rides in, which gets probes of its own. was: last frame's id for this view, kept while
+    /// it can be.
+    virtual ExtensionHome tracedHome(const ExtensionTraceInputs& /*in*/, uint32_t /*was*/) { return {}; }
 };
 
 /// A camera of this frame, for what an extension adds to the scene's objects near it (ExtensionType::items).

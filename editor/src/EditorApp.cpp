@@ -1503,7 +1503,12 @@ void EditorApp::drawModals() {
     // ---- new project
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("New project")) + " " + ids[1]).c_str(), nullptr, flags)) {
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetKeyboardFocusHere();
+            std::string error;
+            projectPresets_ = loadProjectPresets(options_.engineDir, &error);
+            if (projectPresets_.empty()) logError("{}", error);
+        }
         ImGui::InputText(tr("Name"), newProjectName_, sizeof(newProjectName_));
         ImGui::SetNextItemWidth(380);
         ImGui::InputText("##location", newProjectLocation_, sizeof(newProjectLocation_));
@@ -1520,6 +1525,19 @@ void EditorApp::drawModals() {
             ui::hint(tr("Singleplayer: the game runs its server inside the client; the code is split into server and client all the same. "
                         "Can be changed later (Project Settings > Player)."));
         }
+        if (!projectPresets_.empty()) {
+            newProjectPreset_ = std::clamp(newProjectPreset_, 0, static_cast<int>(projectPresets_.size()) - 1);
+            const ProjectPreset& preset = projectPresets_[static_cast<size_t>(newProjectPreset_)];
+            if (ImGui::BeginCombo(tr("Starting settings"), tr(preset.name.c_str()))) {
+                for (size_t i = 0; i < projectPresets_.size(); ++i) {
+                    if (ImGui::Selectable(tr(projectPresets_[i].name.c_str()), static_cast<int>(i) == newProjectPreset_)) newProjectPreset_ = static_cast<int>(i);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(projectPresets_[i].what.c_str()));
+                }
+                ImGui::EndCombo();
+            }
+            ui::hint(tr(projectPresets_[static_cast<size_t>(newProjectPreset_)].what.c_str()));
+            ui::hint(tr("Only a starting point: everything can be changed later in Project Settings."));
+        }
         ImGui::Checkbox(tr("Create a git repository (version control)"), &newProjectGit_);
         bool valid = newProjectName_[0] != 0 && newProjectLocation_[0] != 0;
         ImGui::BeginDisabled(!valid);
@@ -1527,7 +1545,7 @@ void EditorApp::drawModals() {
             Project created;
             std::string error;
             if (createProject(options_.engineDir, pathFromUtf8(newProjectLocation_), newProjectName_, static_cast<GameType>(newProjectGameType_), created,
-                              &error)) {
+                              &error, projectPresets_.empty() ? kDefaultProjectPreset : projectPresets_[static_cast<size_t>(newProjectPreset_)].id)) {
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
                 const bool git = newProjectGit_;
                 const fs::path root = created.root;

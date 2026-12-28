@@ -5,10 +5,15 @@
 //
 // Grid space is render space + shift: it stays where it is when the render origin moves. Cells are addressed around (a cell
 // keeps its texel while the grid follows the camera). Light is kept in nits, so that a change of the exposure does not matter.
+//
+// The last level rides along with a car or a train the camera is in (MEFrame::lightMemoryHome), and lights only what is in it: probes that
+// stay in the world are now in the cabin, now under the sky, and the cabin was as bright as the street. Its cells, and the directions
+// its probes see far in, turn with it; the directions light comes from are the world's.
 #pragma once
 #include "me_screen.slang"
 
-static const int ME_MEMORY_LEVELS = 3;   // = kMemoryLevels in ScreenSpaceGI.cpp, as the others here
+static const int ME_MEMORY_LEVELS = 4;   // = kMemoryLevels in ScreenSpaceGI.cpp, as the others here
+static const int ME_MEMORY_HOME = 3;     // the last level: see below; the ones before it stay in the world
 static const int ME_MEMORY_PROBES = 16;  // of a level on a side
 static const int ME_MEMORY_OCTA = 8;     // texels of a probe's map of distances on a side
 static const float ME_MEMORY_FAR = 2.0;  // the farthest distance in it, in probe spacings
@@ -17,9 +22,35 @@ struct MELightMemory
 {
     float4 shift;      // xyz = grid space - render space, w = 1: there is a memory
     float4 size;       // x = from probe to probe in the first level (m), z = 1: everything is forgotten, w = share forgotten this frame
-    int4 corner[3];    // each level's first probe
-    int4 before[3];    // and last frame's
+    int4 corner[4];    // each level's first probe
+    int4 before[4];    // and last frame's
 };
+
+// From probe to probe, m.
+float meMemorySize(int level)
+{
+    return level == ME_MEMORY_HOME ? meFrame.lightMemoryHome[4].w : meFrame.lightMemory.w * float(1 << level);
+}
+// Render space <-> the space of the level that rides along.
+float3 meMemoryTurnHome(float3 v)
+{
+    return float3(dot(meFrame.lightMemoryHome[0].xyz, v), dot(meFrame.lightMemoryHome[1].xyz, v), dot(meFrame.lightMemoryHome[2].xyz, v));
+}
+float3 meMemoryTurnBack(float3 v)
+{
+    return meFrame.lightMemoryHome[0].xyz * v.x + meFrame.lightMemoryHome[1].xyz * v.y + meFrame.lightMemoryHome[2].xyz * v.z;
+}
+float3 meMemoryHomeShift() { return float3(meFrame.lightMemoryHome[0].w, meFrame.lightMemoryHome[1].w, meFrame.lightMemoryHome[2].w); }
+float3 meMemoryToHome(float3 p) { return meMemoryTurnHome(p) + meMemoryHomeShift(); }
+float3 meMemoryFromHome(float3 p) { return meMemoryTurnBack(p - meMemoryHomeShift()); }
+// How far a place of that space is in it (0..1).
+float meMemoryInHome(float3 home)
+{
+    if (meFrame.lightMemoryHome[4].w <= 0.0)
+        return 0.0;
+    const float3 inside = min(home - meFrame.lightMemoryHome[3].xyz, meFrame.lightMemoryHome[4].xyz - home);
+    return saturate(1.0 + min(inside.x, min(inside.y, inside.z)) / 0.05);
+}
 
 // The texels of a probe: 0 = luminance harmonics (nits), 1 = chroma, share of the directions that see the sky, how good a place it
 // is (0: inside a wall, or not made yet), 2 = what its rays keep for themselves (me_livememory.slang; x = turns averaged).
@@ -96,14 +127,19 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
     MEMemorySample sum = meMemoryNone();
     float left = 1.0, outside = 1.0;  // what a coarser level still has to give; how far the place is out of all of them
     float most = 1e30;                // light a coarser level may tell of
-    for (int level = 0; level < ME_MEMORY_LEVELS && left > 0.01; ++level)
+    const float3 atHome = meMemoryToHome(position - meFrame.lightMemory.xyz);
+    const float inHome = meMemoryInHome(atHome) * meFrame.lightMemoryHome[3].w;
+    for (int k = inHome > 0.0 ? -1 : 0; k < ME_MEMORY_HOME && left > 0.01; ++k)
     {
-        const float size = spacing * float(1 << level), off = 0.25 * size;
-        const float3 p = (position + normal * off) / size - 0.5;
-        const float3 first = corners[level].xyz;
+        const bool home = k < 0;
+        const int level = home ? ME_MEMORY_HOME : k;
+        const float size = home ? meFrame.lightMemoryHome[4].w : spacing * float(1 << level), off = 0.25 * size;
+        const float3 n = home ? meMemoryTurnHome(normal) : normal;
+        const float3 p = ((home ? atHome : position) + n * off) / size - 0.5;
+        const float3 first = home ? meFrame.lightMemoryHome[5].xyz : corners[level].xyz;
         // inside the level, fading over its last cell
         const float3 inside = min(p - first, first + float(ME_MEMORY_PROBES - 1) - p);
-        const float here = saturate(min(inside.x, min(inside.y, inside.z)));
+        const float here = saturate(min(inside.x, min(inside.y, inside.z))) * (home ? inHome : 1.0);
         if (here <= 0.0)
             continue;
         outside *= 1.0 - here;
@@ -122,10 +158,10 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
             if (chroma.w <= 0.0)
                 continue;
             const float3 t = select(o == 1, f, 1.0 - f);
-            const float3 toProbe = (float3(o) - f) * size + normal * off;
-            const float front = surface ? saturate(dot(toProbe, normal) / off) : 1.0;  // (0: behind the surface)
+            const float3 toProbe = (float3(o) - f) * size + n * off;
+            const float front = surface ? saturate(dot(toProbe, n) / off) : 1.0;  // (0: behind the surface)
             // (from a little way off the surface, which the probe hardly tells from the surface itself)
-            const float open = meMemorySeen(distances, level, cell, normal * (0.5 * off) - toProbe);
+            const float open = meMemorySeen(distances, level, cell, n * (0.5 * off) - toProbe);
             const float w = (t.x * t.y * t.z + 1e-4) * chroma.w * (front * front + 1e-3) * (open + 1e-4);
             weight[i] = w;
             seen[i] = open;
@@ -154,14 +190,14 @@ MEMemorySample meMemoryAt(float4 corners[3], float spacing, Texture3D<float4> pr
         // (little: all of them are behind something, or nearly. One that sees the place from the far corner of its cell is enough: what the
         // coarser levels say is worse, their probes are more often under the floor or behind the wall)
         const float sure = saturate(weights * 200.0);
-        const float k = left * here * max(sure, 1e-6) / weights;
+        const float share = left * here * max(sure, 1e-6) / weights;
         const float dim = min(1.0, most * weights / max(m.light.x, 1e-9));
         // (nor may a coarser level be far brighter than the finer one: a probe under a floor saw the sunlit yard, and the corner over it was white)
         most = min(most, 4.0 * dim * m.light.x / weights);
-        sum.light += k * dim * m.light;
-        sum.chroma += k * dim * m.chroma;
-        sum.sky += k * m.sky;
-        sum.known += k * weights;
+        sum.light += share * dim * m.light;
+        sum.chroma += share * dim * m.chroma;
+        sum.sky += share * m.sky;
+        sum.known += share * weights;
         left -= left * here * sure;
     }
     // (inside the grid the probes answer, however few of them see the place: what else could be said there is a guess at the sky)

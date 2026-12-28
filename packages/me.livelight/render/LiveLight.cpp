@@ -26,8 +26,11 @@ struct LiveParams {
     float treeShift[4];
     float switched[8][4];
     float wakes[8][4];
+    struct Carrier {  // LiveCarrier: rows of render space -> its space, back, and to where that was in the last frame
+        float toHome[3][4], toRender[3][4], before[3][4], low[4], high[4];
+    } carriers[LiveCarriers::kCount];
 };
-static_assert(sizeof(LiveParams) == 31 * 16);
+static_assert(sizeof(LiveParams) == (31 + 11 * LiveCarriers::kCount) * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 80;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
@@ -46,10 +49,11 @@ constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing loo
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
-constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang), an eighth a frame
+constexpr float kHomeBeside = 4.0f;  // m from the camera: a car this near gets probes of its own (tracedHome)
+constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 4;  // of screen-space GI's memory of light (me_lightmemory.slang)
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
-// What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..3).
+// What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..4).
 struct PatchQuality {
     float lines;     // a patch covers about as many along a side, of a picture 1080 lines high: the same work at any resolution
     float rays;      // per patch and frame
@@ -57,9 +61,19 @@ struct PatchQuality {
     float steps;     // along the way over the screen for what is smaller than a patch
     uint32_t divisor;
     float looks;     // most of them a frame, of four rays each: what asks for more waits its turn
+    uint32_t askEvery;  // pixels along each axis: one of them asks for its patch, another one in every frame
     float patience;  // a patch whose light does not change averages so many times Settle Frames: fewer rays need more frames to be as calm
 };
-constexpr PatchQuality kPatchQuality[3] = {{32, 12, 48, 6, 4, 16000, 2}, {24, 16, 64, 8, 2, 24000, 1.5f}, {16, 24, 64, 12, 2, 40000, 1}};
+constexpr PatchQuality kPatchQuality[4] = {
+    {48, 8, 48, 4, 4, 8000, 2, 3}, {32, 12, 48, 6, 4, 16000, 1, 2}, {24, 16, 64, 8, 2, 24000, 1, 1.5f}, {16, 24, 64, 12, 2, 40000, 1, 1}};
+PatchQuality patchQuality(const QualityLevel& q) {
+    PatchQuality p = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 4u) - 1];
+    if (q.surfaceCachePatchPixels) p.lines = static_cast<float>(q.surfaceCachePatchPixels);
+    if (q.surfaceCacheRays) p.rays = static_cast<float>(q.surfaceCacheRays);
+    if (q.surfaceCacheFrameRays) p.looks = std::min(std::max(static_cast<float>(q.surfaceCacheFrameRays) / 4.0f, 1.0f), 0.9f * kMostLooks);
+    if (q.surfaceCacheResolution) p.divisor = std::bit_floor(std::min(q.surfaceCacheResolution, 8u));
+    return p;
+}
 
 struct LightData {  // what collect() stores for a view
     std::shared_ptr<LiveGround> ground;
@@ -290,8 +304,8 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         patches_ = pipelinesReady(PatchSweep, end);
     }
     t.light = traces_ || patches_;
-    if (!t.light && gi.screenSpace) {
-        if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("screen-space GI: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
+    if (t.light ? frame.leaves : gi.screenSpace) {
+        if (!std::exchange(memoryPipeline_, true) && !createPipelines(Memory, PassCount)) logError("the light around the camera: the shader of its rays is missing or does not compile (shaders/livememory*.spv)");
         t.memory = pipelinesReady(Memory, PassCount);
         t.memoryReady = scene_.complete();
     }
@@ -310,7 +324,7 @@ ExtensionTracing LiveLight::tracesLight(const ExtensionFrame& frame) {
         else known->second = now;
     }
     if (patches_) {
-        const PatchQuality& quality = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
+        const PatchQuality quality = patchQuality(q);
         t.divisor = quality.divisor;
         // ambient occlusion reaches as far as the patches are smoothed: what is larger, they know themselves. (Only as far as one patch it
         // could hardly be seen: against path traced pictures of a building 44 % of the fine shading was there, now 77 %.)
@@ -377,15 +391,27 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         cacheOrigin_ = f.origin - shift;
         placed_ = true;
         clear_ = true;
+        carriers_.clear();
     }
     if (f.view->cut && v->updates && scene_.replaced()) {  // another map: its light is not this one's
         clear_ = true;
+        carriers_.clear();
         if (data && data->ground) data->ground->forget();
     }
     // Nobody kept it up for a while (another way of lighting was chosen, and is no more): the day may be another one, and doors stand
     // elsewhere. To begin anew takes less time than to forget. The same when the scene's walls have only just come.
     if (v->updates && ((updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) || (scene_.complete() && !wasComplete_))) clear_ = true;
     if (v->updates) wasComplete_ = scene_.complete();
+    // --- what moves takes the places of its light along
+    if (v->updates) {
+        bodies_ = scene_.bodies();
+        for (LiveCarriers::Body& b : bodies_) {
+            b.now.at = b.now.at + shift;
+            b.before.at = b.before.at + shift;
+        }
+        carriers_.update(bodies_, f.view->deltaTime);
+    }
+    scene_.carry(carriers_);
     v->clear = clear_;
     if (clear_ || in.cut) freshUntil_ = tick_ + kFramesFresh;
     if (v->updates) {
@@ -416,19 +442,37 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         switchedLamps(lights, shift, p.switched);
         wakePatches(f.view->lighting, shift, p.wakes);
     }
+    for (uint32_t i = 0; i < LiveCarriers::kCount; ++i) {
+        const LiveCarriers::Carrier& c = carriers_[i];
+        LiveParams::Carrier& to = p.carriers[i];
+        if (c.id == 0) continue;
+        const LiveCarriers::Pose render{.at = shift * -1.0f};  // the cache's space -> render space
+        const auto rows = [](const LiveCarriers::Pose& pose, float (&out)[3][4]) {
+            const float at[3] = {pose.at.x, pose.at.y, pose.at.z};
+            for (int r = 0; r < 3; ++r) set4(out[r], pose.rows[r].x, pose.rows[r].y, pose.rows[r].z, at[r]);
+        };
+        rows(render * c.pose, to.toRender);
+        rows((render * c.pose).inverse(), to.toHome);
+        rows(render * c.before, to.before);
+        set4(to.low, c.low.x, c.low.y, c.low.z, 0);
+        set4(to.high, c.high.x, c.high.y, c.high.z, 0);
+        const uint32_t state = (c.moves ? 1u : 0u) | (c.young ? 2u : 0u);
+        std::memcpy(&to.low[3], &c.id, 4);
+        std::memcpy(&to.high[3], &state, 4);
+    }
     const float pixel = 2.0f * std::tan(f.view->fovY * 0.5f) / static_cast<float>(std::max(f.height, 1u));  // size at 1 m
     ScreenEffects::uvToView(in.invProj, p.uvToView);
     set4(p.full, f.width, f.height, 1.0f / static_cast<float>(f.width), 1.0f / static_cast<float>(f.height));
     set4(p.trace, q.liveLightQuality >= 3 ? 4 : 1, scene.range, std::max(env.ssgi.radius, 0.25f), 1);
     set4(p.history, in.colorHistory ? in.historyExposure : 0.0f, in.colorHistoryMips - 1, kBrightestRay, std::clamp(patches_ ? cache.bounce : s.bounce, 0.0f, 1.0f));
     // a place covers no less than some of the picture: the distance up to which the smallest ones are used
-    const PatchQuality& pq = kPatchQuality[std::clamp(q.surfaceCacheQuality, 1u, 3u) - 1];
+    const PatchQuality pq = patchQuality(q);
     const float covers = patches_ ? pixel * pq.lines * static_cast<float>(f.height) / 1080.0f : pixel * 24.0f;  // at 1 m
     const float size = std::max(patches_ ? cache.patchSize : s.placeSize, 0.01f);
     set4(p.cache, size, std::max(size / covers, 1.0f), std::max(patches_ ? cache.settleFrames * pq.patience : s.settleFrames, 1.0f), kLampsLookedAt);
     set4(p.shift, shift.x, shift.y, shift.z, pixel);
     set4(p.reflect, std::clamp(s.minSmoothness, 0.0f, 1.0f), 0, 0, 0);
-    set4(p.sun, renderer_->shadowSettings().sunAngle * 0.5f * 3.14159265f / 180.0f, 0, 0, 0);
+    set4(p.sun, renderer_->shadowSettings().sunAngle * 0.5f * 3.14159265f / 180.0f, 0, 0, pq.askEvery);
     const uint32_t table[4] = {placeCount_ - 1, listSize_ / 2, tick_, kFramesKept}, counts[4] = {lit, tick_ & 1u, sweepAt_, listSize_};
     std::copy_n(table, 4, p.table);
     std::copy_n(counts, 4, p.counts);
@@ -572,7 +616,8 @@ bool LiveLight::recordPatches(const ExtensionTraceInputs& in, const std::shared_
                 dispatch(c.cmd, *v, PatchSweep, {}, placeCount_ / 64, 1);  // (all but a part of it only looks whether the day changed)
                 computeBarrier(c.cmd);
             }
-            dispatch(c.cmd, *v, PatchAsk, own, groupsX, groupsY);
+            const uint32_t every = static_cast<uint32_t>(v->params.sun[3]);
+            dispatch(c.cmd, *v, PatchAsk, own, (groupsX + every - 1) / every, (groupsY + every - 1) / every);
             computeBarrier(c.cmd);
             if (!v->updates) return;
             dispatch(c.cmd, *v, PatchArguments, {}, 1, 1);
@@ -643,7 +688,7 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
     const RGTextureDesc low = g.desc(lightA);
     set4(v->params.low, low.width, low.height, 1.0f / static_cast<float>(low.width), 1.0f / static_cast<float>(low.height));
     if (patches_) {
-        v->params.trace[3] = static_cast<float>(kPatchQuality[std::clamp(in.frame->quality->surfaceCacheQuality, 1u, 3u) - 1].divisor);
+        v->params.trace[3] = static_cast<float>(patchQuality(*in.frame->quality).divisor);
         return scene_.complete() && recordPatches(in, v, lightA, lightB);  // (until the scene is there: screen-space GI)
     }
     v->params.trace[3] = in.frame->quality->liveLightQuality == 1 ? 4.0f : 2.0f;
@@ -692,8 +737,35 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
     return true;
 }
 
-// The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang).
-bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool all) {
+// What the camera is in, or right beside: seen from outside, the light in a car matters too.
+ExtensionHome LiveLight::tracedHome(const ExtensionTraceInputs& in, uint32_t was) {
+    ExtensionHome home;
+    const std::shared_ptr<View> v = prepareView(in);
+    if (!v) return home;
+    float nearest = kHomeBeside;
+    const Vec3 eye = in.frame->camera;
+    for (uint32_t i = 0; i < LiveCarriers::kCount; ++i) {
+        const LiveCarriers::Carrier& c = carriers_[i];
+        if (c.id == 0) continue;
+        const LiveParams::Carrier& p = v->params.carriers[i];
+        const auto row = [&](int r) { return p.toHome[r][0] * eye.x + p.toHome[r][1] * eye.y + p.toHome[r][2] * eye.z + p.toHome[r][3]; };
+        const Vec3 at{row(0), row(1), row(2)};
+        const Vec3 out = at - Vec3{std::clamp(at.x, c.low.x, c.high.x), std::clamp(at.y, c.low.y, c.high.y), std::clamp(at.z, c.low.z, c.high.z)};
+        const float away = std::sqrt(lengthSq(out)), counts = away - (c.id == was ? 1.0f : 0.0f);  // (last frame's stays until another is clearly nearer)
+        if (away >= kHomeBeside || counts >= nearest) continue;
+        nearest = counts;
+        home.share = std::min(kHomeBeside - away, 1.0f);
+        home.id = c.id;
+        std::memcpy(home.toHome, p.toHome, sizeof(home.toHome));
+        home.low = c.low;
+        home.high = c.high;
+    }
+    return home;
+}
+
+// The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang). When it begins, all probes are new, and new ones
+// have their turn in every frame: `all` asks for nothing more.
+bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture probes, RGTexture distances, bool /*all*/) {
     const std::shared_ptr<View> v = prepareView(in);
     if (!v || !scene_.complete() || !distances) return false;
     RenderGraph& g = *in.frame->graph;
@@ -701,17 +773,11 @@ bool LiveLight::recordTracedMemory(const ExtensionTraceInputs& in, RGTexture pro
         if (in.frame->reads) in.frame->reads(b);
         b.write(probes, RGUsage::StorageReadWrite);
         b.write(distances, RGUsage::StorageReadWrite);
-        return [this, v, probes, distances, all](RGContext& c) {
+        return [this, v, probes, distances](RGContext& c) {
             if (!v->built) return;
             const rhi::ResourceWrite own[] = {rhi::textureWrite(23, rhi::ResourceType::StorageTexture, c.view(probes), rhi::Layout::General),
                                               rhi::textureWrite(24, rhi::ResourceType::StorageTexture, c.view(distances), rhi::Layout::General)};
-            const uint32_t frame = v->params.table[2];  // (says whose turn it is)
-            for (uint32_t i = 0; i < (all ? 8u : 1u); ++i) {
-                if (i) computeBarrier(c.cmd);
-                v->params.table[2] = frame + i;
-                dispatch(c.cmd, *v, Memory, own, kMemoryProbes / 8, 1);
-            }
-            v->params.table[2] = frame;
+            dispatch(c.cmd, *v, Memory, own, kMemoryProbes, 1);  // (an eighth of them has its turn, and each that is new)
         };
     });
     return true;

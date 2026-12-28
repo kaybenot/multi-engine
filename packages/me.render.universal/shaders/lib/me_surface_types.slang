@@ -282,13 +282,20 @@ float3 meTypeMainLight(MEBrdf b, float3 positionWS, float4 mask)
 
 // ------------------------------------------------------------------------------ surroundings
 // diffuse: the light on the surface (irradiance / pi), environment: what it reflects, coatEnvironment: what the lacquer
-// reflects, visibility: how much of the surroundings reach it (0..1).
-float3 meTypeAmbient(MEBrdf b, MEBaseLight light, float3 positionWS, float3 diffuse, float3 environment, float3 coatEnvironment, float visibility)
+// reflects, visibility: how much of the surroundings reach it (0..1). placeNormal: which way its front is, without the threads
+// and bumps of a normal map (mePlaceNormal): what shines through comes from behind all of it. behind: the light there, w: how far it is
+// known (meLightBehind).
+float3 meTypeAmbient(MEBrdf b, MEBaseLight light, float3 positionWS, float3 placeNormal, float3 diffuse, float4 behind, float3 environment, float3 coatEnvironment, float visibility)
 {
     float3 color = b.diffuseColor * diffuse + meEnvBRDF(b.f0, b.perceptual, b.NdotV) * environment;
 #if ME_SURFACE_TYPE == ME_SURFACE_SKIN || ME_SURFACE_TYPE == ME_SURFACE_LEAVES
     if (any(b.type.through > 0.002))
-        color += b.type.through * meBaseIrradiance(light, positionWS, -b.n) * visibility;
+    {
+        // (light probes know the light there. The sky does not know what stands before it: it counts as far as the front is open)
+        const MEBasePlace place = meBasePlace(light, positionWS, -placeNormal, -1.0);
+        const float probes = saturate(place.probes.weight);
+        color += b.type.through * lerp(meBaseIrradiance(place, -b.n) * lerp(visibility, 1.0, probes), behind.rgb, behind.w * (1.0 - probes));
+    }
 #elif ME_SURFACE_TYPE == ME_SURFACE_COAT
     float reflected = meEnvBRDF(float3(0.04, 0.04, 0.04), b.type.coatPerceptual, b.type.coatNdotV).x * b.type.s.coat;
     color = color * (1.0 - reflected) + coatEnvironment * reflected;

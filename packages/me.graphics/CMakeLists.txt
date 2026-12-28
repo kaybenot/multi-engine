@@ -11,6 +11,7 @@ set(_vulkan_sources
     src/VulkanDevice.cpp
     src/VulkanWindow.cpp
     src/VulkanAddon.cpp
+    src/Direct3DPresenter.cpp
     src/VmaImpl.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
 set(_vulkan_link me_volk)
@@ -51,6 +52,7 @@ me_add_package(
         src/RenderGraph.cpp
         src/Hdr.cpp
         src/FrameGeneration.cpp
+        src/FrameGraphs.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
         ${_vulkan_sources}
     LINK ${_vulkan_link} me_imgui SDL3::SDL3)
@@ -75,4 +77,10 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     target_compile_definitions(font_tests PRIVATE ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     me_warnings(font_tests)
     add_test(NAME font_tests COMMAND font_tests)
+
+    add_executable(indirect_draw_tests tests/IndirectDrawTests.cpp)
+    target_link_libraries(indirect_draw_tests PRIVATE me_graphics)
+    target_compile_definitions(indirect_draw_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    me_warnings(indirect_draw_tests)
+    add_test(NAME indirect_draw_tests COMMAND indirect_draw_tests)
 endif()

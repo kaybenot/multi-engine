@@ -240,6 +240,8 @@ void csSsgiSurfaces(uint3 id : SV_DispatchThreadID)
 //                         Otherwise the screen cannot say: the base light times the openness of the pixel, from the known
 //                         directions, and as far as they are few, how open the view was last frame (closed: a room)
 static const int SSGI_FAR = 2;
+// From here to there, in steps of the grid around the camera, light goes over from the picture to the grid (ssgi.md, section 30).
+static const float2 SSGI_TO_GRID = float2(1.0, 2.5);
 
 struct SsgiSeen  // a surface a sample found
 {
@@ -318,6 +320,26 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
         memory = meMemoryAt(corners, sp.memory.size.x, memoryProbes, memoryDistances, positionWS + sp.memory.shift.xyz, nWS);
     }
 #endif
+    const float gridKnown = memory.known * (1.0 - baked);
+    const float worldCell = sp.memory.size.x * clamp(depth / (sp.memory.size.x * 7.0), 1.0, 4.0);  // from probe to probe about here
+    const float memoryCell = lerp(worldCell, meFrame.lightMemoryHome[4].w, meMemoryInHome(meMemoryToHome(positionWS)) * meFrame.lightMemoryHome[3].w);
+    // Leaves, folds of cloth, a grille: the texel shows another of them in every frame of a movement, and what the picture has around each is
+    // another light every time. The grid has one for the place, whatever the material.
+    float ragged = 0.0;
+    if (gridKnown > 0.0)
+    {
+        const int apart = max(int(round(sp.full.x / sp.low.x)), 1);
+        for (int i = 0; i < 8; ++i)
+        {
+            const int k = i + (i > 3 ? 1 : 0);
+            const int2 q = clamp(fp + (int2(k % 3, k / 3) - 1) * apart, int2(0, 0), int2(sp.full.xy) - 1);
+            const float d = tex0.Load(int3(q, 0)).r;
+            if (!meScreenIsSky(d) && abs(d - depth) < 0.15 * depth)
+                ragged += step(0.012 * depth, abs(dot(N, meScreenViewPosition((float2(q) + 0.5) * sp.full.zw, d, sp.uvToView) - P)));
+        }
+        ragged = smoothstep(3.0, 6.0, ragged);  // (3: the texels beyond a straight edge or corner of a wall)
+    }
+    const float2 toGrid = lerp(SSGI_TO_GRID, float2(0.1, 0.4), ragged);
     const float memorySky = saturate(memory.sky / max(memory.known, 1e-4));  // how much of the sky the place sees
 
     SsgiSH sh;
@@ -480,10 +502,23 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                         radiance = (radiance * valid + before.radiance * before.valid) / (valid + before.valid);
                         valid = max(valid, before.valid);
                     }
-                    ssgiAdd(sh, radiance, dirWS, weight * valid);
-                    knownLight += radiance * (weight * valid);
-                    knownWeight += weight * valid;
-                    holeBasis += (weight * (1.0 - valid)) * float4(SSGI_Y0, SSGI_Y1 * dirWS);
+                    // Light from farther away than the grid around the camera is fine is taken from the grid, and so is what came into view
+                    // with this frame (its light is not known yet). The picture shows another part of the surroundings after every turn:
+                    // as long as all of it was asked, the light of a wall was another one each time, and followed late, in steps.
+                    const float4 basis = float4(SSGI_Y0, SSGI_Y1 * dirWS);
+                    const float far = smoothstep(toGrid.x, toGrid.y, len / memoryCell);
+                    const float fromGrid = weight * gridKnown * lerp(1.0, far, valid);
+                    if (fromGrid > 0.0)
+                    {
+                        const float3 m = meMemoryFrom(memory, dirWS) * (meFrame.exposure.x / memory.known);
+                        sh.y += m.x * basis * fromGrid;
+                        sh.cocg += m.yz * basis.x * fromGrid;
+                    }
+                    const float own = weight * valid * (1.0 - gridKnown * far);
+                    ssgiAdd(sh, radiance, dirWS, own);
+                    knownLight += radiance * own;
+                    knownWeight += own;
+                    holeBasis += (weight * (1.0 - valid) * (1.0 - gridKnown)) * basis;
                 }
                 havePrev = true;
                 prev = seen;
@@ -678,8 +713,8 @@ float ssgiRaggedWeight(float depth, float other, float cosine)
 // fewer, the noise of a bright patch that is rarely hit hides that the patch is gone),
 // weighted by the distance from this pixel's plane, each at most `cap` (a rare very bright sample, e.g. off a
 // small sunlit patch, must not look like a change of the light to all its neighbors).
-// meanA, meanB: the light itself averaged the same way, without the cap.
-float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap, out float4 meanA, out float3 meanB)
+// meanA, meanB: the light itself averaged the same way, without the cap. taps: how many of them were on this surface.
+float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap, out float4 meanA, out float3 meanB, out float taps)
 {
     int2 size = int2(sp.low.xy);
     float2 uv0 = (float2(ssgiFullPixel(id)) + 0.5) * sp.full.zw;
@@ -708,6 +743,7 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap,
             meanB += b.xyz * w;
             sumW += w;
         }
+    taps = sumW;
     if (sumW < 1e-4)
     {
         meanA = tex2.Load(int3(id, 0));
@@ -867,7 +903,13 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             float cap = histLength >= 4.0 ? max(histA.x, histWatch.y) * (1.0 + sp.filter.y) + 2.0 * sp.filter.y * sigma + 1e-4 : 1e6;
             float4 meanA;
             float3 meanB;
-            float mean = max(ssgiRawMean(id.xy, depth, normal, ragged, cap, meanA, meanB), 0.0);
+            float taps;
+            float mean = max(ssgiRawMean(id.xy, depth, normal, ragged, cap, meanA, meanB, taps), 0.0);
+            // A place that just came into view beside its own surface finds only that surface's taps next to it: another fold of a
+            // curtain, as dark as it likes. Taken for a history of its own, that was dragged along with the edge in motion and kept the
+            // place black for a second after. The light around it stands in for it, where there is enough of it: a leaf keeps what it has.
+            histLength = min(histLength, lerp(lerp(8.0, 1.0, smoothstep(2.0, 5.0, taps)), 64.0, smoothstep(0.3, 0.8, weights)));
+            known = histLength;
             // anti-lag: did the light change (a lamp, the sun, something passing by)? This frame's samples averaged over the surface
             // around the pixel are followed twice, over SSGI_WATCH_FRAMES frames and over as many as the history; when the two are
             // further apart than the noise of the short one allows, the history counts as shorter. (One frame's average alone is so
@@ -936,7 +978,8 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
     {
         float4 meanA;
         float3 meanB;
-        float mean = ssgiRawMean(id.xy, depth, normal, ragged, 1e6, meanA, meanB);
+        float taps;
+        float mean = ssgiRawMean(id.xy, depth, normal, ragged, 1e6, meanA, meanB, taps);
         watch = float4(mean, mean, 0.0, mean);
         outAv = meanA;
         outBv = float4(meanB, depth);

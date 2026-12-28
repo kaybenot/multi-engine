@@ -17,7 +17,7 @@ constexpr uint64_t kScratchBytes = 32ull << 20;  // for building several meshes 
 constexpr uint64_t kForgetFrames = 300;          // structures of meshes nobody saw for so long
 constexpr uint64_t kSpareFrames = 60;            // structures of meshes whose objects are all in groups: made again when one moves
 constexpr uint32_t kSeen = 1, kCasts = 2;        // instance masks (LIVE_SEEN, LIVE_CASTS)
-constexpr uint32_t kVertexColor = 1, kTwoSided = 2, kClip = 4, kMoves = 8, kGone = 16;  // ME_LIVE_*
+constexpr uint32_t kVertexColor = 1, kTwoSided = 2, kClip = 4, kMoves = 8, kGone = 16, kCarrierShift = 8;  // ME_LIVE_*
 constexpr uint32_t kSomeGone = 1u << 23;         // of an instance's index: a group with objects that are not there (LIVE_SOME_GONE)
 constexpr uint64_t kStillFrames = 60;            // an object that has not moved for so long may join a group
 constexpr uint64_t kPlanFrames = 30;             // how often groups are thought about
@@ -211,6 +211,8 @@ void LiveScene::known(size_t begin, size_t end, std::span<const DrawItem> items,
         if (same) {
             if (!inPlace) k = *before;
             k.moves = false;
+            const float here[6] = {position[0], position[1], position[2], position[3], scale[3], in.roll};
+            std::copy_n(here, 6, k.was);
         } else {
             Kept old;
             if (before) {
@@ -223,6 +225,13 @@ void LiveScene::known(size_t begin, size_t end, std::span<const DrawItem> items,
                     k.moves = std::abs(before->position[c] - (&shift.x)[c] - position[c]) > 1e-3f || std::abs(before->scale[c] - scale[c]) > 1e-5f;
                 k.moves |= std::abs(before->position[3] - position[3]) > 1e-5f || std::abs(before->scale[3] - scale[3]) > 1e-5f || std::abs(before->roll - in.roll) > 1e-5f;
             }
+            const float here[6] = {position[0], position[1], position[2], position[3], scale[3], in.roll};
+            std::copy_n(here, 6, k.was);
+            if (before) {
+                const float there[6] = {before->position[0] - shift.x, before->position[1] - shift.y, before->position[2] - shift.z, before->position[3], before->scale[3], before->roll};
+                std::copy_n(there, 6, k.was);
+            }
+            k.carrier = before ? before->carrier : 0;
             std::copy_n(position, 4, k.position);
             std::copy_n(scale, 4, k.scale);
             k.roll = in.roll;
@@ -238,6 +247,9 @@ void LiveScene::known(size_t begin, size_t end, std::span<const DrawItem> items,
             Vec3 lo = item.boundsMin, hi = item.boundsMax;
             if (!posed) renderer_->meshBounds(item.mesh, lo, hi);
             const float largest = std::max({std::abs(in.scale[0]), std::abs(in.scale[1]), std::abs(in.scale[2])});
+            const Vec3 a{lo.x * in.scale[0], lo.y * in.scale[1], lo.z * in.scale[2]}, b{hi.x * in.scale[0], hi.y * in.scale[1], hi.z * in.scale[2]};
+            k.low = {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)};
+            k.high = {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
             k.radius = (std::sqrt(lengthSq((lo + hi) * 0.5f)) + std::sqrt(lengthSq((hi - lo) * 0.5f))) * largest;
             rowsOf(in, k.rows);
             for (int c = 0; c < 3; ++c) k.color[c] = srgbToLinear(static_cast<float>((in.tint >> (8 * c)) & 255u) / 255.0f);
@@ -296,6 +308,7 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
     inside_.clear();
     moved_.clear();
     grouped_ = 0;
+    bodies_.clear();
     for (size_t i = 0; i < items.size(); ++i) {
         const bool near = all.near[i] != 0;
         Kept& k = all.now[i];
@@ -308,6 +321,15 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
         if (k.looked != groupsMade_) findGroup(k);
         if (!near && !k.joined.group) continue;  // (what is in a group of near objects stays in it)
         if (k.mesh.indexCount < 3 || lookOf(k.material).transparent) continue;
+        if (near && k.entity && k.seen && (k.moves || k.carrier)) {
+            LiveCarriers::Body& b = bodies_.emplace_back();
+            b.entity = k.entity;
+            b.now = LiveCarriers::Pose::of({k.position[0], k.position[1], k.position[2]}, k.position[3], k.scale[3], k.roll);
+            b.before = LiveCarriers::Pose::of({k.was[0], k.was[1], k.was[2]}, k.was[3], k.was[4], k.was[5]);
+            b.low = k.low;
+            b.high = k.high;
+            b.distance = k.distance;
+        }
         if (k.moves || (!k.seen && !first && k.entity)) moved_.push_back({{k.position[0], k.position[1], k.position[2]}, k.radius});
         if (k.posed) {
             posed_.push_back(static_cast<uint32_t>(i));
@@ -652,6 +674,14 @@ LiveScene::Group* LiveScene::join(const Plan& plan, std::vector<rhi::Acceleratio
     return groups_[place].get();
 }
 
+void LiveScene::carry(const LiveCarriers& carriers) {
+    const bool all = view_->carriers != carriers.version();  // (else only what moves can be news to this view)
+    view_->carriers = carriers.version();
+    if (!all && carriers.empty()) return;
+    for (Kept& k : view_->now)
+        if (all || k.moves) k.carrier = k.entity ? carriers.carrierOf(k.entity) : 0;
+}
+
 // What rays read about an object.
 LiveInstance LiveScene::recordOf(const Kept& k, const MaterialLook& look, uint64_t vertices, uint64_t indices) {
     LiveInstance r;
@@ -665,7 +695,7 @@ LiveInstance LiveScene::recordOf(const Kept& k, const MaterialLook& look, uint64
     r.emissionMap = look.emissionMap;
     r.cutoff = look.cutoff;
     r.smoothness = look.vertexColor ? 0.25f : look.smoothness;  // (default.slang)
-    r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip && look.baseMap ? kClip : 0u) | (k.moves ? kMoves : 0u);
+    r.flags = (look.vertexColor ? kVertexColor : 0u) | (look.twoSided ? kTwoSided : 0u) | (look.clip && look.baseMap ? kClip : 0u) | (k.moves ? kMoves : 0u) | (k.carrier << kCarrierShift);
     return r;
 }
 

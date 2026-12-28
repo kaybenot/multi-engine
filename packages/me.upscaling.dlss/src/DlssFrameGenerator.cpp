@@ -119,7 +119,11 @@ void DlssFrameGenerator::prepare(rhi::Device& device, rhi::CommandList& cmd, con
 VkResult DlssFrameGenerator::present(VulkanContext& context, VkQueue queue, const VkPresentInfoKHR& info) {
     if (!prepared_) set(0);  // a menu, a loading screen: only the drawn frames
     prepared_ = false;
-    return VulkanFrameGenerator::present(context, queue, info);
+    const VkResult r = VulkanFrameGenerator::present(context, queue, info);
+    sl::DLSSGState state;  // (it counts since the last time it was asked)
+    if (on_ && getState_ && getState_(kViewport, state, nullptr) == sl::Result::eOk && state.numFramesActuallyPresented > 0)
+        FrameGeneration::instance().shown(state.numFramesActuallyPresented);
+    return r;
 }
 
 void DlssFrameGenerator::marker(FrameMarker marker, uint64_t frame) {

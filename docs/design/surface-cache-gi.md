@@ -256,12 +256,13 @@ What is left there is light that still settles, not spots that come and go.
 
 **Cost.** On an RTX 3070 at 2560 x 1440, by the door, all of GI took 8.8 ms (*Low*) and 12.4 ms (*Medium*), 14 and 21 while the camera turned. Nearly all of it was one step: 6500 patches, each shooting its 12 to 72 rays one after another in one thread. So few threads leave most of the card idle, and all wait for the longest. Now `csPatchPlan` gives every patch its *looks* of four rays from one point, `csPatchShoot` runs a thread per look, and `csPatchUpdate` adds up what they found (80 bytes per look, 5 MB). When all patches together want more looks than the limit (16000, 24000 and 40000 for *Low*, *Medium* and *High*), each gets fewer, and never less than one. For 120 frames after a cut the limit is the whole list (59000): everything is new then, and with a small one the spots of the first two seconds are more than twice as many.
 
-RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a second, before the limit:
+RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a second:
 
 | | *Low* | *Medium* |
 |---|---|---|
 | a thread per patch | 8.8 ms, 14.2 ms | 12.4 ms, 21.4 ms |
 | a thread per look | 4.2 ms, 5.3 ms | 5.3 ms, 6.5 ms |
+| with the limit, neighbors ask once | 3.1 ms, 3.4 ms | 4.8 ms, 5.6 ms |
 
 **Black folds.** After a fresh start, folds of Sponza's curtains stayed black for seconds, and single round holes for minutes:
 
@@ -271,5 +272,68 @@ RTX 3070, 2560 x 1440, by the door, all of GI, still and turning at 40 degrees a
 - Without ray tracing units, a mesh's tree comes some frames after the mesh. Only then does the light change, so only then the patches around it wake.
 
 What the card showed next: with the limit of one update at 1000 times the light a patch shows, a wall beside sunlit cloth turned orange within
-half a minute, so it is 64 again. And a limit that is a multiple of what is shown keeps a patch that shows nothing black for good: folds of cloth
+half a minute, so it was 64 again. And a limit that is a multiple of what is shown keeps a patch that shows nothing black for good: folds of cloth
 were past their first updates before any light had bounced to them. Such a patch now counts as one the eye can just see (`LIVE_FAINT`).
+
+## 15. Woven cloth, and two starts that end in two places
+
+- **Color and brightness of rare light have limits of their own.** With 64 for both, the wall by the door stayed more than a stop darker after a start straight into the surface cache than after one with another method first: a patch that settled low could not take the rays it lives on. Brightness may now be 256 times what is shown, color 64 times; the rest takes the color of the light known there. Both hold from the 16th update on. (Holding them from the first made new patches dark for a minute, and white where a bright ray came first. A new patch also shows next to nothing, and a color over next to nothing has no limit: on the card one such value reached every patch within seconds and all of GI went black. Light too faint to see now has no color, and nothing that is not finite is ever stored.)
+- **A patch lies as the surface does.** The normal of a pixel has the threads of a woven cloth in it (the normal map). Rays that left along it went into the cloth's own surface and found darkness: black, ragged blots on Sponza's curtains. A patch now turns to the normal of the triangle that rays meet at its spot, as far as it stays on its side of the cell, and a direction into the surface is mirrored out of it.
+- **Rays of a patch start from one thing.** Their starts are spread over the cell, onto whatever surface is there. Beside the narrow red curtain a turquoise one hangs in the sun; its light, shown on red cloth, was the black hole. A start now has to be on the same object, facing the same way.
+- **The spot is looked for from the spot.** It was looked for from a little above, along the normal: with another fold in between, the patch came to stand on that one's far side, in the sun. The light of the sunlit side then lay on the shaded cloth in gray and black patches. Now the nearest surface along the normal counts, seen from the spot itself.
+- **Folds that still lack light borrow it.** A patch with few neighbors that has less than a third of the light, in any of the three colors, of a larger patch at the same spot shows what that one does. Not on whole walls (dark corners came out 8 % too bright) and not while light changes there (a door that shut stayed lit).
+
+The test scene in the cloud had smooth normals and showed none of this. Tilting the normals of its red cloth at random did.
+
+## 16. Colored spots after a move
+
+Kamil's last complaint: where a move uncovers places the cache knows nothing about, colored spots show for a moment. A turn of 75 degrees in 25 frames shows them in the cloud: on a dark wall, each new patch met one bright ray or none, and showed it. Compared with the settled picture, brightened six times, the worst color error right after the turn was 21, half a second later 11.
+
+- What new patches found of rare light is averaged with what the patches around them found, until they are 64 updates old.
+- A new patch takes the light of a larger one up to four sizes above it (rays keep those where nobody looks), and for 12 updates instead of 8.
+- The color of rare light counts for a third at first and fully after 12 updates.
+
+Now it is 6 and 3, and what is left changes smoothly.
+
+## 17. Very Low, and numbers of its own
+
+Kamil asked for a way to have the effect very cheaply. *Very Low* (patches of 48 pixels, 8 rays, at most 32,000 rays a frame, one of four pixels asks for its patch in a frame) comes before *Low*, so the other qualities are 2 to 4 now. In the cloud, after the turn of section 16, its worst color error is 8, less than *Medium* had before that section. Times on the RTX 3070 are still to be measured.
+
+Kamil then compared them in the demo: Very Low looks very good for its price, and what the finer ones add is not worth the frames they take. So every quality level starts with it (until then Very Low, Low, Medium and High on the levels Low to Ultra). A project that has saved its levels keeps its numbers. In the test rooms Very Low is as exact as Medium (typically 0.98 and 0.93 of the path traced light, Medium 0.96 and 0.93). It follows changes more slowly: a second after a door opened 59 % of the light is there (Medium 78 %), two seconds after it shut 24 % is left (Medium 9 %).
+
+A quality level, and a game for its player, can also set the numbers one by one: patch size, rays of a patch, rays of a frame, resolution. The way a quality is made of them stays the engine's.
+
+## 18. Light through a thin wall, now and then
+
+The test of a house with thin walls failed about once in 20 runs: a dark room kept some light of the bright one next door. With an empty cache before every room it showed in 28 % of the starts within 4 frames, so changes could be judged in minutes. A patch knows the walls around it in eight directions, and two things went wrong with that:
+
+- A patch that a ray has just made has not looked for its walls yet, and counted as one without any. Now a ray asks.
+- Beside a corner, or where a wall ends, eight directions allow more than one reading, and the wrong one looked past a wall of 10 cm. A new patch then began with the light of the other side, and what lives on many bounces kept it for minutes. Light that is carried on (what a ray finds at its hit, what a new patch begins with) now asks a ray where the readings differ. Pixels do not: they ask far more often, and show a mistake only where they are.
+
+The spot a patch shoots from is also looked for from a hair above the surface. A ray from the surface itself can miss it and find the other side of a thin wall.
+
+One start in 128 is left, with a thousandth of the bright room's light.
+
+## 19. Light through curtains and leaves
+
+On the graphics card the big red curtain of the demo changed its brightness 13 times with the method: 6.3 cd/m² with light probes, 0.9 with screen space, 0.5 with the surface cache, 0.2 with rays. What the material lets through (35 %) times the light on its sunlit side gives 3 to 14. The light on its front was right with all of them. What came through it was missing: the material took the sky for the light behind it, and as much of it as the *front* is open. Under a vault that is next to nothing.
+
+Harmonics over the whole sphere in the patches or in the shared picture were no way out: a pixel that gathers light does not know its material, and every other surface would pay for them. But the memory of light that screen space keeps ([its §26](ssgi.md#26-light-that-is-not-in-the-picture)) is a grid of probes in the world that know the light from all sides, and what each of them can see.
+
+- Leaves and cloth now take the light behind them from the probes of that grid that stand on the far side (`meLightBehind`). Light probes a map has go first, and where the grid knows nothing all is as before.
+- The surface cache and the ray traced method fill the same grid, but only in a scene with a material that light shines through (`ExtensionFrame::leaves`). The light on the front stays that of their rays (`lightMemoryCorner[0].w`), so nothing is counted twice.
+- Beside them a quarter of the grid's rays is enough: 384 of the 12,288 probes have their turn in a frame, 25,000 rays. New and changed ones have it in every frame, as with screen space ([why](ssgi.md#29-a-probe-that-starts-again-is-seen)). A change is noticed later: a lamp that is switched shows through a curtain after one to two seconds.
+
+**Test**: `livelight_tests --only curtain`, a curtain in the doorway of a dark room, the room behind it in the sun. Against the light the path tracer finds on both sides of the cloth:
+
+| method | before | now |
+|---|---|---|
+| ray traced | -5.7 stops | -0.1 |
+| surface cache, with ray tracing units or its own tree | -5.7 | -0.1 |
+| screen space | -0.8 | +0.5 |
+
+**Limits.** Light that shines through is in the picture, but not in the rays: they take a curtain for a wall, so it does not light the room behind it. The probes stand 1 m apart near the camera, so a fold does not have its own light behind it. What the grid costs beside the surface cache on a graphics card is not measured yet.
+
+## 20. In a moving car
+
+Patches on what moves as one, a car with all that is in it, are kept in a space that moves along: [moving-light.md](moving-light.md).

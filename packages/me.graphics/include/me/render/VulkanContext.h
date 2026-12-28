@@ -60,6 +60,10 @@ public:
     void shutdown();
 
     // Returns false when there is nothing to draw into (minimized, swapchain being recreated).
+    // Before the input is read: the wait beginFrame() has to do anyway (AppWindow::waitForFrame). Milliseconds.
+    double waitForFrame();
+    void holdSubmits(bool on) { holdSubmits_ = on; }  // AppWindow::holdSubmits
+    WindowBackend::Held held() const { return held_; }
     bool beginFrame(Frame& out);
     // Translates the frame's commands, then drawTarget records what goes on the swapchain image (a color attachment
     // meanwhile); submits both and presents. Only the second part waits for the image: the display may still show it,
@@ -188,6 +192,12 @@ public:
     VkExtent2D swapchainExtent() const { return swapchainExtent_; }
     /// Who makes the window's swapchain and presents (VulkanAddon.h; null: Vulkan itself), from the next frame on.
     void setFrameGenerator(VulkanFrameGenerator* generator);
+    /// A frame's commands go to the GPU in about this many submissions instead of one (0 or 1), from the next frame on.
+    /// For a library that shows pictures through a queue of its own while a frame is drawn: other work gets in only
+    /// between two submissions, however high its priority.
+    void setFrameParts(uint32_t parts) { frameParts_ = parts; }
+    /// Submissions the last frame went to the GPU in.
+    uint32_t lastFrameParts() const { return lastFrameParts_; }
     /// Waits until the GPU and a frame generator's threads are done with everything.
     void idle();
     VmaAllocator allocator() const { return allocator_; }
@@ -219,7 +229,13 @@ private:
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         std::vector<std::function<void()>> deletions;
         rhi::CommandList commands;
+        uint64_t timed = UINT64_MAX;  // the frame whose timestamps are in the slot's queries (UINT64_MAX: none)
     };
+    // Timestamps around everything a frame sends (Device::FrameTimes): the frame's commands and the pass on the window's
+    // image, two each. The image is waited for between them, so that wait does not count as work.
+    static constexpr uint32_t kFrameStamps = 4;
+    void stampFrame(VkCommandBuffer cmd, const FrameData& f, uint32_t stamp);
+    void readFrameStamps(FrameData& f);
 
     bool createSwapchain(std::string* error);
     void destroySwapchain();
@@ -311,6 +327,8 @@ private:
     bool ensureOffscreenTarget();
     void destroyOffscreenTarget();
     bool offscreen_ = false;
+    bool holdSubmits_ = false;
+    WindowBackend::Held held_;
     bool offscreenDrawn_ = false;  // a frame was drawn into the image at its current size
     VkExtent2D offscreenExtent_{};
     rhi::Texture offscreenTexture_;
@@ -361,6 +379,13 @@ private:
     VkRenderPass swapchainPass_ = VK_NULL_HANDLE;
     std::vector<VkFramebuffer> swapchainFramebuffers_;
     double lastTranslateMs_ = 0.0;
+    VkQueryPool frameStamps_ = VK_NULL_HANDLE;
+    uint64_t stampMask_ = UINT64_MAX;   // the bits a timestamp of this queue has
+    uint64_t lastEnd_ = 0;              // the end of the frame read last (raw)
+    uint64_t lastEndFrame_ = UINT64_MAX;
+    int64_t gpuClockOffset_ = 0;        // steady_clock - the GPU's clock (ns), measured again every few seconds
+    bool gpuClockKnown_ = false;
+    int clockSampleIn_ = 0;
 
     // record(): scratch arrays reused between lists (no allocation once grown)
     std::vector<VkImageMemoryBarrier2> imageBarriers_;
@@ -377,6 +402,22 @@ private:
     std::vector<VkBufferCopy> bufferCopies_;
     std::vector<VkImageMemoryBarrier> imageBarriersV1_;
     std::vector<VkBufferMemoryBarrier> bufferBarriersV1_;
+
+    // --- a frame in several submissions (setFrameParts)
+    struct RecordedCommand {
+        rhi::cmd::Op op;
+        const uint8_t* data;  // in the command list
+    };
+    // Translates the list; with `split` a new command buffer of that frame begins where a part is full. Returns the last
+    // one, still open: the parts before it are ended.
+    VkCommandBuffer translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t* split);
+    void keepState(rhi::cmd::Op op, const uint8_t* data);
+    VkCommandBuffer beginPart(uint32_t part);
+    uint32_t frameParts_ = 0, lastFrameParts_ = 1;
+    uint32_t frameWork_ = 0;                                 // passes, dispatches and copies of the last frame
+    std::vector<VkCommandBuffer> parts_[kFramesInFlight];    // the frame's command buffers after FrameData::cmd
+    std::vector<RecordedCommand> boundState_, again_;        // what a new command buffer has to bind again
+    rhi::Buffer everyDraw_;  // lavapipe only: a count for the indirect draws that have none (fillCaps)
 };
 
 // On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR

@@ -29,6 +29,10 @@ refuse such places.
 
 {{GAME_START}}
 
+## Settings to start with
+
+{{BASE_SETTINGS}}
+
 ## Engine rules
 
 - A component is `[Component] public partial struct X : IComponent` holding data only: numbers, `bool`,

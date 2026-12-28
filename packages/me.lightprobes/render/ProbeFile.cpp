@@ -20,7 +20,7 @@ namespace {
 using render::ProbeGrid;
 using render::ProbeTile;
 
-// "MEPROBES", uint32 version (2); then little endian: uint32 bytes of the head, stamp (every tile starts with it: the two belong
+// "MEPROBES", uint32 version (3; 2: the response in 6 bytes a probe, L0 by the square roots of its shares); then little endian: uint32 bytes of the head, stamp (every tile starts with it: the two belong
 // together); floats corner, size, center (3 each), spacing, widest of the volume; uint32 placement, follows the day,
 // samples, probes, probes in walls; float spacing; uint32 bricks x, y, z, bricks a tile's side, suns, tiles; the suns (3 floats
 // each); per tile uint32 index (rising), its bytes, uint64 where it begins. Then the tiles, each: uint32 stamp; float scale;
@@ -28,7 +28,7 @@ using render::ProbeTile;
 // corners (uint32 map, 3 floats each); the light and the maps (half floats); then for the day the light of the lamps (half
 // floats), the scales (floats) and the bytes of the response.
 constexpr char kMagic[8] = {'M', 'E', 'P', 'R', 'O', 'B', 'E', 'S'};
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 3, kOldest = 2;
 constexpr size_t kStart = sizeof kMagic + 3 * 4;  // up to the stamp
 constexpr const char* kDamaged = "damaged light probes: bake them again";
 static_assert(sizeof(ProbeTile::Corner) == 16);
@@ -95,16 +95,16 @@ std::string writeTile(const ProbeTile& t, uint32_t stamp) {
 }
 
 // None: it is damaged, or not of this head.
-std::shared_ptr<const ProbeTile> readTile(std::string_view bytes, uint32_t stamp, uint32_t tileBricks, size_t suns) {
+std::shared_ptr<const ProbeTile> readTile(std::string_view bytes, uint32_t version, uint32_t stamp, uint32_t tileBricks, size_t suns) {
     Reader r{bytes};
     if (r.get<uint32_t>() != stamp) return nullptr;
     auto t = std::make_shared<ProbeTile>();
     t->scale = r.get<float>();
     const uint64_t bricks = r.get<uint32_t>(), lists = r.get<uint32_t>(), maps = r.get<uint32_t>();
     const uint32_t day = r.get<uint32_t>();
-    const uint64_t sources = day ? 3 + suns : 0;
+    const uint64_t sources = day ? 3 + suns : 0, response = version < 3 ? ProbeTile::kBrickProbes * 6 : ProbeTile::kResponseBytes;
     // (before anything is allocated: it must be as long as it says)
-    const uint64_t brick = 6 * 4 + ProbeTile::kLightValues * 2 + (day ? ProbeTile::kLightValues * 2 + sources * (4 + ProbeTile::kResponseBytes) : 0);
+    const uint64_t brick = 6 * 4 + ProbeTile::kLightValues * 2 + (day ? ProbeTile::kLightValues * 2 + sources * (4 + response) : 0);
     if (!r.ok || day > 1 || bytes.size() - r.at != bricks * brick + lists * ProbeTile::kBrickProbes * sizeof(ProbeTile::Corner) + maps * ProbeTile::kMapTexels * 2) return nullptr;
     t->bricks.resize(static_cast<size_t>(bricks));
     for (ProbeTile::Brick& b : t->bricks)
@@ -115,7 +115,18 @@ std::shared_ptr<const ProbeTile> readTile(std::string_view bytes, uint32_t stamp
     if (day) {
         r.all(t->lamps, bricks * ProbeTile::kLightValues);
         r.all(t->responseScale, bricks * sources);
-        r.all(t->response, bricks * sources * ProbeTile::kResponseBytes);
+        r.all(t->response, bricks * sources * response);
+        if (version < 3) {
+            std::vector<uint8_t> now(t->response.size() / 6 * 7);
+            for (size_t i = 0; i < t->response.size() / 6; ++i) {
+                const uint8_t* from = &t->response[i * 6];
+                float share[3];
+                for (int c = 0; c < 3; ++c) share[c] = static_cast<float>(from[c]) * static_cast<float>(from[c]) / (255.0f * 255.0f);
+                render::packShare(share, &now[i * 7]);
+                std::copy_n(from + 3, 3, &now[i * 7 + 4]);
+            }
+            t->response = std::move(now);
+        }
     }
     if (!r.ok || std::any_of(t->bricks.begin(), t->bricks.end(), [](const ProbeTile::Brick& b) { return b.level > 9; })) return nullptr;
     t->index(tileBricks);  // (what does not fit is left out of it, and found right after)
@@ -125,7 +136,7 @@ std::shared_ptr<const ProbeTile> readTile(std::string_view bytes, uint32_t stamp
 struct Head {
     std::shared_ptr<BakedProbes> probes;
     std::shared_ptr<ProbeGrid> grid;  // probes->grid, still to be filled
-    uint32_t stamp = 0;
+    uint32_t version = 0, stamp = 0;
     std::vector<Entry> entries;
 };
 
@@ -139,8 +150,8 @@ uint32_t headBytes(std::string_view start, std::string* error) {
     Reader r{start, sizeof kMagic};
     const uint32_t version = r.get<uint32_t>(), bytes = r.get<uint32_t>();
     if (r.ok && version > kVersion) return no("light probes of a newer engine: update the engine or bake them again");
-    if (r.ok && version < kVersion && version > 0) return no("light probes of an older engine: bake them again");
-    if (!r.ok || version != kVersion || bytes < kStart) return no(kDamaged);
+    if (r.ok && version < kOldest && version > 0) return no("light probes of an older engine: bake them again");
+    if (!r.ok || version < kOldest || bytes < kStart) return no(kDamaged);
     return bytes;
 }
 
@@ -152,6 +163,7 @@ bool readHead(std::string_view bytes, uint64_t fileBytes, Head& head, std::strin
     const uint32_t length = headBytes(bytes, error);
     if (!length) return false;
     if (bytes.size() < length) return no(kDamaged);
+    head.version = Reader{bytes, sizeof kMagic}.get<uint32_t>();
     Reader r{bytes.substr(0, length), kStart - 4};
     head.stamp = r.get<uint32_t>();
     head.probes = std::make_shared<BakedProbes>();
@@ -182,6 +194,7 @@ class FileTiles final : public render::ProbeTileSource {
 public:
     FileTiles(std::filesystem::path file, Head head) : state_(std::make_shared<State>()) {
         state_->file = std::move(file);
+        state_->version = head.version;
         state_->stamp = head.stamp;
         state_->tileBricks = head.grid->tileBricks;
         state_->suns = head.grid->suns.size();
@@ -213,7 +226,7 @@ private:
     static constexpr size_t kRecent = 16;  // tiles that stay although nobody took them yet
     struct State {
         std::filesystem::path file;
-        uint32_t stamp = 0, tileBricks = 0;
+        uint32_t version = 0, stamp = 0, tileBricks = 0;
         size_t suns = 0;
         std::vector<Entry> entries;
         struct Tile {
@@ -230,7 +243,7 @@ private:
             std::shared_ptr<const ProbeTile> made;
             std::string bytes(e.bytes, '\0');
             // (opened every time: a file that is held open could not be replaced by a new bake)
-            if (const auto f = vfs::open(file); f && f->read(e.at, bytes.data(), bytes.size()) == bytes.size()) made = readTile(bytes, stamp, tileBricks, suns);
+            if (const auto f = vfs::open(file); f && f->read(e.at, bytes.data(), bytes.size()) == bytes.size()) made = readTile(bytes, version, stamp, tileBricks, suns);
             const std::scoped_lock lock(mutex);
             Tile& t = tiles[i];
             t.loading = false;
@@ -311,7 +324,7 @@ std::shared_ptr<BakedProbes> readProbes(const std::string& bytes, std::string* e
     if (!readHead(bytes, bytes.size(), head, error)) return nullptr;
     head.grid->tiles.resize(head.grid->tileCount());
     for (const Entry& e : head.entries) {
-        auto tile = readTile(std::string_view(bytes).substr(static_cast<size_t>(e.at), e.bytes), head.stamp, head.grid->tileBricks, head.grid->suns.size());
+        auto tile = readTile(std::string_view(bytes).substr(static_cast<size_t>(e.at), e.bytes), head.version, head.stamp, head.grid->tileBricks, head.grid->suns.size());
         if (!tile) {
             if (error) *error = kDamaged;
             return nullptr;

@@ -78,7 +78,7 @@ bool ScreenEffects::createPlaceholder(Image& image, const char* name, float valu
 
 void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t samples) {
     if (!post_) return;
-    for (const char* e : {"screenpyramid.csDepthPyramid0", "screenpyramid.csDepthPyramid1", "screenhistory.csColorHistory0", "screenhistory.csColorHistory1"})
+    for (const char* e : {"screenpyramid.csDepthPyramid0", "screenpyramid.csDepthPyramid1", "screenhistory.csColorHistory0", "screenhistory.csColorHistory1", "reflections.csReflections"})
         screenPipeline(e);
     screenPipeline("occlusion.csOcclusionPyramid");
     screenPipeline("occlusion.csShadowPyramid");
@@ -717,6 +717,8 @@ void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.ao);
     destroy(t.ssr);
     destroy(t.reflections);
+    for (Image* images : {t.resolved, t.resolvedState})
+        for (uint32_t i = 0; i < 2; ++i) destroy(images[i]);
     destroy(t.history);
     destroy(t.behind);
     destroy(t.pyramid);
@@ -832,6 +834,7 @@ rhi::TextureView ScreenEffects::occlusionView(uint32_t target) const {
 rhi::TextureView ScreenEffects::reflectionsView(uint32_t target) const {
     auto it = targets_.find(target);
     if (it == targets_.end() || !it->second.ssrActive) return black_.view;
+    if (it->second.reflectionsResolved) return it->second.resolved[it->second.resolvedNow].view;
     return it->second.reflectionsTraced ? it->second.reflections.view : it->second.ssr.view;
 }
 
@@ -1119,22 +1122,85 @@ void ScreenEffects::recordOcclusion(RenderGraph& g, uint32_t target, uint32_t fr
 
 void ScreenEffects::recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
                                       RGTexture depth, RGTexture normals, float preExposure,
-                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen, float minSmoothness, bool temporal) {
+                                      const std::function<bool(RGTexture screen, RGTexture out)>& traced, bool screen, float minSmoothness, bool temporal, bool gbuffer, RGTexture motion, bool cut) {
     frameSSR_ = {};
     TargetState& t = targets_[target];
     t.ssrActive = t.reflectionsTraced = t.reflectionHistory = false;
     t.ssrExposureRatio = 0.0f;
+    t.reflectionsResolved = false;
+    const bool kept = std::exchange(t.resolvedKept, false);
     if (!ready_ || !depth || !normals) return;
     if (screen) recordScreenReflections(g, t, target, frameIndex, env, cam, depth, normals, preExposure, minSmoothness, temporal);
-    if (!traced) return;
-    const RGTextureDesc full = g.desc(depth);
-    if (!ensure(t.reflections, "Reflections", std::max(1u, full.width / 2), std::max(1u, full.height / 2),
-                rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::Format::RGBA16Float, rhi::VisualizeHint::HdrColor))
-        return;
-    const RGTexture out = import(g, "Reflections (Traced)", t.reflections, false);
-    if (!traced(frameSSR_, out)) return;
-    frameSSR_ = out;
-    t.ssrActive = t.reflectionsTraced = true;
+    if (traced) {
+        const RGTextureDesc full = g.desc(depth);
+        if (ensure(t.reflections, "Reflections", std::max(1u, full.width / 2), std::max(1u, full.height / 2), rhi::texture_usage::Storage | rhi::texture_usage::Sampled,
+                   rhi::Format::RGBA16Float, rhi::VisualizeHint::HdrColor)) {
+            const RGTexture out = import(g, "Reflections (Traced)", t.reflections, false);
+            if (traced(frameSSR_, out)) {
+                frameSSR_ = out;
+                t.ssrActive = t.reflectionsTraced = true;
+            }
+        }
+    }
+    if (gbuffer && frameSSR_) recordReflectionLight(g, t, target, frameIndex, cam, depth, normals, frameSSR_, motion, preExposure, cut || !kept);
+}
+
+namespace {
+struct ReflectionParams {  // reflections.slang
+    float invViewProj[16], viewProj[16], prevViewProj[16];
+    float camera[4], target[4], source[4], params[4], params1[4];
+};
+static_assert(sizeof(ReflectionParams) == 3 * 64 + 5 * 16);
+}  // namespace
+
+void ScreenEffects::recordReflectionLight(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals,
+                                          RGTexture reflections, RGTexture motion, float preExposure, bool cut) {
+    const rhi::Pipeline pipeline = screenPipeline("reflections.csReflections");
+    if (!pipeline) return;
+    const RGTextureDesc full = g.desc(depth), half = g.desc(reflections);
+    constexpr rhi::TextureUsage usage = rhi::texture_usage::Storage | rhi::texture_usage::Sampled;
+    const uint32_t now = t.resolvedNow ^ 1u, last = t.resolvedNow;
+    for (uint32_t i = 0; i < 2; ++i)
+        if (!ensure(t.resolved[i], i ? "Reflected Light B" : "Reflected Light A", half.width, half.height, usage, rhi::Format::RGBA16Float, rhi::VisualizeHint::HdrColor) ||
+            !ensure(t.resolvedState[i], i ? "Reflected Light State B" : "Reflected Light State A", half.width, half.height, usage))
+            return;
+    const bool history = !cut && t.resolved[last].valid && t.resolvedState[last].valid && t.resolvedExposure > 0.0f;
+    const FxParams f = paramsFor(cam, half.width, half.height, full.width, full.height);
+    ReflectionParams p{};
+    std::memcpy(p.invViewProj, f.invViewProj, 64), std::memcpy(p.viewProj, f.viewProj, 64), std::memcpy(p.prevViewProj, f.prevViewProj, 64);
+    std::memcpy(p.camera, f.camera, 16), std::memcpy(p.target, f.target, 16), std::memcpy(p.source, f.source, 16);
+    // (the picture the rays hit and the last reflected light are of the same frame)
+    set4(p.params, static_cast<float>(t.resolvedFrame % 64), motion ? 1.0f : 0.0f, history ? preExposure / t.resolvedExposure : 0.0f, static_cast<float>(t.history.mipCount) - 1.0f);
+    set4(p.params1, t.ssrExposureRatio);
+    rhi::Buffer ub;
+    uint64_t uo;
+    if (!uploadParams(frameIndex, &p, sizeof(p), ub, uo)) return;
+    const RGTexture picture = t.reflectionHistory ? colorHistory(g, target) : RGTexture{};
+    const RGTexture light = import(g, "Reflected Light", t.resolved[now], false), state = import(g, "Reflected Light State", t.resolvedState[now], false);
+    const RGTexture before = history ? import(g, "Reflected Light (Last Frame)", t.resolved[last], true) : RGTexture{};
+    const RGTexture stateBefore = history ? import(g, "Reflected Light State (Last Frame)", t.resolvedState[last], true) : RGTexture{};
+    const uint32_t w = half.width, h = half.height;
+    ScreenEffects* self = this;
+    g.addPass("Reflected Light", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        for (const RGTexture r : {depth, normals, reflections, picture, before, stateBefore, motion})
+            if (r) b.read(r);
+        b.write(light, RGUsage::StorageWrite);
+        b.write(state, RGUsage::StorageWrite);
+        return [=](RGContext& c) {
+            ScreenBindings s;
+            s.uniform = ub, s.uniformOffset = uo, s.uniformSize = sizeof(ReflectionParams);
+            const RGTexture read[] = {depth, normals, reflections, picture, before, stateBefore, motion};
+            for (uint32_t i = 0; i < std::size(read); ++i)
+                if (read[i]) s.textures[i] = c.view(read[i]);
+            s.storage[0] = c.view(light), s.storage[1] = c.view(state);
+            self->screenDispatch(c.cmd, pipeline, self->screenSet(frameIndex, s), (w + 7) / 8, (h + 7) / 8);
+        };
+    });
+    t.resolvedNow = now;
+    t.resolvedKept = t.reflectionsResolved = true;
+    t.resolvedExposure = preExposure;
+    ++t.resolvedFrame;
+    frameSSR_ = light;
 }
 
 void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env,
@@ -1152,7 +1218,7 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
     FxParams p = paramsFor(cam, w, h, full.width, full.height);
     const ScreenSpaceReflectionsSettings& s = env.ssr;
     set4(p.params0, std::max(s.maxDistance, 1.0f), std::max(s.thickness, 0.01f), std::clamp(s.intensity, 0.0f, 1.0f), minSmoothness);
-    set4(p.params1, temporal ? static_cast<float>(t.reflectionsFrame++ % 64) : 0.0f, 0.0f, 0.0f, 0.0f);
+    set4(p.params1, temporal ? static_cast<float>(t.reflectionsFrame++ % 64) : 0.0f, static_cast<float>(t.resolvedFrame % 64));
     // the color is read by the materials (binding 24), after this frame's history replaced last frame's exposure
     t.ssrExposureRatio = preExposure / t.historyExposure;
     rhi::Buffer ub;
