@@ -1,6 +1,9 @@
+using MultiEngine;
 using MultiEngine.Discord;
 using MultiEngine.Editor;
 using MultiEngine.Social;
+
+[assembly: PackageAssembly(typeof(DiscordPackage))]
 
 namespace MultiEngine;
 
@@ -31,6 +34,13 @@ public static class DiscordStatus
     /// server cannot check it (sign-in is package me.auth).
     /// </summary>
     public static DiscordUser? User => Connection?.User;
+}
+
+/// <summary>The C# side of package me.discord: whose the settings page is, for its translations.</summary>
+internal sealed class DiscordPackage : ManagedPackage
+{
+    /// <inheritdoc/>
+    public override string Id => "me.discord";
 }
 
 /// <summary>The Discord platform of package me.social.</summary>
