@@ -693,6 +693,6 @@ All of this changes evenly when something moves through the picture, so the grid
 
 **Considered**: only reading a blurred picture (coarser mips for the places farther out). The light would spread, but the place it is counted at stays one texel of the depth buffer, now the lantern, now the sky behind it, and it would flicker on.
 
-**Test**: `render_tests --lanterns-only` ([fog.md](fog.md#lanterns)). A pane before the lanterns: the brightest spot falls from 0.174 to 0.0004. `--gi-transparent-only`: in a room a matte card reads 0.012 as a transparent surface, 0.014 as an opaque one; in the open 0.185 and 0.189.
+**Test**: `render_tests --lanterns-only` ([fog.md](fog.md#lanterns)). A pane before the lanterns: the brightest spot falls from 0.174 to 0.0004. `--gi-transparent-only`: in a room a matte card reads 0.078 as a transparent surface (0.085 with the grid of section 24), 0.093 as an opaque one; in the open 0.185 (0.187) and 0.189.
 
 **Cost**: independent of the resolution as before, about four times the lookups and three times the weights of section 24 (0.018 ms on an RTX 3070 then; not measured yet).
