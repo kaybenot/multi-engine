@@ -71,6 +71,7 @@ void loadingScreenFrom(const json& j, LoadingScreenSettings& s) {
 
 json playerJson(const PlayerSettings& s) {
     json j = {{"productName", s.productName}, {"company", s.company},       {"version", s.version},
+              {"icon", s.icon ? AssetDatabase::idToString(s.icon) : std::string()},
               {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
               {"vsync", s.vsync}, {"hdr", s.hdr}, {"hdrPaperWhite", s.hdrPaperWhite}, {"hdrPeak", s.hdrPeak}, {"hdrUi", s.hdrUi},
               {"frameRateLimit", s.frameRateLimit}, {"prefsInGameFolder", s.prefsInGameFolder}, {"debugHudInBuilds", s.debugHudInBuilds},
@@ -88,6 +89,9 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "productName", s.productName);
     jsonRead(j, "company", s.company);
     jsonRead(j, "version", s.version);
+    std::string icon = s.icon ? AssetDatabase::idToString(s.icon) : std::string();
+    jsonRead(j, "icon", icon);
+    s.icon = icon.empty() ? 0 : AssetDatabase::idFromString(icon);
     jsonRead(j, "windowWidth", s.windowWidth);
     jsonRead(j, "windowHeight", s.windowHeight);
     jsonRead(j, "fullscreen", s.fullscreen);

@@ -28,6 +28,7 @@
 #include "EngineFeatures.h"
 #include "EngineUpdate.h"
 #include "FontFiles.h"
+#include "GameIcon.h"
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
@@ -60,6 +61,19 @@
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/testing/Check.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#elif defined(__APPLE__)
+#include <sys/xattr.h>
+#endif
 
 using namespace me;
 using namespace me::editor;
@@ -1915,6 +1929,124 @@ void testOrmMaps() {
     fs::remove_all(root, ec);
 }
 
+// The icon of a game (Project Settings > Player > Icon): the sizes a build makes of one picture
+void testGameIcon() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_game_icon_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const auto pixel = [](const IconPicture& p, int x, int y) {
+        const uint8_t* c = &p.rgba[static_cast<size_t>(y * p.size + x) * 4];
+        return std::vector<int>{c[0], c[1], c[2], c[3]};
+    };
+
+    // a picture that is not square: in the middle, between transparent margins
+    std::vector<uint8_t> wide(256 * 128 * 4, 0);
+    for (size_t i = 0; i < 256 * 128; ++i) {
+        wide[i * 4] = 200;
+        wide[i * 4 + 1] = 100;
+        wide[i * 4 + 2] = 50;
+        wide[i * 4 + 3] = 255;
+    }
+    SDL_Surface* s = SDL_CreateSurfaceFrom(256, 128, SDL_PIXELFORMAT_RGBA32, wide.data(), 256 * 4);
+    CHECK(s && SDL_SavePNG(s, (root / "wide.png").string().c_str()));
+    SDL_DestroySurface(s);
+    IconPicture icon;
+    std::string error;
+    CHECK(readIcon(root / "wide.png", icon, &error) && icon.size == 256 && icon.rgba.size() == 256 * 256 * 4);
+    if (icon.size != 256) return;
+    CHECK(pixel(icon, 128, 10)[3] == 0 && pixel(icon, 128, 245)[3] == 0 && (pixel(icon, 0, 128) == std::vector<int>{200, 100, 50, 255}));
+
+    // smaller: averages in which transparent pixels have no color; larger: the edges stay
+    const IconPicture dots{2, {255, 0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255}};
+    CHECK((pixel(scaledIcon(dots, 1), 0, 0) == std::vector<int>{255, 0, 0, 128}));
+    const IconPicture large = scaledIcon(dots, 8);
+    CHECK((pixel(large, 3, 3) == std::vector<int>{255, 0, 0, 255}) && pixel(large, 4, 3)[3] == 0 && pixel(large, 4, 4)[3] == 255);
+    CHECK((pixel(scaledIcon(icon, 48), 24, 24) == std::vector<int>{200, 100, 50, 255}));  // (256 / 48 is no whole number)
+
+    CHECK(writeIconPng(scaledIcon(icon, 64), root / "icon.png", &error));
+    IconPicture again;
+    CHECK(readIcon(root / "icon.png", again, &error) && again.size == 64 && (pixel(again, 32, 32) == std::vector<int>{200, 100, 50, 255}));
+
+    // what a Windows executable stores: a directory that lists the pictures, bitmaps from the bottom row, 256 as a PNG
+    IconResources stored;
+    CHECK(iconResources(icon, stored, &error));
+    CHECK(stored.group.size() == 6 + 14 * stored.images.size() && stored.group[2] == 1 && stored.group[4] == stored.images.size());
+    std::set<int> sizes;
+    for (size_t i = 0; i < stored.images.size() && stored.group.size() == 6 + 14 * stored.images.size(); ++i) {
+        const uint8_t* entry = &stored.group[6 + 14 * i];
+        const std::vector<uint8_t>& image = stored.images[i];
+        const size_t size = entry[0] ? entry[0] : 256;
+        sizes.insert(static_cast<int>(size));
+        CHECK(entry[1] == entry[0] && entry[6] == 32 && entry[12] == i + 1);
+        CHECK((entry[8] | entry[9] << 8 | entry[10] << 16) == static_cast<int>(image.size()));
+        if (size == 256) {
+            CHECK(image[1] == 'P' && image[2] == 'N' && image[3] == 'G');
+            continue;
+        }
+        CHECK(image.size() == 40 + size * size * 4 + (size + 31) / 32 * 4 * size && image[0] == 40 && image[4] == size && image[8] == size * 2);
+        CHECK(image[40 + 3] == 0);  // the margin
+        const uint8_t* middle = &image[40 + (size / 2 * size + size / 2) * 4];
+        CHECK(middle[0] == 50 && middle[1] == 100 && middle[2] == 200 && middle[3] == 255);
+        const size_t mask = 40 + size * size * 4;
+        CHECK(image[mask] == 0xFF && image[mask + size / 2 * ((size + 31) / 32 * 4)] == 0);  // transparent, then opaque
+    }
+    for (const int size : {16, 32, 48, 256}) CHECK(sizes.count(size) == 1);
+
+    std::ofstream(root / "broken.png") << "not a picture";
+    CHECK(!readIcon(root / "broken.png", again, &error) && error.find("broken.png") != std::string::npos);
+    CHECK(!readIcon(root / "missing.png", again, &error));
+
+    // in an executable, as the system reads it
+#ifdef _WIN32
+    wchar_t self[4096] = {};
+    GetModuleFileNameW(nullptr, self, 4096);
+    const fs::path exe = root / L"Gra \u017B\u00F3\u0142w.exe";
+    CHECK(fs::copy_file(self, exe, ec));
+    const auto hasManifest = [&] {
+        const HMODULE module = LoadLibraryExW(exe.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
+        const bool found = module && FindResourceW(module, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(24) /* RT_MANIFEST */);
+        if (module) FreeLibrary(module);
+        return found;
+    };
+    const bool manifest = hasManifest();
+    CHECK(ExtractIconExW(exe.c_str(), -1, nullptr, nullptr, 0) == 0);
+    CHECK(setExecutableIcon(exe, icon, &error));
+    CHECK(ExtractIconExW(exe.c_str(), -1, nullptr, nullptr, 0) == 1 && hasManifest() == manifest);
+    for (const int size : {16, 48, 256}) {
+        HICON shown = nullptr;
+        CHECK(PrivateExtractIconsW(exe.c_str(), 0, size, size, &shown, nullptr, 1, 0) == 1 && shown);
+        ICONINFO info{};
+        if (shown && GetIconInfo(shown, &info)) {
+            BITMAP bitmap{};
+            CHECK(GetObjectW(info.hbmColor, sizeof bitmap, &bitmap) && bitmap.bmWidth == size);
+            DeleteObject(info.hbmColor);
+            DeleteObject(info.hbmMask);
+        }
+        if (shown) DestroyIcon(shown);
+    }
+    CHECK(!setExecutableIcon(root / "broken.png", icon, &error) && !error.empty());
+#elif defined(__APPLE__)
+    const fs::path exe = root / "Game";
+    CHECK(fs::copy_file("/bin/echo", exe, ec));
+    CHECK(setExecutableIcon(exe, icon, &error));
+    CHECK(getxattr(exe.string().c_str(), "com.apple.ResourceFork", nullptr, 0, 0, 0) > 0);
+#endif
+
+    // the setting: an asset id in Player.json, none by default
+    ProjectSettings settings;
+    CHECK(settings.player.icon == 0 && settings.toJson()["Player"].value("icon", "?").empty());
+    settings.fromJson({{"Player", {{"icon", "00c0ffee00c0ffee"}}}});
+    CHECK(settings.player.icon == 0x00c0ffee00c0ffeeull);
+    ProjectSettings read;
+    read.fromJson(settings.toJson());
+    CHECK(read.player.icon == settings.player.icon);
+    read.fromJson({{"Player", {{"version", "2"}}}});  // a section without the key keeps it
+    CHECK(read.player.icon == settings.player.icon);
+    fs::remove_all(root, ec);
+}
+
 // A project from an older engine: only the target framework of its scripts changes
 void testScriptsFramework() {
     namespace fs = std::filesystem;
@@ -2275,6 +2407,7 @@ int main() {
                           {"Standard Lit graph of a project", testStandardLit},
                           {"textures by their names", testTextureNames},
                           {"ORM maps", testOrmMaps},
+                          {"icon of a game", testGameIcon},
                           {".NET SDKs on this computer", testDotNetSdks},
                           {"engine updates", testEngineUpdates},
                           {"engine update check", testEngineUpdateCheck},

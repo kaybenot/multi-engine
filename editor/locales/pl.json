@@ -1881,6 +1881,8 @@
     "Net.LoadingScreen: the server does its work once the player's picture is covered, after this time in any case.": "Net.LoadingScreen: serwer zaczyna pracę, gdy obraz gracza jest zakryty, a najpóźniej po tym czasie.",
     "Longest loading of a player": "Najdłuższe wczytywanie gracza",
     "After this time the server counts a player as playing (PlayerLoaded) even if their game says it still loads: nobody stays safe behind a loading screen for ever. 0: no limit.": "Po tym czasie serwer uznaje, że gracz już gra (PlayerLoaded), nawet jeśli jego gra zgłasza, że wciąż wczytuje: nikt nie zostaje na zawsze bezpieczny za ekranem ładowania. 0: bez limitu.",
-    "The UI document players see while they go to this map. None: the project's (Project Settings > Player).": "Dokument UI, który gracze widzą w drodze na tę mapę. Brak: ten z projektu (Ustawienia projektu > Gracz)."
+    "The UI document players see while they go to this map. None: the project's (Project Settings > Player).": "Dokument UI, który gracze widzą w drodze na tę mapę. Brak: ten z projektu (Ustawienia projektu > Gracz).",
+    "Icon": "Ikona",
+    "The picture of the game in builds: of its executable (Windows, macOS), window, taskbar button and, in a web build, browser tab. A square picture of 256 x 256 pixels or more, best with a transparent background; the build makes every size from it. None: the system's icon.": "Obrazek gry w buildach: jej pliku (Windows, macOS), okna, przycisku na pasku zadań, a w buildzie Web także karty przeglądarki. Kwadratowy, 256 x 256 pikseli lub większy, najlepiej z przezroczystym tłem; build robi z niego wszystkie rozmiary. Brak: ikona systemu."
   }
 }

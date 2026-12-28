@@ -60,6 +60,7 @@ add_library(me_editor SHARED
     src/ContentBrowser.cpp
     src/BuildAndRun.cpp
     src/GameBuild.cpp
+    src/GameIcon.cpp
     src/Git.cpp
     src/StartScreen.cpp
     src/Menus.cpp
@@ -112,13 +113,13 @@ set(_editor_paths
     ME_MANAGED_DIR="${ME_MANAGED_DIR}"
     ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     ME_BINARY_DIR="${CMAKE_BINARY_DIR}")
-# stb_image (OrmMap.cpp) ships with assimp (contrib/stb)
+# stb_image (StbImage.h) ships with assimp (contrib/stb)
 target_include_directories(me_editor PRIVATE ${assimp_SOURCE_DIR}/contrib/stb)
 target_compile_definitions(me_editor PRIVATE ${_editor_paths})
 if(WIN32)
     target_link_libraries(me_editor PRIVATE dbghelp)  # crash reports (minidumps)
 elseif(APPLE)
-    target_link_libraries(me_editor PRIVATE "-framework Foundation" objc)  # the Trash (NSFileManager, Platform.cpp)
+    target_link_libraries(me_editor PRIVATE "-framework Foundation" "-framework AppKit" objc)  # the Trash (Platform.cpp), icons of games (GameIcon.cpp)
 endif()
 me_warnings(me_editor)
 

@@ -65,6 +65,7 @@ struct GameBuildInput {
     std::filesystem::path engineManagedDir;  // Engine.Managed.dll (+ runtimeconfig)
     std::filesystem::path shaderDir;         // compiled shaders
     std::filesystem::path outputDir;         // <project>/Builds
+    std::filesystem::path icon;              // the picture of Player > Icon (empty: the setting is empty or its file is gone)
     std::string startScene;                  // the default map's first scene (empty: the project has no map to run)
     ToolchainStatus toolchain;               // for builds of other platforms
     // Asks the C# part of a package (ManagedModule::packageRequest; null: C# is not loaded). Used for

@@ -115,6 +115,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         input.engineManagedDir = options_.managedDir;
         input.shaderDir = options_.shaderDir;
         input.outputDir = project_.buildsDir();
+        if (const AssetInfo* icon = project_.settings.player.icon ? assets_.find(project_.settings.player.icon) : nullptr) input.icon = icon->path;
         input.startScene = maps_.startupScene();
         input.packageRequest = [this](const std::string& package, const std::string& json) { return packageRequest(package, json); };
         // the packages loaded now take part (their list does not change while a game builds)

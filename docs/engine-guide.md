@@ -137,7 +137,7 @@ Edit → Project Settings. Each section is a separate file in `ProjectSettings/`
 
 | File | Contents |
 |---|---|
-| `Player.json` | the game's name for players (window title, exe name), company, version, window size, full screen, vsync, frame rate limit, HDR output and its brightness, where the client keeps Prefs (user folder or game folder), whether builds pack their content and how hard they compress it |
+| `Player.json` | the game's name for players (window title, exe name), its icon, company, version, window size, full screen, vsync, frame rate limit, HDR output and its brightness, where the client keeps Prefs (user folder or game folder), whether builds pack their content and how hard they compress it |
 | `Input.json` | input actions: maps, actions, bindings, composites, interactions, stick dead zone, press threshold (Input Actions window) |
 | `Network.json` | port, tickrate, view distance (AOI), max clients, snapshot budget (and its limits per player), interpolation delay, crowds (differences, send rate by distance, simplified far crowds, component priorities), spawns over several ticks |
 | `Prediction.json` | player character prediction: on/off, correction threshold, smoothing, teleport distance |

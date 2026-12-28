@@ -79,9 +79,11 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED
@@ -378,6 +380,12 @@ ClientRun runClient(int argc, char** argv) {
         if (std::strcmp(argv[i], "--user-data") == 0) userData = argv[i + 1];
     render::AppWindowSettings settings;
     settings.title = game.config().productName();
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    // Project Settings > Player > Icon: on Windows it is in the executable, in a browser the page has it
+    std::vector<unsigned char> icon;
+    if (std::ifstream file(game.directory() / "icon.png", std::ios::binary); file) icon.assign(std::istreambuf_iterator<char>(file), {});
+    settings.icon = icon;
+#endif
     settings.width = project.player.windowWidth;
     settings.height = project.player.windowHeight;
     settings.windowMode = project.player.fullscreen ? render::WindowMode::Borderless : render::WindowMode::Windowed;

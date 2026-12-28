@@ -993,7 +993,7 @@ void EditorApp::registerProjectTools() {
             [this](const ToolArgs& args, ToolCall&) {
                 requireProject();
                 std::string section = args.string("section");
-                const json& values = args.get("values");
+                json values = args.get("values");
                 if (!values.is_object()) throw ToolError("'values' must be an object of keys to change.");
                 json all = project_.settings.toJson();
                 const json full = settingsWithDefaults(project_.settings);
@@ -1003,6 +1003,14 @@ void EditorApp::registerProjectTools() {
                     throw ToolError("A section is a file of its name in ProjectSettings/: no folders or characters file names cannot have.");
                 if (section == "Packages") throw ToolError("Use packages_set_enabled for packages.");
                 json merged = all.contains(section) ? all[section] : json::object();
+                if (section == "Player" && values.contains("icon") && values["icon"].is_string()) {  // a path or an asset id, as other tools take assets
+                    const std::string text = values["icon"].get<std::string>();
+                    const AssetInfo* icon = text.empty() ? nullptr : assets_.find(AssetDatabase::idFromString(text));
+                    if (!text.empty() && !icon) icon = assets_.findByPath(projectPath(text, true));
+                    if (!text.empty() && (!icon || icon->type != AssetType::Texture))
+                        throw ToolError("Player.icon: '" + text + "' is not a picture under Assets/ (a path or an asset id; try assets_refresh).");
+                    values["icon"] = icon ? AssetDatabase::idToString(icon->id) : std::string();
+                }
                 if (std::string error = patchSettings(merged, values, full.contains(section) ? full[section] : json::object()); !error.empty()) throw ToolError(error);
                 // the engine's own sections are parsed from JSON; the others (packages', the game's) are kept as JSON: set as a
                 // whole, so a key removed with null is gone (fromJson would merge it back)

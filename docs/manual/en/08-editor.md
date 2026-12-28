@@ -178,6 +178,21 @@ curl -H "Authorization: Bearer <token>" -d "{\"command\": \"create_instance\", \
 
 The server's **console** takes the same commands: `status`, `transfer 3 Dungeon_Crypt` (or `transfer 3 #4`: an instance), `open Arena`, `close #4`, `lock #4` / `unlock #4`, `kick 3 [reason]`, and with package me.auth `sessions`, `ban 3 7d cheating` (a player, or an account id: `ban steam:7656... griefing`; without a duration: forever), `unban steam:7656...`, `bans`; `help`, `quit`. What the code of an instance logs starts with its name (`[Dungeon_Crypt#2] ...`), and in the profiler every instance's tick is a zone of its own (`[Dungeon_Crypt#2] tick`). AI assistants have the same as tools: `list_instances`, `transfer_player`, `create_instance`, `close_instance`, `list_sessions`, `ban_account`, `unban_account`, `list_bans` ([AI assistants](06-ai-assistants.md)).
 
+## The game's icon
+
+**Project Settings → Player → Icon** takes a picture of the project (`.png`, `.jpg`, `.tga`, `.bmp`): square, 256 x 256 pixels or more (512 x 512 is a good size), best a PNG with a transparent background. Under the field you see it as a folder, the taskbar and a title bar show it. The next build makes every size from it:
+
+| Build | Where the icon is |
+|---|---|
+| Windows | in `<Game>.exe` and `<Game>Server.exe`: Explorer, the taskbar, the window, shortcuts |
+| Linux | the window and the taskbar, from `icon.png` next to the game (executables have no icons there; a `.desktop` file you make can name the same picture). On Wayland the desktop must support window icons |
+| macOS | the executable in the Finder, and the Dock while the game runs (`icon.png` next to it). The Finder's icon is an extended attribute: before you sign the game with `codesign`, remove it with `xattr -c <Game>` |
+| Web | the browser's tab, bookmarks and a phone's home screen (`icon.png` of the site) |
+
+A picture that is not square gets transparent margins, and a smaller one is enlarged (the build says so in the Console). Without an icon the game has the system's own. An AI assistant sets it with `project_settings_set`: section `Player`, `{"icon": "Assets/UI/Icon.png"}`.
+
+Windows remembers icons: if Explorer still shows the old one after a build, press F5 in the folder.
+
 ## Undo and redo
 
 **Ctrl+Z** undoes, **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes, in every window that edits something. Each of them has its own history: the scene (Scene view, Hierarchy, Inspector of an entity), every open document (a shader graph, a VFX graph, an animator, an audio event, a UI document, a script in the code editor), the Project window's files, Project Settings (also Input Actions and Maps), Preferences (also AI Assistants), Play settings, Build Settings, the Audio Mixer, the Prefs window and the Inspector of a selected file. The keys go to the window that has the focus; a window without a history of its own (the Console, the Game view) passes them to the scene.
