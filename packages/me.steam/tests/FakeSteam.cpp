@@ -109,12 +109,12 @@ API void SteamAPI_Shutdown() { ++g_control.shutdowns; }
 API void SteamAPI_ManualDispatch_Init() {}
 API int32_t SteamAPI_GetHSteamPipe() { return 7; }
 API void SteamAPI_ManualDispatch_RunFrame(int32_t) {}
-API bool SteamAPI_ManualDispatch_GetNextCallback(int32_t pipe, CallbackMsg* out) {
+API bool SteamAPI_ManualDispatch_GetNextCallback(int32_t pipe, void* out) {
     std::scoped_lock guard(g_mutex);
     if (pipe != 7 || g_callbacks.empty()) return false;
     g_current = std::move(g_callbacks.front());
     g_callbacks.pop_front();
-    *out = {1, g_current.id, g_current.data.data(), static_cast<int32_t>(g_current.data.size())};
+    *static_cast<CallbackMsg*>(out) = CallbackMsg{1, g_current.id, g_current.data.data(), static_cast<int32_t>(g_current.data.size())};
     return true;
 }
 API void SteamAPI_ManualDispatch_FreeLastCallback(int32_t) { g_current = {}; }
