@@ -318,6 +318,7 @@ json QualityLevel::write() const {
             {"liveLightPlaces", liveLightPlaces},
             {"liveLightUpdates", liveLightUpdates},
             {"liveLightCharacters", liveLightCharacters},
+            {"liveLightGroupTriangles", liveLightGroupTriangles},
             {"reflectionProbeResolution", reflectionProbeResolution},
             {"reflectionProbeFaces", reflectionProbeFaces},
             {"refractionLayers", refractionLayers},
@@ -394,6 +395,7 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "liveLightUpdates", liveLightUpdates);
     liveLightUpdates = std::max<uint32_t>(liveLightUpdates, 64);
     jsonRead(j, "liveLightCharacters", liveLightCharacters);
+    jsonRead(j, "liveLightGroupTriangles", liveLightGroupTriangles);
     jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
     if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
     jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);

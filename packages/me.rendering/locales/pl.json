@@ -482,6 +482,8 @@
     "Live light updates": "Odświeżenia światła na żywo",
     "How many of those places get new light in a frame: more follow changes faster and cost more.": "Ile z tych miejsc dostaje nowe światło w jednej klatce: więcej szybciej podąża za zmianami i więcej kosztuje.",
     "Live light characters": "Postacie w świetle na żywo",
+    "Live light groups": "Grupy w świetle na żywo",
+    "Still objects near each other are joined for rays, up to this many triangles: larger groups make rays cheaper, and the frame that makes a group longer. 0: every object on its own.": "Nieruchome obiekty obok siebie są łączone dla promieni, do tylu trójkątów: większe grupy to tańsze promienie, ale dłuższa klatka, w której grupa powstaje. 0: każdy obiekt osobno.",
     "The nearest animated characters and soft bodies that rays see.": "Najbliższe animowane postacie i miękkie ciała, które widzą promienie.",
     "Glass layers": "Warstwy szkła",
     "How many times a frame the picture is copied for what shows through glass. Each copy lets one more glass object show the transparent things behind it (other glass, water, particles), the nearest ones first. 0: glass shows the sky and reflection probes instead of the scene.": "Ile razy na klatkę kopiowany jest obraz tego, co widać przez szkło. Każda kopia pozwala jednemu szklanemu obiektowi więcej pokazać przezroczyste rzeczy za nim (inne szkło, wodę, cząsteczki), najpierw najbliższym. 0: szkło zamiast sceny pokazuje niebo i sondy odbić.",

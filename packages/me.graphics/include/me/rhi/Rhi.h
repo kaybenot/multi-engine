@@ -571,6 +571,8 @@ struct AccelerationGeometry {
     uint64_t indexOffset = 0;  // bytes
     uint32_t indexCount = 0;
     bool opaque = true;  // false: a ray query stops at its triangles and lets the shader decide (alpha clip)
+    Buffer transforms;   // none: the vertices as they are. Else three rows of four floats at transformOffset (a multiple of 16) move them
+    uint64_t transformOffset = 0;  // bytes
 };
 
 /// One instance of a top level structure, as the GPU reads it (VkAccelerationStructureInstanceKHR).

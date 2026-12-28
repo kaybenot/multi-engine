@@ -41,7 +41,7 @@ struct LiveParams
     // the surface cache (LIVE_PATCHES)
     float4 patches;    // x = rays of a patch per frame, y = of one that was just made
     float4 patches2;   // x = how much things smaller than a patch shade (0..1), y = samples for that, z = share of the guided rays, w = 1: the asked patches are this frame's work
-    // the scene's own tree (LIVE_TREE)
+    // the scene's own tree (LIVE_TREE); else xy = address of the rows of objects in groups (LiveInstance::place)
     uint4 tree;        // xy = address of its nodes, zw = of the instances (LiveTreeInstance)
     float4 treeShift;  // xyz: the tree's space - render space
     // the surface cache: lamps that were just switched, xyz in the cache's space, w = how much of their light is news (0: the list ends)
@@ -60,13 +60,15 @@ struct LiveInstance
     float cutoff;
     float smoothness;
     uint flags;        // ME_LIVE_*
-    uint spare;
+    uint place;        // of an object in a group of still ones: its rows + 1 (lp.tree)
 };
 static const uint ME_LIVE_VERTEX_COLOR = 1;
 static const uint ME_LIVE_TWO_SIDED = 2;
 static const uint ME_LIVE_CLIP = 4;
 static const uint ME_LIVE_MOVES = 8;
-static const uint ME_LIVE_CARRIER = 8;  // from this bit on: its home (liveToHome)
+static const uint ME_LIVE_GONE = 16;       // it has left its group, whose structure still has its triangles
+static const uint ME_LIVE_CARRIER = 8;     // from this bit on: its home (liveToHome)
+static const uint LIVE_SOME_GONE = 1u << 23;  // of an instance's index: a group with such objects
 
 struct LivePlace
 {
@@ -225,6 +227,8 @@ float2 liveUv(LiveInstance i, uint triangle, float2 w)
 bool liveStops(uint instance, uint triangle, float2 w)
 {
     const LiveInstance i = liveInstances[instance];
+    if ((i.flags & ME_LIVE_GONE) != 0)
+        return false;
     if ((i.flags & ME_LIVE_CLIP) == 0 || i.baseMap == 0)
         return true;
     return liveTextures[NonUniformResourceIndex(i.baseMap - 1)].SampleLevel(liveUv(i, triangle, w), 1.0).a >= i.cutoff;
@@ -362,6 +366,12 @@ float liveOpen(float3 origin, float3 direction, float tMax, uint mask = LIVE_CAS
     return liveWalk(origin, direction, 0.0, tMax, mask, true, t, instance, triangle, uv) ? 0.0 : 1.0;
 }
 #else
+// Which object a hit belongs to. Those of a group share an instance, one geometry each.
+uint liveObject(uint instance, uint geometry) { return (instance & (LIVE_SOME_GONE - 1)) + geometry; }
+bool liveGone(uint instance, uint geometry)
+{
+    return (instance & LIVE_SOME_GONE) != 0 && (liveInstances[liveObject(instance, geometry)].flags & ME_LIVE_GONE) != 0;
+}
 LiveHit liveTrace(float3 origin, float3 direction, float tMin, float tMax)
 {
     RayDesc d;
@@ -370,20 +380,43 @@ LiveHit liveTrace(float3 origin, float3 direction, float tMin, float tMax)
     d.Direction = direction;
     d.TMax = tMax;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(liveScene, RAY_FLAG_NONE, LIVE_SEEN, d);
-    while (q.Proceed())
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && liveStops(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
-            q.CommitNonOpaqueTriangleHit();
+    // The second time only when the first met an object that is not there any more: then every triangle is asked about.
+    for (uint again = 0; again < 2; ++again)
+    {
+        q.TraceRayInline(liveScene, again == 0 ? RAY_FLAG_NONE : RAY_FLAG_FORCE_NON_OPAQUE, LIVE_SEEN, d);
+        while (q.Proceed())
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+                liveStops(liveObject(q.CandidateInstanceID(), q.CandidateGeometryIndex()), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                q.CommitNonOpaqueTriangleHit();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT || !liveGone(q.CommittedInstanceID(), q.CommittedGeometryIndex()))
+            break;
+    }
     LiveHit h = (LiveHit)0;
     h.t = -1.0;
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         h.t = q.CommittedRayT();
-        h.instance = q.CommittedInstanceID();
+        h.instance = liveObject(q.CommittedInstanceID(), q.CommittedGeometryIndex());
         h.triangle = q.CommittedPrimitiveIndex();
         h.uv = q.CommittedTriangleBarycentrics();
-        h.toWorld = q.CommittedObjectToWorld3x4();
-        h.toObject = q.CommittedWorldToObject3x4();
+        const uint place = liveInstances[h.instance].place;
+        if (place == 0)
+        {
+            h.toWorld = q.CommittedObjectToWorld3x4();
+            h.toObject = q.CommittedWorldToObject3x4();
+        }
+        else
+        {
+            let rows = (float4*)(uint64_t(lp.tree.x) | (uint64_t(lp.tree.y) << 32));
+            const uint at = (place - 1) * 3;
+            h.toWorld = float3x4(rows[at], rows[at + 1], rows[at + 2]);
+            // (only the directions: normals need no more)
+            const float3 a = h.toWorld[0].xyz, b = h.toWorld[1].xyz, c = h.toWorld[2].xyz;
+            const float3 x = cross(b, c), y = cross(c, a), z = cross(a, b);
+            const float size = dot(a, x);
+            const float inverse = abs(size) > 1e-30 ? 1.0 / size : 0.0;
+            h.toObject = float3x4(float4(x.x, y.x, z.x, 0.0) * inverse, float4(x.y, y.y, z.y, 0.0) * inverse, float4(x.z, y.z, z.z, 0.0) * inverse);
+        }
     }
     return h;
 }
@@ -396,11 +429,19 @@ float liveOpen(float3 origin, float3 direction, float tMax, uint mask = LIVE_CAS
     d.Direction = direction;
     d.TMax = tMax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(liveScene, RAY_FLAG_NONE, mask, d);
-    while (q.Proceed())
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && liveStops(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
-            q.CommitNonOpaqueTriangleHit();
-    return q.CommittedStatus() == COMMITTED_NOTHING ? 1.0 : 0.0;
+    for (uint again = 0; again < 2; ++again)
+    {
+        q.TraceRayInline(liveScene, again == 0 ? RAY_FLAG_NONE : RAY_FLAG_FORCE_NON_OPAQUE, mask, d);
+        while (q.Proceed())
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+                liveStops(liveObject(q.CandidateInstanceID(), q.CandidateGeometryIndex()), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                q.CommitNonOpaqueTriangleHit();
+        if (q.CommittedStatus() == COMMITTED_NOTHING)
+            return 1.0;
+        if (!liveGone(q.CommittedInstanceID(), q.CommittedGeometryIndex()))
+            return 0.0;
+    }
+    return 0.0;
 }
 #endif
 bool liveClear(float3 a, float3 b)

@@ -25,7 +25,7 @@
       "on": {"quality.liveLightQuality": {"not": 0}},
       "gpu": "rayTracing",
       "playerOption": ["GraphicsSettings.LiveLight"],
-      "settings": ["quality.liveLightQuality", "quality.liveLightPlaces", "quality.liveLightUpdates", "quality.liveLightCharacters"],
+      "settings": ["quality.liveLightQuality", "quality.liveLightPlaces", "quality.liveLightUpdates", "quality.liveLightCharacters", "quality.liveLightGroupTriangles"],
       "docs": ["manual/12-shadows-and-gi", "packages/me.livelight/index"]
     }
   ]
