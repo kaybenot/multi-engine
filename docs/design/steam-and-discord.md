@@ -39,7 +39,7 @@ An address of this computer (`localhost`, `127.x`) is never shared. What arrives
 
 ### Networks of platforms
 
-`me.netcode` gets `ITransportProvider` (`me/net/TransportProvider.h`): a package's runtime object that opens connections to `<scheme>:...` and listens for friends beside UDP. The game client finds it like any interface between packages. A game opened to friends then listens on both at once (`mergeServerTransports`), so a friend without Steam still joins by address or code. When the UDP port is taken but the platform is there, the game opens with a warning. Package ABI 128.
+`me.netcode` gets `ITransportProvider` (`me/net/TransportProvider.h`): a package's runtime object that opens connections to `<scheme>:...` and listens for friends beside UDP. The game client finds it like any interface between packages. A game opened to friends then listens on both at once (`mergeServerTransports`), so a friend without Steam still joins by address or code. When the UDP port is taken but the platform is there, the game opens with a warning. Package ABI 131.
 
 ## Discord
 

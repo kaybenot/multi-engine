@@ -128,15 +128,24 @@ void csReflections(uint3 id : SV_DispatchThreadID)
         const float2 uv = (float2(pixel) + 0.5) * rp.source.zw;
         float before;
         float2 last = meScreenPrevUv(p, rpColumns(rp.prevViewProj), before);
+        // A surface that moved by itself (more than the jitter, up to a pixel) takes its reflections along: how the world would have moved
+        // behind a mirror that stands still says nothing about them, and it was at another depth. In a car the camera sits in, it was at the
+        // same one.
+        float moves = 0.0, beforeMoved = before;
         if (rp.params.y > 0.5)
-            last = uv - motion.Load(int3(pixel, 0)).xy;
+        {
+            const float2 moved = uv - motion.Load(int3(pixel, 0)).xy;
+            moves = saturate(length((moved - last) * rp.source.xy) - 1.0);
+            beforeMoved = moves > 0.0 ? viewDepth : before;
+            last = moved;
+        }
         if (footprints > 0.0)
         {
             const float f = footprint / footprints, away = f * viewDepth / max(rp.camera.w - f, 0.02 * rp.camera.w);
             float unused;
             const float2 still = meScreenPrevUv(p, rpColumns(rp.prevViewProj), unused);
             const float2 mirrored = meScreenPrevUv(p + normalize(p - rp.camera.xyz) * min(away, 500.0), rpColumns(rp.prevViewProj), unused);
-            last += (mirrored - still) * (1.0 - smoothstep(0.02, 0.2, alpha));
+            last += (mirrored - still) * ((1.0 - smoothstep(0.02, 0.2, alpha)) * (1.0 - moves));
         }
         int2 from;
         float4 bilinear;
@@ -150,7 +159,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
             if (any(t < 0) || any(t >= size))
                 continue;
             const float4 light = lastLight.Load(int3(t, 0)), state = lastState.Load(int3(t, 0));
-            if (state.x <= 0.0 || abs(state.y - before) > 0.05 * before + 0.02)
+            if (state.x <= 0.0 || (abs(state.y - before) > 0.05 * before + 0.02 && abs(state.y - beforeMoved) > 0.05 * beforeMoved + 0.02))
                 continue;
             const float w = bilinear[i], confidence = state.z;
             kept += float4(light.rgb * (rp.params.z * confidence), confidence) * w;

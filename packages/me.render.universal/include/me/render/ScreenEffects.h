@@ -286,7 +286,7 @@ private:
     };
     // The reflections found on the screen (SSR): recordReflections' first step.
     void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                 RGTexture depth, RGTexture normals, float preExposure, float minSmoothness, bool temporal);
+                                 RGTexture depth, RGTexture normals, RGTexture motion, float preExposure, float minSmoothness, bool temporal);
     // What their rays found becomes light (shaders/reflections.slang). reflections: this frame's rays.
     void recordReflectionLight(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals,
                                RGTexture reflections, RGTexture motion, float preExposure, bool cut);

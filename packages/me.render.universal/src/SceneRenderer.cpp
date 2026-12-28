@@ -801,10 +801,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const bool generate = generateFrames_ && !capture_.active && post_ && !view.orthographic && FrameGeneration::instance().frames() > 0;
     const bool wantMotionBlur = effects_ && post_ && !capture_.active && quality_.motionBlur && view.environment.motionBlur.intensity > 0.0f;
     const bool objectMotion = temporal || generate || wantMotionBlur;
-    // What moved is wanted without those too: light worked out over many frames (screen space, surface cache, rays) follows
+    // What moved is wanted without those too: light worked out over many frames (screen space, surface cache, rays, reflections) follows
     // it by its motion, and a shadow cascade kept from an earlier frame is drawn anew where it holds it.
     const GlobalIlluminationChoice bounced = globalIlluminationOf(view.environment, quality_);
     const bool wantMoved = objectMotion || bounced.screenSpace || bounced.surfaceCache || bounced.rayTraced ||
+                           (effects_ && effects_->wantsSSR(view.environment, quality_)) ||
                            (shadowSettings_.cascadeUpdate == CascadeUpdate::Staggered && sunShadowsHere(view.lighting));
     if (!wantMotionBlur) target.pastViews.clear();
     float jitterX = 0.0f, jitterY = 0.0f;
@@ -1498,8 +1499,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const RGTexture pyramid =
             wantSSGI || wantSSR || wantTraced ? effects_->recordDepthPyramid(graph_, current_, frameIndex, build_.depth, inverse(projection)) : RGTexture{};
         // SSGI accumulates over frames before the opaque objects: the motion vectors (camera, then moving
-        // objects) right after the prepass, which has every opaque surface then; TAA uses the same ones
-        if (pyramid && (wantSSGI || wantTraced || (wantSSR && deferred))) recordMotionVectors();
+        // objects) right after the prepass, which has every opaque surface then; TAA uses the same ones. Reflections read last
+        // frame's picture where the thing they show was then.
+        if (pyramid) recordMotionVectors();
         ExtensionTraceInputs rays;  // what an extension that finds light with rays gets
         if (pyramid && wantTraced) {
             for (ExtensionSlot& s : extensions_)

@@ -4,6 +4,16 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.10.1] - 2026-12-28
+
+- A switch on every light for its lens flare (#254)
+- Particles are drawn on Mesa's CPU graphics driver when no effect needs a depth prepass (#255)
+- Light in a moving car no longer flashes, with every way of global illumination (#257)
+- No bright patches in the air around lamps, no streaks behind them (#256)
+- Dark rooms no longer flicker after a change of scene with ray traced light or surface cache (#260)
+- Fog no longer drifts into a moving car as bright streaks, and every light has its own strength in the fog (#259)
+- Reflections in moving cars no longer show streaks of the road ahead (#261)
+
 ## [0.10.0] - 2026-12-27
 
 Realistic rendering: global illumination without a bake, HDR, sharper textures within a memory limit, calmer pictures and smoother frames.

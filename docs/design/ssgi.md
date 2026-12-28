@@ -274,7 +274,7 @@ All of this is compute with RGBA16F / R32F / RGBA8 storage images (WebGPU core),
 
 ## 13. Open issues
 
-- **Object motion vectors in SSGI / SSR samples.** A sample's colour is taken from the history through `prevViewProj` (a static point); for a moving object in a sample the colour is offset by its motion of one frame. Proposal, if it becomes visible: reading the motion vector at the sample's uv (one more read per sample).
+- **Object motion vectors in SSGI / SSR samples.** Done in both: a sample's colour is read where its motion vector says it was, not where a still point would have been ([reflections](reflections.md), section 5).
 - **Upsampling variant B (a separate pass to full resolution) was not measured.** Variant A (reading in the material: 4 texels × 3 textures) costs as much in the opaque pass as the difference in `Opaque` time with and without SSGI (benchmark); variant B would need 33 MB of full-resolution textures and would give wrong values on MSAA edges and with overdraw (§2.3, §3.6). Proposal: measure it when there is a scene with heavy opaque overdraw, in which reading in the material would happen many times.
 - **Full L1 RGB (12 values) was not compared** with the L1 luminance + L0 chrominance variant. Coloured bounce (a red wall → the floor r/g 2.05) works with L0 chrominance; the difference would be visible only with two strongly differently coloured sources from different sides of one surface. Proposal: an extra RGBA16F texture (Co, Cg L1) behind a quality flag, an image comparison.
 - ~~**SH in the reflection direction for rough surfaces**~~: done in §18 (for all roughness values, by visibility). The description before the change: not done; today environment reflections are the sky cubemap darkened by visibility (specular occlusion). Proposal: for roughness > 0.6, mix the sky with `meSsgiIrradiance(sh, chroma, r)`.
@@ -643,7 +643,7 @@ Screen space while turning: flicker of cloth 7.5 -> 6.5 %, leaves 10.4 -> 10.3 %
 
 **What it does now.**
 
-- The mean is never thrown away, and nothing a turn has found is ever altered. A probe whose turns find more light than a cycle ago twice in a row, or less, has a turn in every frame until its whole cycle has seen the light as it is: half a second. A false alarm costs a few rays and changes nothing in the picture.
+- The mean is never thrown away, and nothing a turn has found is ever altered. A probe whose turns find more light than a cycle ago twice in a row, or less, has a turn in every frame until its whole cycle has seen the light as it is: half a second. (Where many want that at once, they share: section 34.) A false alarm costs a few rays and changes nothing in the picture.
 - (Tried first: what the older turns had found was scaled by the change. The next turns were then compared with the scaled values, which was a change again, and with a still camera the light of the arcade pulsed for ever, once in the 256 frames of a cycle. The cloud did not show it, a picture every second on the card did.)
 - How far a probe sees is averaged as before, it only follows faster for a while.
 - A new probe has a turn in every frame, not in every eighth, until its 32 turns are whole. It then knows after half a second, not after four, all the light it will ever find. Before, a ray that met a sunlit place for the first time in a late turn lit a wall up long after the camera had stopped, and with a young grid that was the larger fault of the two. Probes that are not due leave at once.
@@ -698,3 +698,21 @@ All of this changes evenly when something moves through the picture, so the grid
 **Test**: `render_tests --lanterns-only` ([fog.md](fog.md#lanterns)). A pane before the lanterns: the brightest spot falls from 0.174 to 0.0004. `--gi-transparent-only`: in a room a matte card reads 0.078 as a transparent surface (0.085 with the grid of section 24), 0.093 as an opaque one; in the open 0.185 (0.187) and 0.189.
 
 **Cost**: independent of the resolution as before, about four times the lookups and three times the weights of section 24 (0.018 ms on an RTX 3070 then; not measured yet).
+
+## 33. Light carried around a corner
+
+What a texel knows of its light is a brightness and a direction (harmonics of the first order), and a surface takes from it what comes from in front. Every pass mixes texels: the accumulation with last frame's, the filter with those around, the full picture with the four nearest. Where one side of a pillar is in the light of the courtyard and the other in the shade, the light of the first comes from *behind* the second. A little of it, mixed in, adds twenty times the brightness and turns the direction away from the surface: what comes from in front is nothing, and the shaded side is black, not brighter. In motion that went on from texel to texel, one further with every frame.
+
+- **The normal of a texel** beside an edge came out halfway between the two sides, because pixels just past the edge still lie close to the plane of the first. They count only as far as they face the same way (`meScreenSurfaceNormal`).
+- **The average around a new texel and the last pass** (`ssgiRawMean`, `csSsgiStabilize`) looked at the distance from the plane and at the depth. They look at the normal as well.
+- **In the full picture** a texel that faces elsewhere counted a twentieth, now next to nothing as long as there is another.
+- **Light turns with the surface** (`meScreenCarryLight`). On a round column no weight helps: its texels do face nearly the same way, and light goes around it in small steps. A texel that takes over light of another turns its direction from the other's normal to its own, as far as it would come from too low otherwise; light from well in front stays as it is, so shading over a curve does not become flat. Leaves, which face all ways, are left out.
+- **What a texel remembers never comes from behind on average.** A young one that began with a few samples that take light away stayed black, and passed it on.
+
+`gi_motion`, the camera turning in the arcade, surface cache at an eighth of 640x360: walls at the end of the turn 0.08 stops too dark (before 0.44), at worst 0.15 (0.44), a tenth of the places swing by more than 0.5 stops (1.3), the light of a tenth changes by more than 9 % from frame to frame (18 %). On an RTX 3070 at 2560x1440 the walls end 0.12 to 0.20 stops too dark (before 0.20 to 0.40); it costs 0.05 to 0.2 ms.
+
+## 34. Extra turns are shared
+
+A probe that is new or saw its light change has a turn in every frame for a cycle (section 29). A car that drives at night past the lamps of a town changes the light of nearly all 12 thousand: the rays took 10 ms instead of 1 for a dozen frames, and a frame 20 ms (a game on the RTX 3070). Now a quarter of all probes may have such an extra turn in a frame, and where more want one they have it one after another. How many want one each group finds out by itself, from 64 probes picked at random: nothing is counted or read back. A probe that knows nothing at all does not wait.
+
+The same drive with it, twice 8 s at 1440p: the longest rays 1.8 to 2.5 ms (4.1 to 8.9), the longest frame of the card 13.6 to 16.2 ms (15.7 to 19.6), 4 of 940 frames over 14 ms (22 of 934). The first numbers include the rays of the patches, which run beside them now.
