@@ -437,6 +437,8 @@ internal static partial class Program
             Console.WriteLine("    (the stand-in of Steam skipped: ctest sets ME_TEST_FAKE_STEAM and ME_TEST_NATIVE)");
             return;
         }
+        // Windows looks for the libraries it needs beside it only when the path has backslashes (CMake gives slashes)
+        (fake, native) = (Path.GetFullPath(fake), Path.GetFullPath(native));
         NativeLibrary.SetDllImportResolver(typeof(Steam).Assembly, (name, _, _) => name == "me.steam" ? NativeLibrary.Load(native) : IntPtr.Zero);
         var before = EngineEnvironment.Current;
         var hub = SocialHub.Instance;
@@ -467,7 +469,8 @@ internal static partial class Program
         static string Text(byte* text) => Marshal.PtrToStringUTF8((IntPtr)text) ?? "";
         Encoding.UTF8.GetBytes("--connect steam:55\0").CopyTo(new Span<byte>(steam->LaunchCommand, 256));
         steam->Running = 0;
-        Check(Steam.Start(480, [fake]) == SteamStart.NoSteam && !Steam.IsRunning && Steam.Problem!.Contains("not running"), "steam: Steam does not run");
+        var started = Steam.Start(480, [fake]);
+        Check(started == SteamStart.NoSteam && !Steam.IsRunning && Steam.Problem!.Contains("not running"), $"steam: Steam does not run ({started}: {Steam.Problem})");
         Check(Steam.UserName is null && Steam.AppId == 0 && !Steam.OpenOverlay() && !SteamAchievements.Unlock("FIRST_WIN"), "steam: ...and nothing fails");
         steam->Running = 1;
 
