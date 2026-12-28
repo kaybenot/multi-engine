@@ -26,8 +26,11 @@ struct LiveParams {
     float treeShift[4];
     float switched[8][4];
     float wakes[8][4];
+    struct Carrier {  // LiveCarrier: rows of render space -> its space, back, and to where that was in the last frame
+        float toHome[3][4], toRender[3][4], before[3][4], low[4], high[4];
+    } carriers[LiveCarriers::kCount];
 };
-static_assert(sizeof(LiveParams) == 31 * 16);
+static_assert(sizeof(LiveParams) == (31 + 11 * LiveCarriers::kCount) * 16);
 constexpr uint64_t kPlaceBytes = 48;      // LivePlace
 constexpr uint64_t kPatchBytes = 80;      // LivePatch
 constexpr uint64_t kPatchGuideBytes = 64 * 2;  // LIVE_BINS halfs
@@ -46,7 +49,8 @@ constexpr uint32_t kFramesForgotten = 120;  // the whole cache, when nothing loo
 constexpr float kMostShift = 8192.0f;     // m from the cache's origin: farther away floats get coarse
 constexpr uint32_t kPassesPerPool = 32;
 constexpr uint32_t kLampsLookedAt = 16;
-constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 3;  // of screen-space GI's memory of light (me_lightmemory.slang)
+constexpr float kHomeBeside = 4.0f;  // m from the camera: a car this near gets probes of its own (tracedHome)
+constexpr uint32_t kMemoryProbes = 16 * 16 * 16 * 4;  // of screen-space GI's memory of light (me_lightmemory.slang)
 constexpr float kBrightestRay = 12.0f;    // pre-exposed: a white wall in the sun is about 1
 
 // What a quality of the surface cache does (QualityLevel::surfaceCacheQuality 1..4).
@@ -386,15 +390,27 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
         cacheOrigin_ = f.origin - shift;
         placed_ = true;
         clear_ = true;
+        carriers_.clear();
     }
     if (f.view->cut && v->updates && scene_.replaced()) {  // another map: its light is not this one's
         clear_ = true;
+        carriers_.clear();
         if (data && data->ground) data->ground->forget();
     }
     // Nobody kept it up for a while (another way of lighting was chosen, and is no more): the day may be another one, and doors stand
     // elsewhere. To begin anew takes less time than to forget. The same when the scene's walls have only just come.
     if (v->updates && ((updated_ != UINT64_MAX && updated_ + kFramesForgotten < device_->frameNumber()) || (scene_.complete() && !wasComplete_))) clear_ = true;
     if (v->updates) wasComplete_ = scene_.complete();
+    // --- what moves takes the places of its light along
+    if (v->updates) {
+        bodies_ = scene_.bodies();
+        for (LiveCarriers::Body& b : bodies_) {
+            b.now.at = b.now.at + shift;
+            b.before.at = b.before.at + shift;
+        }
+        carriers_.update(bodies_, f.view->deltaTime);
+    }
+    scene_.carry(carriers_);
     v->clear = clear_;
     if (clear_ || in.cut) freshUntil_ = tick_ + kFramesFresh;
     if (v->updates) {
@@ -424,6 +440,24 @@ std::shared_ptr<LiveLight::View> LiveLight::prepareView(const ExtensionTraceInpu
     if (v->updates && patches_) {
         switchedLamps(lights, shift, p.switched);
         wakePatches(f.view->lighting, shift, p.wakes);
+    }
+    for (uint32_t i = 0; i < LiveCarriers::kCount; ++i) {
+        const LiveCarriers::Carrier& c = carriers_[i];
+        LiveParams::Carrier& to = p.carriers[i];
+        if (c.id == 0) continue;
+        const LiveCarriers::Pose render{.at = shift * -1.0f};  // the cache's space -> render space
+        const auto rows = [](const LiveCarriers::Pose& pose, float (&out)[3][4]) {
+            const float at[3] = {pose.at.x, pose.at.y, pose.at.z};
+            for (int r = 0; r < 3; ++r) set4(out[r], pose.rows[r].x, pose.rows[r].y, pose.rows[r].z, at[r]);
+        };
+        rows(render * c.pose, to.toRender);
+        rows((render * c.pose).inverse(), to.toHome);
+        rows(render * c.before, to.before);
+        set4(to.low, c.low.x, c.low.y, c.low.z, 0);
+        set4(to.high, c.high.x, c.high.y, c.high.z, 0);
+        const uint32_t state = (c.moves ? 1u : 0u) | (c.young ? 2u : 0u);
+        std::memcpy(&to.low[3], &c.id, 4);
+        std::memcpy(&to.high[3], &state, 4);
     }
     const float pixel = 2.0f * std::tan(f.view->fovY * 0.5f) / static_cast<float>(std::max(f.height, 1u));  // size at 1 m
     ScreenEffects::uvToView(in.invProj, p.uvToView);
@@ -700,6 +734,32 @@ bool LiveLight::recordTracedLight(const ExtensionTraceInputs& in, RGTexture ligh
         };
     });
     return true;
+}
+
+// What the camera is in, or right beside: seen from outside, the light in a car matters too.
+ExtensionHome LiveLight::tracedHome(const ExtensionTraceInputs& in, uint32_t was) {
+    ExtensionHome home;
+    const std::shared_ptr<View> v = prepareView(in);
+    if (!v) return home;
+    float nearest = kHomeBeside;
+    const Vec3 eye = in.frame->camera;
+    for (uint32_t i = 0; i < LiveCarriers::kCount; ++i) {
+        const LiveCarriers::Carrier& c = carriers_[i];
+        if (c.id == 0) continue;
+        const LiveParams::Carrier& p = v->params.carriers[i];
+        const auto row = [&](int r) { return p.toHome[r][0] * eye.x + p.toHome[r][1] * eye.y + p.toHome[r][2] * eye.z + p.toHome[r][3]; };
+        const Vec3 at{row(0), row(1), row(2)};
+        const Vec3 out = at - Vec3{std::clamp(at.x, c.low.x, c.high.x), std::clamp(at.y, c.low.y, c.high.y), std::clamp(at.z, c.low.z, c.high.z)};
+        const float away = std::sqrt(lengthSq(out)), counts = away - (c.id == was ? 1.0f : 0.0f);  // (last frame's stays until another is clearly nearer)
+        if (away >= kHomeBeside || counts >= nearest) continue;
+        nearest = counts;
+        home.share = std::min(kHomeBeside - away, 1.0f);
+        home.id = c.id;
+        std::memcpy(home.toHome, p.toHome, sizeof(home.toHome));
+        home.low = c.low;
+        home.high = c.high;
+    }
+    return home;
 }
 
 // The light at the probes around the camera, for screen-space GI (lib/me_livememory.slang). When it begins, all probes are new, and new ones

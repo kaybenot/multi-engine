@@ -3,6 +3,7 @@
 //   livelight_tests --gpu [picture]   without one it is a failure; the rooms are saved as <picture>_*.ppm, live and path traced
 //   --only <part of a name>           some of the tests;  --validation: with the API's validation;  --shaders <dir>: others;
 //   --frames <n>: a view is given to settle;  --quality <1..4>: of the surface cache (3: what the limits are made for)
+//   --taa: with temporal anti-aliasing;  --surface-cache, --tree, --screen-space, --no-gi: other ways to light than with rays
 // The rooms are those of the light probes' tests (thin walls, two floors, the sun through a window, a lamp, two dark rooms), here
 // seen from inside and lit by nothing but live light; the path tracer of me.raytracing says what they should look like.
 #include <algorithm>
@@ -22,6 +23,7 @@
 
 #include "CodeGen.h"
 #include "Graph.h"
+#include "LiveCarriers.h"
 #include "LiveLightRendering.h"
 #include "StandardLitGraph.h"
 #include "SurfaceGraphs.h"
@@ -48,7 +50,9 @@ int g_apiErrors = 0;
 std::string g_shaders = ME_SHADER_DIR;
 uint32_t g_cacheQuality = 3;  // --quality: the surface cache's, 1..4
 int g_frames = 80;  // a view is given to settle
-enum class Way { LiveLight, SurfaceCache, OwnTree };  // OwnTree: the surface cache as on graphics cards without ray tracing units
+bool g_taa = false;  // --taa
+std::string g_series;
+enum class Way { LiveLight, SurfaceCache, OwnTree, Screen, None };  // OwnTree: the surface cache as on graphics cards without ray tracing units
 Way g_way = Way::LiveLight;
 float g_smallDetail = 1.0f;
 void sink(LogLevel level, std::string_view text) {
@@ -198,7 +202,8 @@ struct Stage {
         v.environment.exposure.fixedEV = 13.5f;
         v.environment.bloom.intensity = 0.0f;
         v.environment.liveLight.enabled = g_way == Way::LiveLight ? 1 : 0;
-        v.environment.surfaceCache.enabled = g_way == Way::LiveLight ? 0 : 1;
+        v.environment.surfaceCache.enabled = g_way == Way::SurfaceCache || g_way == Way::OwnTree ? 1 : 0;
+        v.environment.ssgi.enabled = g_way == Way::Screen ? 1 : 0;
         v.environment.surfaceCache.smallDetail = g_smallDetail;
         return v;
     }
@@ -889,6 +894,171 @@ void testLamp(Stage& s) {
     CHECK(back[3] / level > (patches ? 0.85f : 0.7f));
 }
 
+// A car that drives past houses and lamps, seen from its seat: what is inside goes along with the camera, through one place of the world
+// after another. Its light may change as the surroundings pass, not from one frame to the next, and it has to be the light a car
+// standing there has.
+struct Drive {
+    static constexpr float kSpeed = 22.0f;  // m/s, along -z
+    Scene street;
+    std::vector<Box> car;
+    std::vector<SceneLight> lamps;
+    bool night = false;
+
+    explicit Drive(bool atNight) : night(atNight) {
+        street.boxes = {{{-60, -1, -420}, {60, 0, 40}, {0.25f, 0.25f, 0.25f}}};
+        for (int i = 0; i < 22; ++i) {  // white and red houses, near and far
+            const float z = -18.0f * static_cast<float>(i), side = i % 2 ? 1.0f : -1.0f, x = side * (i % 3 ? 7.0f : 14.0f);
+            street.boxes.push_back({{std::min(x, x + side * 6), 0, z - 8}, {std::max(x, x + side * 6), 5, z}, i % 4 == 1 ? Vec3{0.6f, 0.15f, 0.1f} : Vec3{0.8f, 0.8f, 0.75f}});
+        }
+        street.lamp = false;
+        street.sun = !night;
+        const Vec3 gray{0.3f, 0.3f, 0.3f}, dark{0.12f, 0.12f, 0.13f}, paint{0.6f, 0.1f, 0.08f};
+        car = {
+            {{-0.75f, 0.30f, -1.0f}, {0.75f, 0.35f, 1.4f}, dark},       // the floor
+            {{-0.75f, 1.42f, -0.4f}, {0.75f, 1.46f, 1.4f}, gray},       // the roof
+            {{-0.75f, 0.30f, -2.3f}, {0.75f, 0.92f, -1.0f}, paint},     // the bonnet
+            {{-0.75f, 0.60f, -1.0f}, {0.75f, 0.95f, -0.65f}, dark},     // the dashboard
+            {{-0.79f, 0.30f, -1.0f}, {-0.75f, 0.95f, 1.4f}, gray},      // the doors
+            {{0.75f, 0.30f, -1.0f}, {0.79f, 0.95f, 1.4f}, gray},
+            {{-0.79f, 0.95f, -0.75f}, {-0.72f, 1.46f, -0.65f}, gray},   // pillars
+            {{0.72f, 0.95f, -0.75f}, {0.79f, 1.46f, -0.65f}, gray},
+            {{-0.79f, 0.95f, 0.3f}, {-0.72f, 1.46f, 0.45f}, gray},
+            {{0.72f, 0.95f, 0.3f}, {0.79f, 1.46f, 0.45f}, gray},
+            {{-0.75f, 0.30f, 1.4f}, {0.75f, 1.46f, 1.44f}, gray},       // the back
+            {{0.1f, 0.35f, 0.0f}, {0.6f, 1.05f, 0.5f}, dark},           // a seat
+        };
+        if (!night) return;
+        for (int i = 0; i < 14; ++i) {  // along the road: white, green, red
+            SceneLight l;
+            l.id = 200 + static_cast<uint32_t>(i);
+            l.position = {i % 2 ? 4.5f : -4.5f, 4.0f, -28.0f * static_cast<float>(i) - 10.0f};
+            const float colors[3][3] = {{1.0f, 0.8f, 0.5f}, {0.1f, 1.0f, 0.2f}, {1.0f, 0.1f, 0.05f}};
+            std::copy_n(colors[i % 3], 3, l.color);
+            l.intensity = 900.0f;
+            l.range = 14.0f;
+            l.castShadows = true;
+            lamps.push_back(l);
+        }
+    }
+    static float at(int frame) { return -4.0f - kSpeed * static_cast<float>(frame) / 60.0f; }
+    // the whole scene with the car at z, the car's boxes last
+    Scene scene(float z) const {
+        Scene out = street;
+        for (Box b : car) {
+            b.lo.z += z, b.hi.z += z;
+            out.boxes.push_back(b);
+        }
+        return out;
+    }
+    SceneView view(float z) const {
+        SceneView v = Stage::look({-0.35f, 1.15f, z + 0.35f}, {-0.1f, 1.02f, z - 1.0f});
+        v.nearPlane = 0.05f;
+        v.projection = perspective(v.fovY, static_cast<float>(W) / static_cast<float>(H), v.nearPlane, v.farPlane);
+        street.light(v.lighting);
+        if (night) {
+            v.lighting.ambientIntensity = 0.02f;
+            v.lighting.lights = lamps;
+            v.environment.exposure.fixedEV = 1.0f;
+        }
+        return v;
+    }
+};
+
+void testCabin(Stage& s, bool night) {
+    std::printf("a car that drives past houses, %s\n", night ? "at night past lamps" : "in the sun");
+    const Drive drive(night);
+    // which pixels show the inside of the car: the same ones all the time
+    std::vector<uint8_t> inside(size_t{W} * H);
+    {
+        const Scene scene = drive.scene(0.0f);
+        RaySceneData seen;
+        std::string error;
+        CHECK(buildRayScene(scene.traced(), {}, seen, &error));
+        const SceneView view = drive.view(0.0f);
+        const float ty = std::tan(view.fovY * 0.5f), tx = ty * static_cast<float>(W) / static_cast<float>(H);
+        const Mat4& m = view.view;
+        const Vec3 right{m.m[0][0], m.m[1][0], m.m[2][0]}, up{m.m[0][1], m.m[1][1], m.m[2][1]}, back{m.m[0][2], m.m[1][2], m.m[2][2]};
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                const float u = ((static_cast<float>(x) + 0.5f) / W * 2 - 1) * tx, v = (1 - (static_cast<float>(y) + 0.5f) / H * 2) * ty;
+                const RayHit hit = traceNearest(seen, view.cameraPosition, normalize(right * u + up * v - back));
+                const uint32_t box = hit.t < 0.0f ? 0 : seen.instanceMesh[hit.instance];
+                inside[size_t{y} * W + x] = box >= drive.street.boxes.size() && box != drive.street.boxes.size() + 2;  // (not the bonnet)
+            }
+    }
+    const auto cabin = [&](const Picture& p) {  // blocks that show nothing but the inside
+        std::vector<float> out;
+        for (uint32_t y = 0; y + 12 <= H; y += 12)
+            for (uint32_t x = 0; x + 16 <= W; x += 16) {
+                float sum = 0.0f;
+                bool all = true;
+                for (uint32_t j = 0; j < 12; ++j)
+                    for (uint32_t i = 0; i < 16; ++i) {
+                        all &= inside[size_t{y + j} * W + x + i] != 0;
+                        sum += luminance(p[size_t{y + j} * W + x + i]) / (16.0f * 12.0f);
+                    }
+                if (all) out.push_back(sum);
+            }
+        return out;
+    };
+    const auto mean = [](const std::vector<float>& v) {
+        float sum = 0.0f;
+        for (const float x : v) sum += x / static_cast<float>(v.size());
+        return sum;
+    };
+    const auto frame = [&](float z, bool cut) {
+        SceneView v = drive.view(z);
+        const auto items = drive.scene(z).drawn();
+        s.render(v, items, cut);
+    };
+    for (int f = 0; f < g_frames; ++f) frame(Drive::at(0), f == 0);
+    constexpr int kFrames = 150;
+    std::vector<std::vector<float>> seen;
+    for (int f = 1; f <= kFrames; ++f) {
+        frame(Drive::at(f), false);
+        const Picture p = s.read();
+        seen.push_back(cabin(p));
+        if (f >= 100 && f < 106) s.save(std::string(night ? "cabin_night_" : "cabin_day_") + std::to_string(f), p);
+    }
+    float jump = 0.0f, worst = 0.0f, level = 0.0f;  // the whole cabin from a frame to the next; flicker of its blocks
+    for (const auto& b : seen) level += mean(b) / kFrames;
+    float flicker = 0.0f;
+    for (size_t f = 1; f + 1 < seen.size(); ++f) {
+        std::vector<float> middle(seen[f].size());
+        for (size_t i = 0; i < middle.size(); ++i) middle[i] = (seen[f - 1][i] + seen[f + 1][i]) * 0.5f;
+        const float off = apart(seen[f], middle);
+        flicker += off / static_cast<float>(seen.size() - 2);
+        worst = std::max(worst, off);
+        jump = std::max(jump, std::abs(mean(seen[f]) - mean(seen[f - 1])) / level);
+    }
+    // the same car standing still at some of these places
+    std::printf("  place: driving / standing\n ");
+    float apartAll = 0.0f;
+    int places = 0;
+    for (int f = 30; f <= kFrames; f += 24, ++places) {
+        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), k == 0);
+        const Picture p = s.read();
+        const auto still = cabin(p);
+        const float a = mean(seen[static_cast<size_t>(f - 1)]), b = mean(still);
+        std::printf(" %.4f/%.4f", static_cast<double>(a), static_cast<double>(b));
+        apartAll += apart(seen[static_cast<size_t>(f - 1)], still);
+        if (f == 102) s.save(night ? "cabin_night_still" : "cabin_day_still", p);
+    }
+    std::printf("\n  flicker %.2f %% a frame (worst %.2f %%), largest jump of the whole cabin %.2f %%, %.1f %% off a car that stands there\n", 100.0 * static_cast<double>(flicker), 100.0 * static_cast<double>(worst),
+                100.0 * static_cast<double>(jump), 100.0 * static_cast<double>(apartAll / static_cast<float>(places)));
+    if (!night && g_way != Way::None) {  // (at night the lamps it passes light it up: what is printed is mostly theirs)
+        CHECK(flicker < 0.01f);  // (13.9 % when the light stayed in the world and nobody asked what moves)
+        CHECK(apartAll / static_cast<float>(places) < (g_way == Way::Screen ? 0.25f : 0.1f));  // (screen space: 162 %, as bright as the street)
+    }
+    if (!g_series.empty()) {
+        std::ofstream out(g_series);
+        for (const auto& b : seen) {
+            for (const float x : b) out << x << ' ';
+            out << '\n';
+        }
+    }
+}
+
 // A camera that turns around fast: what comes into view was not on the screen before, and is lit at once.
 void testTurn(Stage& s) {
     std::printf("a camera that turns fast\n");
@@ -966,6 +1136,47 @@ void testGround(Stage& s) {
     CHECK(std::abs(is.x / 1.4f - 0.93f) < 0.12f && std::abs(is.y - 0.095f) < 0.05f);
 }
 
+// Who moves with whom (LiveCarriers.h), without a graphics card.
+void testCarriers() {
+    std::printf("what moves as one\n");
+    using Pose = LiveCarriers::Pose;
+    LiveCarriers carriers;
+    constexpr float kStep = 1.0f / 60.0f;
+    Pose car = Pose::of({10, 0, 0}, 0, 0, 0), truck = Pose::of({10, 0, -30}, 3.1f, 0, 0);
+    const Vec3 seat{0.4f, 0.8f, 0.5f};
+    const auto frame = [&](float forward, float turn) {
+        const Pose wasCar = car, wasTruck = truck;
+        car = car * Pose::of({0, 0, -forward}, turn, 0, 0);
+        truck = truck * Pose::of({0, 0, -0.2f}, 0, 0, 0);
+        const auto body = [](uint32_t entity, const Pose& now, const Pose& before, Vec3 half) {
+            return LiveCarriers::Body{entity, now, before, half * -1.0f, half, 1.0f};
+        };
+        const Pose inside{.at = seat};
+        const LiveCarriers::Body bodies[] = {body(1, car, wasCar, {0.8f, 0.7f, 2.0f}), body(2, car * inside, wasCar * inside, {0.3f, 0.4f, 0.3f}),
+                                             body(3, truck, wasTruck, {1.2f, 1.5f, 4.0f})};
+        carriers.update(bodies, kStep);
+    };
+    frame(0.0f, 0.0f);
+    CHECK(carriers.carrierOf(1) == 0);  // (it stands: the world's)
+    for (int i = 0; i < 60; ++i) frame(0.35f, 0.01f);
+    const uint32_t its = carriers.carrierOf(1);
+    CHECK(its != 0 && carriers.carrierOf(2) == its);                          // the seat goes with the car
+    CHECK(carriers.carrierOf(3) != 0 && carriers.carrierOf(3) != its);        // the truck does not
+    if (its == 0) return;
+    const uint32_t id = carriers[its - 1].id;
+    CHECK(carriers[its - 1].moves && !carriers[its - 1].young);
+    // a place on the seat stays the same place in the car's space, through a bend
+    const Vec3 at = carriers[its - 1].pose.inverse().place(car.place(seat));
+    for (int i = 0; i < 60; ++i) frame(0.35f, -0.02f);
+    CHECK(carriers.carrierOf(1) == its && carriers[its - 1].id == id);
+    CHECK(lengthSq(carriers[its - 1].pose.inverse().place(car.place(seat)) - at) < 0.01f * 0.01f);
+    // it stops: nothing changes hands
+    for (int i = 0; i < 120; ++i) frame(0.0f, 0.0f);
+    CHECK(carriers.carrierOf(1) == its && carriers[its - 1].id == id && !carriers[its - 1].moves);
+    carriers.clear();
+    CHECK(carriers.empty() && carriers.carrierOf(1) == 0);
+}
+
 int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {
     setLogSink(sink);
     AppWindowSettings ws;
@@ -1008,7 +1219,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             const auto target = renderer.createTarget();
             renderer.setTarget(target);
             renderer.ensureTarget(W, H);
-            s.quality.antiAliasing = AntiAliasing::None;
+            s.quality.antiAliasing = g_taa ? AntiAliasing::TAA : AntiAliasing::None;
             s.quality.surfaceCacheQuality = g_cacheQuality;
             renderer.setQuality(s.quality);
             renderer.setShadowSettings(ShadowSettings{});
@@ -1032,6 +1243,8 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("moving")) testMoving(s);
             if (wanted("carried lamp")) testLamp(s);
             if (wanted("turn")) testTurn(s);
+            if (wanted("cabin day")) testCabin(s, false);
+            if (wanted("cabin night")) testCabin(s, true);
             if (wanted("ground")) testGround(s);
             app.device().waitIdle();
             renderer.setTarget(0);
@@ -1067,9 +1280,15 @@ int main(int argc, char** argv) {
         else if (arg == "--surface-cache") g_way = Way::SurfaceCache;
         else if (arg == "--small-detail" && i + 1 < argc) g_smallDetail = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--tree") g_way = Way::OwnTree;
+        else if (arg == "--screen-space") g_way = Way::Screen;  // (for comparison: cabin)
+        else if (arg == "--no-gi") g_way = Way::None;
+        else if (arg == "--taa") g_taa = true;
+        else if (arg == "--series" && i + 1 < argc) g_series = argv[++i];  // (cabin: every block of the inside, a line a frame)
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
+    if (only.empty() || only == "carriers") testCarriers();
+    if (only == "carriers") return me::testing::report("livelight_tests");
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");
     if (gpu || !skip || !*skip || *skip == '0')
         if (testGpu(context, picture, only, gpu) != 0) return 1;

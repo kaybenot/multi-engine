@@ -594,6 +594,8 @@ With the camera at rest and automatic exposure, blocks of 8 × 8 pixels in the d
 
 **Limits.** A niche a few meters deep beside a sunlit wall is about one stop too bright: the probes are as far apart as it is wide. Harmonics of the first order do not know a small bright opening from a broad one. Behind a thin wall, where a level's probes are 4 m apart, some light still leaks. The arcade's far wall is so lit in a stripe at its foot (38 cd/m², the path tracer 7). A lamp that is switched takes half a second to be noticed in the grid. Traps: the first turn of a probe must be written, not blended (the new texture held anything, and one NaN stayed for good); a picture read at a high exposure has a floor of its own, which looked like a hall that is too bright.
 
+In a car or a train the camera rides in, a level of its own moves along: [moving-light.md](moving-light.md).
+
 ## 27. A rare bright sample is not a change of the light
 
 In the photorealistic demo all three live methods wavered in dark places with the camera at rest: soft stains, squares and single dots that came and went, worst where a small sunlit spot lights a shaded wall. The three find their light in different ways, but share what follows (`ssgi.slang`: accumulation, filter, stabilization), so the shared part was fed with light of a known kind instead of a method's own:
