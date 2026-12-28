@@ -44,7 +44,7 @@ static const uint ME_LIGHT_DECAL = 6;        // no light: a decal (me_decals.sla
 struct MELight
 {
     float4 positionRange;  // xyz = world position, w = range (0 for directional)
-    float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*)
+    float4 colorType;      // rgb = linear color * intensity, w = type (ME_LIGHT_*), its fraction: strength in the fog (meLightInFog)
     float4 directionCos;   // xyz = where the light points (spot / area / directional), w = cos(outer angle)
     float4 params;         // spot: x = cos(inner angle); area: x = half width (disc: radius), y = half height, z = two sided;
                            // point, spot, directional: y = the layer of its pattern + 1 (0: none; spot: negative = around it),
@@ -59,6 +59,7 @@ struct MELight
     // x 65536 + layers 0-15, z = emission; directionCos = color, cosine of the steepest angle; params = half the size, the part
     // of the depth that fades; right, up = axes, right.w = layers 16-31 x 8 + what it changes (1 color, 2 normal, 4 smoothness)
 };
+float meLightInFog(MELight l) { const float part = frac(l.colorType.w); return part / (1.0 - part); }
 bool meIsLight(MELight l) { return uint(l.colorType.w) < ME_LIGHT_PROBE; }
 // While light is found with rays (RendererExtension::tracesLight), opaque surfaces take nothing from a bake, Baked lights reach
 // them live. What is not opaque still has the bake as its base light, those lights in it.

@@ -61,6 +61,12 @@ Where to start:
 
 - Beams need a contrast: a dark background behind sunlit air. If they are weak, make the fog thicker (a smaller Attenuation Distance) before you raise *Sun Intensity*.
 - *Ambient Intensity* is the light from the surroundings in the volumetric fog, *Sun Intensity* and *Local Lights Intensity* that of the lights. 1 is what the scene's light gives; lower the ambient light for harder beams.
+- Every light has a *Fog Intensity* of its own (C#: `FogIntensity`), 1 by default. Lower it on a lamp whose glow in the air is too much, and set it to 0 on a light that stands for no lamp and only brightens a place, or a bright point hangs in the haze:
+
+```csharp
+World.Add(tail, new SpotLight { Intensity = 9, Range = 5.5f, OuterAngle = 1.35f, FogIntensity = 0.5f });
+```
+
 - *Volumetric Distance* is how far beams reach; beyond it the fog is the simple one. A shorter distance makes them sharper.
 
 ## Volumetric clouds

@@ -66,8 +66,36 @@ Test: `render_tests --gpu <prefix> --lanterns-only`: the same place reached by a
 | Brightest spot in the air, at rest (0.004 without GI: the lamp's glow) | 0.017 | 0.004 |
 | Brightest spot on a pane in front of the camera | 0.174 | 0.0004 |
 
+## Lights that move
+
+Driving at night through that haze, two bright streaks flew into the car, only while it moved (2026-12-28): the air the headlights lit a moment ago. The history of the fog is looked up at the same place in the world, and the driver's seat is where the beams were some frames before. At 60 km/h the car moves 0.28 m per frame, and nine tenths of the light stay for the next one. The glow in front of the car was smeared by the same.
+
+**Light belongs to its lamp.** `Fog::record` keeps every light as it was in the last frame. When one has moved, turned or changed, the shader gets the former ones (behind the local fog volumes in their buffer: no further binding, a browser has few), and a cell has two histories:
+
+- the light of lamps that moved is looked up where the cell was *beside those lamps*. For the driver that is the same cell as before, as steady as in a parked car;
+- everything else at the same place in the world, times how much the lights there have changed (without shadows, along the middle of the cell). Behind a headlight almost nothing is left. Where the light changes many times over in one frame, the frame alone counts.
+
+The two are mixed by how much of the cell's light can be the moving lamps' at most. (With what they bring to the middle of the cell instead, cells they only shine into at a corner had no history, and light patches flickered at the edge of the bonnet.)
+
+**A limit from physics.** Air cannot hold more light than all lights would bring there now with nothing in the way. The history is cut there: that also ends what the grid's blending carries along, and the light of a lamp that was switched off or destroyed.
+
+With lights that stand still nothing is different, and the second lookup is not made. A game without a moving light pays only for the limit.
+
+Considered: limiting the history to the cells around (needs another pass, and the noise of one frame would cut beams of the sun), carrying it along with bodies as the light in a car is ([moving-light.md](moving-light.md): only with a package that knows them, and the fog runs without global illumination), and no history for lamps at all (their shadows would be grainy).
+
+**How strongly fog shows a light** is up to each one: `fogIntensity` (package ABI 127), 1 by default. A light in the air behind a car that stands for both its rear lamps drew a red point there. 0 would take the glow from the lamps altogether, so it is a number, not a switch. In the shaders it is the fraction of the light's type (`meLightInFog`).
+
+Test: also `--lanterns-only` (`driving_fog_test.inl`): the driver's view parked and at four speeds, a car that drives by, a lamp at half strength. Squares of 20 pixels, the largest difference from the parked car:
+
+| | before | now |
+|---|--:|--:|
+| Inside the car (0.0007 parked) at 2 / 8 / 17 / 40 m/s | 0.016 / 0.091 / 0.116 / 0.137 | 0.0000 at all of them |
+| The glow outside (0.38 parked) at 2 / 8 / 17 / 40 m/s | 0.039 / 0.079 / 0.119 / 0.175 | 0.008 / 0.001 / 0.009 / 0.001 |
+
 ## Limits
 
+- The shadows of things that move still leave some of their last frames in the fog.
+- A light that moves while others do too in the same air, each its own way, is looked up between them.
 - The Compat tier and browsers have no GI grid: only light probes light their fog.
 - The grid knows what is on the screen. The air of a room whose walls are out of the picture falls back to the sky.
 - Lightmaps alone do not light the air: bake light probes with them.

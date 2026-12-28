@@ -19,6 +19,7 @@ The Road, a game in which one drives a car: while it drives, light falls into th
 **Carriers** (`LiveCarriers`). Bodies that move as one, a car with its seats, doors and wheel, carry a space of their own. They are found by their motion since the last frame, so a game marks nothing. Up to eight at a time, those that look largest. A place, a patch and what a ray finds on such a body are in that space: the key of its cell, its position and its normal. Directions light comes from stay the world's, so a car that turns has the sun on its other side.
 
 - A carrier's space begins as the world's: at that moment what is known about its surfaces is still true, and is taken over.
+- What goes farther in a frame than twice its size and 100 m/s did not drive there but was put there: it leaves its carrier. In the first frame after a camera cut nothing begins one. Without this the walls of a scene that replaces another, with the same entity numbers, became carriers that lay inside one another, and a dark room flickered by 60 % for as long as they stood.
 - A car that stops keeps its space until another needs the place, so nothing changes hands when it halts.
 - What moves, its places are never at rest: around them everything changes.
 - A pixel belongs to a carrier when it lies in its bounds and moves as it does. The road seen between the wheels stays the world's.
