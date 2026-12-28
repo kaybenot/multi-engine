@@ -894,6 +894,69 @@ void testLamp(Stage& s) {
     CHECK(back[3] / level > (patches ? 0.85f : 0.7f));
 }
 
+// Still objects share a structure for rays after a while. What moves, goes or comes back must be seen as if each had its own.
+void testGroups(Stage& s) {
+    std::printf("still objects in groups\n");
+    Scene scene;
+    scene.lamp = false;
+    scene.boxes = {{{-12, -1, -12}, {12, 0, 12}}, {{-6, 0, -6.3f}, {6, 5, -6}}, {{-6.3f, 0, -6}, {-6, 5, 6}}};
+    for (int i = 0; i < 5; ++i)
+        for (int k = 0; k < 4; ++k) {
+            const float x = -4.5f + 2.2f * static_cast<float>(i), z = -4.5f + 2.2f * static_cast<float>(k);
+            scene.boxes.push_back({{x, 0, z}, {x + 0.3f, 2.5f + 0.4f * static_cast<float>(i), z + 0.3f}});
+        }
+    scene.boxes.push_back({{-1.5f, 0.2f, -5.6f}, {1.5f, 3.0f, -5.4f}, {0.9f, 0.05f, 0.05f}});
+    const auto there = scene.drawn();
+    auto moved = there, gone = there, ball = there;
+    moved.back().instance.position[0] += 3.6f;
+    moved.back().instance.yaw = 0.5f;
+    gone.pop_back();
+    static const MeshHandle round = s.renderer.addMesh(makeSphereMesh(0.5f, 24, 16));
+    ball.back().mesh = round;
+    SceneView view = Stage::look({1.0f, 2.0f, 4.0f}, {0.5f, 1.0f, -5.0f});
+    view.environment.liveLight.sunShadows = 1;  // (rays that show what is there in the same frame, not only over many)
+    scene.light(view.lighting);
+    // The surface cache settles for longer than the frames below: both rounds begin with one that knows the place.
+    if (g_way == Way::SurfaceCache)
+        for (int f = 0; f < 400; ++f) s.render(view, there, f == 0);
+    std::vector<Picture> seen[2];
+    for (int joined = 0; joined < 2; ++joined) {
+        QualityLevel q = s.quality;
+        q.liveLightGroupTriangles = joined ? 500'000 : 0;
+        s.renderer.setQuality(q);
+        const auto run = [&](const std::vector<DrawItem>& items, int frames, bool cut = false) {
+            for (int f = 0; f < frames; ++f) s.render(view, items, cut && f == 0);
+            seen[joined].push_back(s.read());
+        };
+        run(there, 240, g_way != Way::SurfaceCache);  // (long enough for the structures that only the group used to be freed)
+        run(moved, 2);
+        run(moved, 120);
+        run(gone, 2);
+        run(gone, 60);
+        run(there, 2);
+        run(there, 160);  // (in a group again)
+        run(ball, 2);
+        run(ball, 60);
+    }
+    s.renderer.setQuality(s.quality);
+    const char* names[] = {"still", "moved, after 2 frames", "moved", "gone, after 2 frames", "gone", "back, after 2 frames", "back again", "a ball, after 2 frames", "a ball"};
+    for (size_t i = 0; i < seen[0].size(); ++i) {
+        const auto with = blocksOf(seen[1][i]), without = blocksOf(seen[0][i]);
+        const float off = apart(with, without), level = Stage::mean(seen[1][i]) / Stage::mean(seen[0][i]);
+        // (an object at its old place shows in the few blocks it shades)
+        std::vector<float> each(with.size());
+        for (size_t b = 0; b < each.size(); ++b) each[b] = std::abs(with[b] - without[b]) / std::max(without[b], 1e-6f);
+        std::sort(each.begin(), each.end());
+        const float worst = each[each.size() * 99 / 100];
+        s.save("groups_" + std::to_string(i), seen[1][i]);
+        s.save("alone_" + std::to_string(i), seen[0][i]);
+        std::printf("  %-22s blocks differ by %.2f %%, a hundredth by more than %.1f %%, the whole picture is %.3f of it\n", names[i], static_cast<double>(off * 100.0f), static_cast<double>(worst * 100.0f), static_cast<double>(level));
+        // (the surface cache still gains about 1 % over a thousand frames, with groups in neither round too)
+        CHECK(off < 0.02f && std::abs(level - 1.0f) < (g_way == Way::SurfaceCache ? 0.02f : 0.01f));
+        CHECK(worst < 0.08f);  // (13 % when the rays' scene is not built again for another mesh)
+    }
+}
+
 // A car that drives past houses and lamps, seen from its seat: what is inside goes along with the camera, through one place of the world
 // after another. Its light may change as the surroundings pass, not from one frame to the next, and it has to be the light a car
 // standing there has.
@@ -1256,6 +1319,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("cabin day")) testCabin(s, false);
             if (wanted("cabin night")) testCabin(s, true);
             if (wanted("ground")) testGround(s);
+            if (wanted("still groups") && g_way != Way::OwnTree) testGroups(s);
             app.device().waitIdle();
             renderer.setTarget(0);
             renderer.destroyTarget(target);

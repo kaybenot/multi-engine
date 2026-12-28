@@ -632,6 +632,12 @@ public:
                         l.liveLightCharacters = static_cast<uint32_t>(characters);
                         changed = true;
                     }
+                    ui::propertyRow(tr("Live light groups"), tr("Still objects near each other are joined for rays, up to this many triangles: larger groups make rays cheaper, and the frame that makes a group longer. 0: every object on its own."));
+                    int group = static_cast<int>(l.liveLightGroupTriangles);
+                    if (ui::sliderInt("##liveGroups", &group, 0, 2'000'000, "%d", 0, 1 << 28)) {
+                        l.liveLightGroupTriangles = static_cast<uint32_t>(group);
+                        changed = true;
+                    }
                 }
                 check("Ambient occlusion", l.ambientOcclusion);
                 check("Screen space reflections", l.screenSpaceReflections);

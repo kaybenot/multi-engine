@@ -833,7 +833,7 @@ void VulkanContext::destroyTableImpl(rhi::ResourceSet table) {
 // ================================================================================ acceleration structures
 
 namespace {
-VkAccelerationStructureGeometryKHR trianglesOf(const rhi::AccelerationGeometry& g, VkDeviceAddress vertices, VkDeviceAddress indices) {
+VkAccelerationStructureGeometryKHR trianglesOf(const rhi::AccelerationGeometry& g, VkDeviceAddress vertices, VkDeviceAddress indices, VkDeviceAddress transforms) {
     VkAccelerationStructureGeometryKHR o{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     o.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
     o.flags = g.opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
@@ -845,6 +845,7 @@ VkAccelerationStructureGeometryKHR trianglesOf(const rhi::AccelerationGeometry& 
     t.maxVertex = g.vertexCount ? g.vertexCount - 1 : 0;
     t.indexType = VK_INDEX_TYPE_UINT32;
     t.indexData.deviceAddress = indices ? indices + g.indexOffset : 0;
+    t.transformData.deviceAddress = transforms ? transforms + g.transformOffset : 0;
     return o;
 }
 VkAccelerationStructureGeometryKHR instancesAt(VkDeviceAddress address) {
@@ -873,7 +874,7 @@ rhi::AccelerationStructure VulkanContext::createAccelerationStructureImpl(const 
         counts.push_back(desc.maxInstances);
     } else {
         for (const rhi::AccelerationGeometry& g : desc.geometries) {
-            geometries.push_back(trianglesOf(g, 0, 0));
+            geometries.push_back(trianglesOf(g, 0, 0, g.transforms ? bufferAddress(g.transforms) : 0));
             counts.push_back(g.indexCount / 3);
         }
     }
@@ -938,7 +939,7 @@ void VulkanContext::buildAccelerationStructure(VkCommandBuffer cmd, rhi::cmd::Op
         scratch = bufferAddress(c.scratch) + c.scratchOffset;
         for (uint32_t i = 0; i < c.count; ++i) {
             const auto g = rhi::readCmd<rhi::AccelerationGeometry>(d + sizeof(rhi::cmd::BuildBottomLevel) + i * sizeof(rhi::AccelerationGeometry));
-            geometries.push_back(trianglesOf(g, bufferAddress(g.vertices), bufferAddress(g.indices)));
+            geometries.push_back(trianglesOf(g, bufferAddress(g.vertices), bufferAddress(g.indices), g.transforms ? bufferAddress(g.transforms) : 0));
             ranges.push_back({g.indexCount / 3, 0, 0, 0});
         }
     }
