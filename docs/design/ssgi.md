@@ -691,7 +691,7 @@ Handing over nearer (0.3 to 1 step) made neither better. What is left comes from
 
 All of this changes evenly when something moves through the picture, so the grid needs no history.
 
-**Tried and left**: only reading a blurred picture (coarser mips for the places farther out). The light spreads, but the place it is counted at stays one texel of the depth buffer, now the lantern, now the sky behind it, and it flickers on.
+**Considered**: only reading a blurred picture (coarser mips for the places farther out). The light would spread, but the place it is counted at stays one texel of the depth buffer, now the lantern, now the sky behind it, and it would flicker on.
 
 **Test**: `render_tests --lanterns-only` ([fog.md](fog.md#lanterns)). A pane before the lanterns: the brightest spot falls from 0.174 to 0.0004. `--gi-transparent-only`: in a room a matte card reads 0.012 as a transparent surface, 0.014 as an opaque one; in the open 0.185 and 0.189.
 
