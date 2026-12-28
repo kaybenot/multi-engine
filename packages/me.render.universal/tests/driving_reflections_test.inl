@@ -110,6 +110,49 @@ void testReflectionsWhileDriving(AppWindow& app, SceneRenderer& scene, const std
             scene.setTarget(0);
             scene.destroyTarget(target);
         }
+
+    // A wheel that turns by a quarter in every frame, square, so that it looks the same in every picture. Its lower half is seen below a white
+    // bumper, and the polished road mirrors it: what is below now was behind the bumper a frame ago, whose light is not the wheel's.
+    auto wheel = [&](bool turning, int frames) {
+        for (int i = 0; i < frames; ++i) {
+            const float angle = turning ? 1.5707963f * static_cast<float>(i % 4) : 0.0f;
+            items = {
+                box({0, -0.1f, 0}, {60, 0.1f, 60}, 0.05f, 0.05f, 0.05f),
+                box({0, 0.45f - 0.4f * std::cos(angle), -0.4f * std::sin(angle)}, {0.8f, 0.8f, 0.8f}, 0.03f, 0.03f, 0.03f),
+                box({0, 0.50f, 0.65f}, {2.0f, 0.45f, 0.2f}, 0.9f, 0.9f, 0.9f),
+            };
+            items[1].instance.pitch = angle;
+            for (size_t k = 0; k < items.size(); ++k) items[k].entity = static_cast<uint32_t>(k + 1);
+            items[0].material = ledge;
+            view.time += 1.0f / 60.0f;
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            view.cut = false;
+        }
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    view.lighting.sunDirection = normalize(Vec3{0.1f, 0.5f, 1.0f});  // onto the bumper
+    view.cameraPosition = {0, 0.55f, 3.0f};
+    view.view = lookAt(view.cameraPosition, {0, 0.2f, 0}, {0, 1, 0});
+    for (const RenderPath path : {RenderPath::ClusteredForward, RenderPath::Deferred}) {
+        QualityLevel quality;
+        quality.antiAliasing = AntiAliasing::None;
+        scene.setQuality(quality);
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        scene.setRenderPath(path);
+        const std::string name = path == RenderPath::Deferred ? "deferred" : "forward";
+        view.cut = true;
+        const Image stands = wheel(false, 24), turns = wheel(true, 24);
+        stands.writePpm(outPrefix + "_driving_wheel_" + name + "_stands.ppm");
+        turns.writePpm(outPrefix + "_driving_wheel_" + name + "_turns.ppm");
+        const float wrong = off(turns, stands);
+        std::printf("  %s, a turning wheel: up to %.4f off the picture of one that stands\n", name.c_str(), wrong);
+        CHECK(wrong < 0.02f);
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+    }
     scene.setRenderPath(pathBefore);
     scene.setQuality(qualityBefore);
     if (ledge) scene.destroyMaterial(ledge);

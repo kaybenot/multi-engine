@@ -49,7 +49,9 @@ A hit's light is read from last frame's picture, at the place where the thing it
 - The history of "Reflected Light" follows the surface. The part that lets a mirror's picture move like the world behind it is left out on a surface that moved by itself, and last frame's depth may also be this frame's: that of a surface the camera rides along with. Before, the cabin's history was thrown away in every frame.
 - `testReflectionsWhileDriving` (`--reflections-only`) compares the driver's view of a dark cabin at 0, 3 and 20 m/s, in both render paths, with and without TAA. Up to 0.094 off the parked car's picture before (linear light, squares of 10 pixels), 0.002 now.
 
-What the hit's place showed last frame is not compared by depth: where something else covered it then, its colour is one frame wrong.
+- A thing that turns comes from places the camera did not see: the tread of a wheel from behind the bumper, and the wet road showed the tail lamp in its place, two red spots below the car. So for a hit that moved by itself the picture's depth there has to fit (the colour history keeps it in its alpha). Where it does not, the hit's own place on the screen is asked, which shows the wheel of a car the camera follows; where that does not fit either, the hit does not count. The test's square wheel turns by a quarter in every frame and so looks the same in all of them: 0.45 off the picture of one that stands before, 0.006 now.
+
+A hit that stands still is not compared by depth: where something else covered it last frame, its colour is one frame wrong.
 
 ## 6. Open
 

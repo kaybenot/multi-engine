@@ -1243,6 +1243,7 @@ void ScreenEffects::recordScreenReflections(RenderGraph& g, TargetState& t, uint
             sb.textures[0] = c.view(depth);
             sb.textures[1] = c.view(normals);
             if (motion) sb.textures[2] = c.view(motion);
+            sb.textures[3] = c.view(history);
             sb.storage = c.view(out);
             kit->writeSet(set, sb);
             c.cmd.bindPipeline( rhi::BindPoint::Compute, pipeline);
