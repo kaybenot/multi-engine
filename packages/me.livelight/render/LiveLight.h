@@ -29,7 +29,7 @@ public:
     static std::string unavailable(const rhi::Caps& caps);
 
 private:
-    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchPlan, PatchShoot, PatchUpdate, PatchFilter, PatchGather, PatchReflect, Memory, PassCount };
+    enum Pass { Sweep, Arguments, Update, Trace, Reflect, Sun, PatchSweep, PatchArguments, PatchAsk, PatchPlan, PatchStart, PatchShoot, PatchUpdate, PatchFilter, PatchGather, PatchReflect, Memory, PassCount };
     struct Buffer {
         rhi::Buffer buffer = {};
         uint8_t* mapped = nullptr;
@@ -62,6 +62,7 @@ private:
     void beginCache(rhi::CommandList& cmd, View& view);
     bool recordPatches(const ExtensionTraceInputs& in, const std::shared_ptr<View>& view, RGTexture lightA, RGTexture lightB);
     void dispatch(rhi::CommandList& cmd, const View& v, Pass pass, std::span<const rhi::ResourceWrite> own, uint32_t x, uint32_t y, bool indirect = false);
+    void dispatchMemory(RGContext& c, const View& v, RGTexture probes, RGTexture distances);
 
     SceneRenderer* renderer_ = nullptr;
     rhi::Device* device_ = nullptr;
@@ -114,6 +115,8 @@ private:
     uint32_t sweepAt_ = 0;
     uint64_t updated_ = UINT64_MAX;  // device frame of the last update
     uint32_t freshUntil_ = 0;        // tick_
+    bool half_ = false;              // the rays of the last frame wait for what follows them (PatchQuality::frames)
+    bool shot_ = false;              // (they were really shot: known while the passes run)
     bool wasComplete_ = false;       // the scene, then
     std::vector<Guide> guides_;
     size_t nextGuide_ = 0;

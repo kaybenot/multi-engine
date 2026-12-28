@@ -52,6 +52,20 @@ float meScreenHistoryWeight(float depthNow, float depthPrev, float3 normalNow, f
     return wz * wn;
 }
 
+// The light of one place (luminance harmonics) taken over by another that faces a little elsewhere: a texel further around a column, on the
+// other side of an edge. Light that comes from in front of the one can come from behind the other. Taken as it is, the brightness counts
+// there and the light does not: the shaded sides of columns went black, a little more with every frame the camera turned. As far as it
+// would come from too low, it turns with the surface. Not between leaves, which face all ways and share the light around them.
+float4 meScreenCarryLight(float4 sh, float3 from, float3 to)
+{
+    const float least = min(dot(sh.yzw, from), 0.4 * sh.x), is = dot(sh.yzw, to), alike = dot(from, to);
+    if (least <= 0.0 || is >= least || alike <= 0.2)
+        return sh;
+    const float3 both = from + to;
+    const float3 turned = sh.yzw - both * (dot(both, sh.yzw) / (1.0 + alike)) + to * (2.0 * dot(from, sh.yzw));
+    return float4(sh.x, lerp(sh.yzw, turned, saturate(1.0 - is / least) * smoothstep(0.2, 0.6, alike)));
+}
+
 // The 4 texels around a uv of an image of `size` texels (bilinear footprint): the top-left texel and
 // the weights of (0,0), (1,0), (0,1), (1,1).
 void meScreenBilinear(float2 uv, float2 size, out int2 texel, out float4 weights)
@@ -146,6 +160,7 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
 {
     float3 p0 = meScreenViewPosition((float2(pixel) + 0.5) * full.zw, depth, uvToView);
     float3 plane = meScreenDepthNormal(pyramid, pixel, p0, uvToView, full);
+    const float3 planeWS = normalize(mul(invView, float4(plane, 0.0)).xyz);
     float3 sum = 0, near = 0;
     float onPlane = 0.0, count = 0.0;
     for (int i = 0; i < 16; ++i)
@@ -158,14 +173,16 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
             continue;
         float3 pq = meScreenViewPosition((float2(q) + 0.5) * full.zw, pyramid.Load(int3(q, 0)).r, uvToView);
         float3 facing = normalize(n.xyz * 2.0 - 1.0);
-        float w = exp(-abs(dot(plane, pq - p0)) / max(depth, 1e-3) * 200.0);
+        // (Not from around a corner: a pixel or two past the edge is still close to the plane, and the normal of a place beside it came
+        // out halfway between the two sides. Light then went around the edge from the side in the sun, a texel further with every frame)
+        float w = exp(-abs(dot(plane, pq - p0)) / max(depth, 1e-3) * 200.0) * smoothstep(0.1, 0.6, dot(planeWS, facing));
         sum += facing * w;
         float close = saturate(1.0 - abs(pq.z - p0.z) / max(depth, 1e-3) * 10.0);
         near += facing * close;
         onPlane += w * close;
         count += close;
     }
-    float3 own = dot(sum, sum) > 1e-4 ? normalize(sum) : normalize(mul(invView, float4(plane, 0.0)).xyz);
+    float3 own = dot(sum, sum) > 1e-4 ? normalize(sum) : planeWS;
     // Leaves: hardly anything around the pixel lies in one plane. The mean of all of them then stands for the texel, whichever leaf it
     // meets: the next frame it is another one, and the light was collected anew for that one's normal (a tree that glittered).
     float ragged = 1.0 - smoothstep(0.3, 0.6, onPlane / max(count, 1.0));

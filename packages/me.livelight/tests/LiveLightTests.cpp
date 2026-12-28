@@ -48,7 +48,7 @@ namespace {
 
 int g_apiErrors = 0;
 std::string g_shaders = ME_SHADER_DIR;
-uint32_t g_cacheQuality = 3;  // --quality: the surface cache's, 1..4
+uint32_t g_cacheQuality = 4;  // --quality: the surface cache's, 1..5
 int g_frames = 80;  // a view is given to settle
 bool g_taa = false;  // --taa
 std::string g_series;
@@ -1031,12 +1031,14 @@ void testCabin(Stage& s, bool night) {
         worst = std::max(worst, off);
         jump = std::max(jump, std::abs(mean(seen[f]) - mean(seen[f - 1])) / level);
     }
-    // the same car standing still at some of these places
+    // the same car standing still at some of these places. It drives the last bit of the way: one that was only put there has the light of
+    // the world's probes and not of its own, and those are up to a quarter off (screen space)
     std::printf("  place: driving / standing\n ");
     float apartAll = 0.0f;
     int places = 0;
     for (int f = 30; f <= kFrames; f += 24, ++places) {
-        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), k == 0);
+        for (int k = 3; k > 0; --k) frame(Drive::at(f - k), k == 3);
+        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), false);
         const Picture p = s.read();
         const auto still = cabin(p);
         const float a = mean(seen[static_cast<size_t>(f - 1)]), b = mean(still);
@@ -1283,7 +1285,7 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--only" && i + 1 < argc) only = argv[++i];
         else if (arg == "--frames" && i + 1 < argc) g_frames = std::max(std::atoi(argv[++i]), 2);
-        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 4));
+        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 5));
         else if (arg == "--shaders" && i + 1 < argc) g_shaders = argv[++i];
         else if (arg == "--surface-cache") g_way = Way::SurfaceCache;
         else if (arg == "--small-detail" && i + 1 < argc) g_smallDetail = static_cast<float>(std::atof(argv[++i]));

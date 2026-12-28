@@ -738,6 +738,19 @@ float ssgiRawMean(uint2 id, float depth, float3 normal, float ragged, float cap,
             int2 fq = min(ssgiFullPixel(uint2(q)), int2(sp.full.xy) - 1);
             float3 pq = meScreenViewPosition((float2(fq) + 0.5) * sp.full.zw, qd, sp.uvToView);
             float w = max(exp(-abs(dot(n0v, pq - p0)) / max(depth, 1e-3) * 60.0), 0.5 * ragged * ssgiRaggedWeight(depth, qd, 1.0));
+            // (not around a corner: a side in the sun is a thousand times brighter than the one in the shade, and its light comes from
+            // behind that. While the camera turned, the shaded sides of pillars went black)
+            if (w > 1e-3)
+            {
+                // (one read of the normals as they are drawn: 16 for each of 25 places, as for the pixel itself, took 3 ms)
+                float4 drawn = tex1.Load(int3(fq, 0));
+                if (drawn.a > 0.5)
+                {
+                    float3 its = normalize(drawn.xyz * 2.0 - 1.0);
+                    a = meScreenCarryLight(a, its, normal);
+                    w *= max(smoothstep(0.1, 0.6, dot(normal, its)), 0.2 * ragged);
+                }
+            }
             sum += min(a.x, cap) * w;
             meanA += a * w;
             meanB += b.xyz * w;
@@ -846,7 +859,7 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
             float w = bilinear[i] * meScreenHistoryWeight(depth, hb.w, normal, meOctDecode(hc.xy));
             if (w <= 0.0 || meSsgiIsComplete(hb.z) != meSsgiIsComplete(rawB.z))
                 continue;
-            histA += ha * w;
+            histA += meScreenCarryLight(ha, meOctDecode(hc.xy), normal) * w;
             histB += hb * w;
             histLength += meSsgiHistoryFrames(hc.z) * w;
             dynamicPrev = max(dynamicPrev, floor(max(hc.z, 0.0) / 64.0));
@@ -984,6 +997,13 @@ void csSsgiTemporal(uint3 id : SV_DispatchThreadID)
         outAv = meanA;
         outBv = float4(meanB, depth);
     }
+    if (sp.temporal.w < 1.5 && !sky)
+    {
+        // (Never light that comes from behind on average. A few samples that take away light from in front leave that, and a young place
+        // that began so stayed black and passed it on to those beside it)
+        const float front = dot(outAv.yzw, normal);
+        outAv.yzw += normal * max(0.2 * max(outAv.x, 0.0) - front, 0.0);
+    }
     outA.Store(id.xy, outAv);
     outB.Store(id.xy, outBv);
     outC.Store(id.xy + uint2(size.x, 0), min(watch, 60000.0));
@@ -1043,9 +1063,10 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
         // distance from the plane of this pixel (not the depth difference: a floor seen at a grazing
         // angle changes depth fast but stays in its plane)
         float plane = abs(dot(n0v, pq - p0)) / max(b0.w, 1e-3);
-        float cosine = dot(n0, meOctDecode(c.xy));
+        float3 its = meOctDecode(c.xy);
+        float cosine = dot(n0, its);
         float w = kernel[x + 1] * kernel[y + 1] * max(exp(-plane * 60.0) * pow(saturate(cosine), 8.0), 0.5 * ragged * ssgiRaggedWeight(b0.w, b.w, cosine));
-        ta[k] = a;
+        ta[k] = meScreenCarryLight(a, its, n0);
         tb[k] = b;
         tw[k] = w;
         sumG += w;
@@ -1085,7 +1106,7 @@ void csSsgiFilter(uint3 id : SV_DispatchThreadID)
 
 // ------------------------------------------------------------------------------ stabilization
 // tex2 = A, tex3 = B (after the filter), tex4 = C (normal, history length, second moment), tex5 / tex6 = last frame's result
-// (A, B), tex7 = motion vectors (full resolution).
+// (A, B), tex0 = last frame's C, tex7 = motion vectors (full resolution).
 //
 // What the filter leaves still changes a little every frame: every frame it weighs its taps anew, and one new sample in the
 // accumulation is a sixteenth of the light there. With temporal anti-aliasing after it nobody sees that; without, the light
@@ -1109,6 +1130,9 @@ void csSsgiStabilize(uint3 id : SV_DispatchThreadID)
         int2 texel;
         float4 bilinear;
         meScreenBilinearLow(meScreenReproject(uv, tex7.Load(int3(fp, 0)).xy), sp.full.xy, sp.light.z, texel, bilinear);
+        // (Only what faced the same way. Around the corner of a pillar the light comes from behind the shaded side: scaled down to the
+        // light there it still came from behind, and a texel more of it with every frame made shaded sides black while the camera turned.)
+        float3 normal = meOctDecode(c.xy);
         float4 lastA = 0;
         float3 lastB = 0;
         float weights = 0.0;
@@ -1118,10 +1142,11 @@ void csSsgiStabilize(uint3 id : SV_DispatchThreadID)
             if (any(q < 0) || any(q >= size))
                 continue;
             float4 hb = tex6.Load(int3(q, 0));
-            float w = bilinear[i] * saturate(1.0 - abs(b.w - hb.w) / max(b.w, 1e-3) * 20.0);
+            float3 its = meOctDecode(tex0.Load(int3(q, 0)).xy);
+            float w = bilinear[i] * meScreenHistoryWeight(b.w, hb.w, normal, its);
             if (w <= 0.0 || meSsgiIsComplete(hb.z) != meSsgiIsComplete(b.z))
                 continue;
-            lastA += tex5.Load(int3(q, 0)) * w;
+            lastA += meScreenCarryLight(tex5.Load(int3(q, 0)), its, normal) * w;
             lastB += hb.xyz * w;
             weights += w;
         }

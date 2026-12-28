@@ -14,6 +14,8 @@ static const uint MEMORY_CYCLE = 32;    // turns after which a probe's rays are 
                                         // cycle, which does not change while nothing in the scene does
 static const float MEMORY_TURNS = 256.0;  // counted at most: how far a probe sees is averaged over as many
 static const float MEMORY_CHANGED = 2.0;  // turns in a row that find another light than a cycle ago: then it is measured anew
+static const uint MEMORY_ALL = uint(ME_MEMORY_PROBES * ME_MEMORY_PROBES * ME_MEMORY_PROBES * ME_MEMORY_HOME);  // (of those that ride along most are never asked)
+static const uint MEMORY_EXTRA = MEMORY_ALL / 4;  // probes that may have a turn out of their turn in one frame
 struct MemoryRay
 {
     float3 light;  // YCoCg, nits
@@ -128,8 +130,24 @@ void csLiveMemory(uint3 group : SV_GroupID, uint thread : SV_GroupThreadID)
     // light is enough. New and changed ones do not wait there either.
     // The few that ride along have it every other frame: around them everything changes, and all they show is an average over the way.
     const uint turnOf = meFrame.lightMemoryCorner[0].w > 0.5 ? 31u : home ? 1u : 7u;
-    if (met >= float(MEMORY_CYCLE) && (index & turnOf) != (lp.table.z & turnOf))
-        return;
+    if ((index & turnOf) != (lp.table.z & turnOf))
+    {
+        if (met >= float(MEMORY_CYCLE))
+            return;
+        // Where many want turns out of their turn (a car past the lamps of a town: the light changes at all of them) they take them one
+        // after another. How many do, each group finds out from 64 of them picked at random.
+        const uint pick = liveHash(liveHash(index ^ (lp.table.z * 0x9E3779B9u)) + thread) % MEMORY_ALL;
+        const int3 other = int3(int(pick) % side, (int(pick) / side) % side, int(pick) / (side * side) % side);
+        gMemory[thread].sky = probeGrid[int3(other.xy, other.z + side * (int(pick) / (side * side * side) + ME_MEMORY_LEVELS * 2))].z < float(MEMORY_CYCLE) ? 1.0 : 0.0;
+        GroupMemoryBarrierWithGroupSync();
+        float share = 0.0;
+        for (uint k = 0; k < MEMORY_RAYS; ++k)
+            share += gMemory[k].sky / float(MEMORY_RAYS);
+        const uint every = uint(ceil(share * float(MEMORY_ALL) / float(MEMORY_EXTRA)));
+        if (every > 1u && probeGrid[at + 2 * part].x > 0.0 && (liveHash(index) + lp.table.z) % every != 0u)  // (one that knows nothing at all does not wait)
+            return;
+        GroupMemoryBarrierWithGroupSync();
+    }
     memoryTurn = min(uint(max(probeGrid[at + 2 * part].w, 0.0) + 0.5), MEMORY_CYCLE - 1u);
     const uint seed = liveHash(uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u ^ uint(cell.z) * 83492791u ^ uint(level) * 977u);
     const float3 from = memoryPlace(cell, level), direction = memoryDirection(thread, seed);

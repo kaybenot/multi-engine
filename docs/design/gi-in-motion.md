@@ -27,7 +27,7 @@ Light is counted in stops, because that is how a picture looks: 1 stop is twice 
 ## 4. Running it
 
 ```
-xvfb-run -a bin/gi_motion --gi screen|cache|rays --quality 1..4 --truth <folder> --out <prefix> [--path turn|columns|leaves|stroll|glance]
+xvfb-run -a bin/gi_motion --gi screen|cache|rays --quality 1..5 --truth <folder> --out <prefix> [--path turn|columns|leaves|stroll|glance]
 ```
 
 | Path | What happens |

@@ -796,6 +796,7 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     float4 nearestSh = 0;
     float3 nearestCocg = float3(0, 0, 1), nearestNormal = 0;
     surface = 0;
+    float front = 0.0;  // the light from in front of each texel's own surface
     for (int i = 0; i < 4; ++i)
     {
         int2 q = clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), int2(size) - 1);
@@ -812,9 +813,12 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
 #endif
         // (the point's normal has the bumps of its normal map, the texel's has not: only surfaces that face elsewhere count less)
         float near = (bilinear[i] + 1e-4) * exp(-abs(depth - b.w) / max(depth, 1e-3) * 40.0);
-        float w = near * lerp(0.05, 1.0, smoothstep(0.0, 0.7, dot(normalWS, normal)));
+        // (Next to nothing where there is another: the side of a pillar in the sun has a thousand times the light of the one in the shade,
+        // and it comes from behind that. A twentieth of it was enough for a black line along the edge, as wide as a texel)
+        float w = near * max(smoothstep(0.0, 0.7, dot(normalWS, normal)), 2e-4);
         weights += near;
         sh += a * w;
+        front += dot(a.yzw, normal) * w;
         cocgVis += b.xyz * w;
         surface += normal * w;
         total += w;
@@ -829,6 +833,11 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     }
     if (weights > 1e-3)
     {
+#if ME_SSGI_NORMALS
+        // (light of both sides of an edge must not come from behind what lies between them: meScreenCarryLight, for all four at once)
+        const float3 middle = normalize(surface + float3(0, 1e-6, 0));
+        sh.yzw += middle * max(min(front, 0.4 * sh.x) - dot(sh.yzw, middle), 0.0);
+#endif
         sh /= total;
         cocgVis /= total;
     }
