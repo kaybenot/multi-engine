@@ -907,11 +907,14 @@ void testGroups(Stage& s) {
         }
     scene.boxes.push_back({{-1.5f, 0.2f, -5.6f}, {1.5f, 3.0f, -5.4f}, {0.9f, 0.05f, 0.05f}});
     const auto there = scene.drawn();
-    auto moved = there, gone = there;
+    auto moved = there, gone = there, ball = there;
     moved.back().instance.position[0] += 3.6f;
     moved.back().instance.yaw = 0.5f;
     gone.pop_back();
+    static const MeshHandle round = s.renderer.addMesh(makeSphereMesh(0.5f, 24, 16));
+    ball.back().mesh = round;
     SceneView view = Stage::look({1.0f, 2.0f, 4.0f}, {0.5f, 1.0f, -5.0f});
+    view.environment.liveLight.sunShadows = 1;  // (rays that show what is there in the same frame, not only over many)
     scene.light(view.lighting);
     // The surface cache settles for longer than the frames below: both rounds begin with one that knows the place.
     if (g_way == Way::SurfaceCache)
@@ -926,13 +929,17 @@ void testGroups(Stage& s) {
             seen[joined].push_back(s.read());
         };
         run(there, 240, g_way != Way::SurfaceCache);  // (long enough for the structures that only the group used to be freed)
-        run(moved, 3);
+        run(moved, 2);
         run(moved, 120);
+        run(gone, 2);
         run(gone, 60);
-        run(there, 60);
+        run(there, 2);
+        run(there, 160);  // (in a group again)
+        run(ball, 2);
+        run(ball, 60);
     }
     s.renderer.setQuality(s.quality);
-    const char* names[] = {"still", "moved, after 3 frames", "moved", "taken away", "back again"};
+    const char* names[] = {"still", "moved, after 2 frames", "moved", "gone, after 2 frames", "gone", "back, after 2 frames", "back again", "a ball, after 2 frames", "a ball"};
     for (size_t i = 0; i < seen[0].size(); ++i) {
         const float off = apart(blocksOf(seen[1][i]), blocksOf(seen[0][i])), level = Stage::mean(seen[1][i]) / Stage::mean(seen[0][i]);
         s.save("groups_" + std::to_string(i), seen[1][i]);
