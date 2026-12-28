@@ -104,6 +104,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(DirectionalLight, cookieSize, Float, Reliable),
                                                               ME_FIELD_ASSET(DirectionalLight, cookie, Reliable, ME_ASSET_TYPE(Texture)),
                                                               ME_FIELD(DirectionalLight, lensFlare, UInt, Reliable),
+                                                              ME_FIELD(DirectionalLight, fogIntensity, Float, Reliable),
                                                           });
     registry.add<PointLight>(kPointLightName, {
                                                   ME_FIELD(PointLight, color, UInt, Reliable),
@@ -114,6 +115,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                   ME_FIELD(PointLight, mode, UInt, Reliable),
                                                   ME_FIELD_ASSET(PointLight, cookie, Reliable, ME_ASSET_TYPE(Texture)),
                                                   ME_FIELD(PointLight, lensFlare, UInt, Reliable),
+                                                  ME_FIELD(PointLight, fogIntensity, Float, Reliable),
                                               });
     registry.add<SpotLight>(kSpotLightName, {
                                                 ME_FIELD(SpotLight, color, UInt, Reliable),
@@ -126,6 +128,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(SpotLight, mode, UInt, Reliable),
                                                 ME_FIELD_ASSET(SpotLight, cookie, Reliable, ME_ASSET_TYPE(Texture)),
                                                 ME_FIELD(SpotLight, lensFlare, UInt, Reliable),
+                                                ME_FIELD(SpotLight, fogIntensity, Float, Reliable),
                                             });
     registry.add<AreaLight>(kAreaLightName, {
                                                 ME_FIELD(AreaLight, color, UInt, Reliable),
@@ -139,6 +142,7 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(AreaLight, shadowStrength, Float, Reliable),
                                                 ME_FIELD(AreaLight, mode, UInt, Reliable),
                                                 ME_FIELD(AreaLight, lensFlare, UInt, Reliable),
+                                                ME_FIELD(AreaLight, fogIntensity, Float, Reliable),
                                             });
     registry.add<AmbientLight>(kAmbientLightName, {
                                                       ME_FIELD(AmbientLight, skyColor, UInt, Reliable),

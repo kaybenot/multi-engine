@@ -42,6 +42,8 @@ public partial struct DirectionalLight : IComponent
     [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
     /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
     [Sync(SyncMode.Reliable)] public uint LensFlare;
+    /// <summary>How strongly volumetric fog shows the light: 1 = as strong as it is, 0 = not at all. For a light that only brightens a place, or a lamp whose glow in the air is too much. Surfaces are lit as before.</summary>
+    [Sync(SyncMode.Reliable)] public float FogIntensity;
 
     /// <summary>A slightly warm white sun of 100000 lux that casts full shadows.</summary>
     public DirectionalLight()
@@ -54,6 +56,7 @@ public partial struct DirectionalLight : IComponent
         CookieSize = 10.0f;
         Cookie = AssetRef.None;
         LensFlare = 1;
+        FogIntensity = 1.0f;
     }
 }
 
@@ -104,6 +107,8 @@ public partial struct PointLight : IComponent
     [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
     /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never: for a light without a lamp, that only brightens a place. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
     [Sync(SyncMode.Reliable)] public uint LensFlare;
+    /// <summary>How strongly volumetric fog shows the light: 1 = as strong as it is, 0 = not at all. For a light that only brightens a place, or a lamp whose glow in the air is too much. Surfaces are lit as before.</summary>
+    [Sync(SyncMode.Reliable)] public float FogIntensity;
 
     /// <summary>A white light reaching 10 m, without shadows.</summary>
     public PointLight()
@@ -116,6 +121,7 @@ public partial struct PointLight : IComponent
         Mode = LightMode.Live;
         Cookie = AssetRef.None;
         LensFlare = 1;
+        FogIntensity = 1.0f;
     }
 }
 
@@ -143,6 +149,8 @@ public partial struct SpotLight : IComponent
     [Sync(SyncMode.Reliable), AssetType(AssetKind.Texture)] public AssetRef Cookie;
     /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never: for a light without a lamp, that only brightens a place. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
     [Sync(SyncMode.Reliable)] public uint LensFlare;
+    /// <summary>How strongly volumetric fog shows the light: 1 = as strong as it is, 0 = not at all. For a light that only brightens a place, or a lamp whose glow in the air is too much. Surfaces are lit as before.</summary>
+    [Sync(SyncMode.Reliable)] public float FogIntensity;
 
     /// <summary>A white cone of about 20°–30° reaching 15 m, without shadows.</summary>
     public SpotLight()
@@ -157,6 +165,7 @@ public partial struct SpotLight : IComponent
         Mode = LightMode.Live;
         Cookie = AssetRef.None;
         LensFlare = 1;
+        FogIntensity = 1.0f;
     }
 }
 
@@ -195,6 +204,8 @@ public partial struct AreaLight : IComponent
     [Sync(SyncMode.Reliable)] public LightMode Mode;
     /// <summary>1 = the lens shows its star and ghosts where a volume has the Lens Flare effect on, 0 = never: for a light without a lamp, that only brightens a place. How they look: the <see cref="MultiEngine.LensFlare"/> component.</summary>
     [Sync(SyncMode.Reliable)] public uint LensFlare;
+    /// <summary>How strongly volumetric fog shows the light: 1 = as strong as it is, 0 = not at all. For a light that only brightens a place, or a lamp whose glow in the air is too much. Surfaces are lit as before.</summary>
+    [Sync(SyncMode.Reliable)] public float FogIntensity;
 
     /// <summary>A white 2 × 1 m one-sided rectangle reaching 15 m, without shadows.</summary>
     public AreaLight()
@@ -210,6 +221,7 @@ public partial struct AreaLight : IComponent
         ShadowStrength = 1.0f;
         Mode = LightMode.Live;
         LensFlare = 1;
+        FogIntensity = 1.0f;
     }
 }
 

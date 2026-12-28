@@ -92,6 +92,7 @@ struct DirectionalLight {
     float cookieSize = 10.0f;     // meters: the cookie repeats every so far
     uint64_t cookie = 0;          // AssetId of a texture: a pattern over the light (leaves, clouds, a grating); it moves with the entity
     uint32_t lensFlare = 1;       // 0: never a lens flare
+    float fogIntensity = 1.0f;    // how strongly volumetric fog shows the light: 0 = not at all
 };
 
 // Local lights. Their Transform places them (position; spot and area lights shine along the
@@ -113,6 +114,7 @@ struct PointLight {
     uint32_t mode = 0;            // LightMode
     uint64_t cookie = 0;          // AssetId of a texture: a panorama around the light, or an .ies light profile (its lamp hangs along the entity's -Y)
     uint32_t lensFlare = 1;       // 0: never a lens flare (a light without a lamp, that only brightens a place)
+    float fogIntensity = 1.0f;    // how strongly volumetric fog shows the light: 0 = not at all
 };
 
 struct SpotLight {
@@ -126,6 +128,7 @@ struct SpotLight {
     uint32_t mode = 0;            // LightMode
     uint64_t cookie = 0;          // AssetId of a texture: a picture over the cone, or an .ies light profile around the forward axis
     uint32_t lensFlare = 1;       // 0: never a lens flare
+    float fogIntensity = 1.0f;    // how strongly volumetric fog shows the light: 0 = not at all
 };
 
 enum class AreaShape : uint32_t { Rectangle = 0, Disc = 1 };
@@ -143,6 +146,7 @@ struct AreaLight {
     float shadowStrength = 1.0f;
     uint32_t mode = 0;            // LightMode
     uint32_t lensFlare = 1;       // 0: never a lens flare
+    float fogIntensity = 1.0f;    // how strongly volumetric fog shows the light: 0 = not at all
 };
 
 // How a bake of the scene's light treats an entity. Without it: every Static entity with a model is baked with a lightmap,
