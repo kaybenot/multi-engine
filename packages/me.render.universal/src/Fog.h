@@ -8,6 +8,7 @@
 // use the scene's frame set (set 0) and a set of their own (set 1).
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -21,8 +22,12 @@
 
 namespace me::render {
 
+struct FogVolumeGpu;  // Fog.cpp
+
 class Fog {
 public:
+    Fog();
+    ~Fog();
     // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md).
     void prewarm(rhi::Format color) { applyPipeline(color); }
 
@@ -44,11 +49,13 @@ public:
         bool orthographic = false;
         Mat4 viewProj;                   // without jitter (next frame's reprojection)
         float preExposure = 1.0f;
+        float sunFogIntensity = 1.0f;  // the sun's own strength in the fog
         float sunLight = 0.0f;  // lux: when it jumps (day to night), the last frame's fog holds light that is gone
         float time = 0.0f;
         bool reset = false;  // a jump of the camera or the render origin: the last frame's fog is of another place
         RGTexture depth;     // of the opaque objects: light is only taken from air the camera sees (none: from everywhere)
         const std::vector<SceneFogVolume>* volumes = nullptr;
+        std::span<const SceneLight* const> lights;  // in the order of the shaders' list (null: no light), their intensity as it is drawn
         // read when the passes execute (the frame set is written after the passes are declared)
         const rhi::ResourceSet* frameSet = nullptr;
         const size_t* frameOffset = nullptr;
@@ -86,12 +93,20 @@ private:
         float prevPreExposure = 0.0f;
         float prevSunLight = 0.0f;
         uint32_t frame = 0;
+        // Every light as it was in the last frame: what the history holds of it is lit by it there (Fog.cpp: FogLightBefore).
+        struct Light {
+            Vec3 position, direction;
+            float color[3];  // without pre-exposure, times its strength in the fog
+            float cosOuter;
+            uint32_t frame;
+        };
+        std::unordered_map<uint64_t, Light> lights;
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
         std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
-        PostProcess::Buffer volumes;  // FogVolumeGpu[volumeCapacity], host visible
+        PostProcess::Buffer volumes;  // FogVolumeGpu[volumeCapacity], host visible: the volumes, then a record per light when one has changed
         uint32_t volumeCapacity = 0;
     };
 
@@ -115,6 +130,7 @@ private:
     Volume3D dummy_;
     std::unordered_map<uint32_t, TargetState> targets_;
     FrameResources frames_[rhi::Device::kFramesInFlight];
+    std::vector<FogVolumeGpu> lightsBefore_;  // of this view, one per light (empty: none has changed)
     float frameData_[16] = {};
     RGTexture frameVolume_;
     uint32_t frameTarget_ = 0;

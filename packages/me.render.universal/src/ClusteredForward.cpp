@@ -40,12 +40,19 @@ void set4(float out[4], float x, float y, float z, float w) {
 
 }  // namespace
 
+// The strength of a light in the fog, any number from 0, as a part below 1 beside its type (me_lighting.slang: meLightInFog).
+static float fogPart(float intensity) {
+    const float s = std::clamp(intensity, 0.0f, 1000.0f);
+    return s / (1.0f + s);
+}
+
 GpuLight packLight(const SceneLight& l) {
     GpuLight g{};
     const Vec3 dir = normalize(l.direction);
     const float range = std::max(l.range, 0.001f);
     set4(g.positionRange, l.position.x, l.position.y, l.position.z, l.type == LightType::Directional ? 0.0f : range);
-    set4(g.colorType, l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, static_cast<float>(l.type));
+    set4(g.colorType, l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity,
+         static_cast<float>(l.type) + fogPart(l.fogIntensity));
     const float outer = std::clamp(l.outerAngle, 0.001f, 3.13f);
     const float inner = std::clamp(l.innerAngle, 0.0f, outer);
     set4(g.directionCos, dir.x, dir.y, dir.z, std::cos(outer));

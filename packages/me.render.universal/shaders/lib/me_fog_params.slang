@@ -12,10 +12,12 @@ struct FogParams
     float4 noise;         // x = intensity, y = 1 / size, z = time, w = local fog volumes
     float4 wind;          // xyz = m/s, w = history exposure ratio (this frame's pre-exposure / the history's)
     float4 prevForward;   // xyz = last frame's camera forward, w = 1 sceneDepth holds this frame's depth
-    float4 jitter;        // xy = this frame's place in a cell's column and row (0..1)
+    float4 jitter;        // xy = this frame's place in a cell's column and row (0..1), z = 1: some light has changed since the last frame
 };
 
-// One LocalFogVolume (std430, 96 bytes; src/Fog.cpp: FogVolumeGpu).
+// One LocalFogVolume (std430, 112 bytes; src/Fog.cpp: FogVolumeGpu). With fog.jitter.z there is one more per light after them, in the order
+// of meLights, with what the light was in the last frame: worldToLocal[0] = position, 1 = it has changed; [1] = color, times its strength
+// in the fog; [2] = direction, cos(outer angle).
 struct FogVolume
 {
     float4 worldToLocal[3];  // rows: local = (dot(row0, p1), dot(row1, p1), dot(row2, p1)), p1 = (p, 1)

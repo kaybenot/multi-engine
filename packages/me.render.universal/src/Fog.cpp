@@ -8,6 +8,21 @@
 #include "me/core/Profiler.h"
 
 namespace me::render {
+
+// Must match FogVolume (std430). For lights that changed (jitter.z): one more of them per light, after the volumes, with what the light
+// was in the last frame: worldToLocal = position, 1 = it changed; color; direction, cosine of the outer angle.
+struct FogVolumeGpu {
+    float worldToLocal[12];
+    float halfSize[4];
+    float albedoExtinction[4];
+    float noise[4];
+    float scroll[4];
+};
+static_assert(sizeof(FogVolumeGpu) == 112);
+
+Fog::Fog() = default;
+Fog::~Fog() = default;
+
 namespace {
 
 constexpr rhi::Format kHdr = rhi::Format::RGBA16Float;
@@ -28,16 +43,6 @@ struct FogParams {
     float jitter[4];
 };
 static_assert(sizeof(FogParams) == 12 * 16);
-
-// Must match FogVolume (std430).
-struct FogVolumeGpu {
-    float worldToLocal[12];
-    float halfSize[4];
-    float albedoExtinction[4];
-    float noise[4];
-    float scroll[4];
-};
-static_assert(sizeof(FogVolumeGpu) == 112);
 
 float halton(uint32_t i, uint32_t base) {
     float f = 1.0f, r = 0.0f;
@@ -321,18 +326,47 @@ bool Fog::record(const Inputs& in) {
     beginFrame(in.frameIndex);
     FrameResources& fr = frames_[in.frameIndex];
 
+    // ---- lights that are not what they were in the last frame
+    const uint32_t frameNumber = t.frame;
+    lightsBefore_.clear();
+    bool lightsChanged = false;
+    for (const SceneLight* l : in.lights) {
+        FogVolumeGpu& r = lightsBefore_.emplace_back();
+        if (!l || !l->id || l->type == LightType::Directional) continue;
+        const Vec3 direction = normalize(l->direction);
+        const float k = std::max(l->fogIntensity, 0.0f) / std::max(in.preExposure, 1e-12f);
+        const TargetState::Light now{l->position, direction, {l->color[0] * l->intensity * k, l->color[1] * l->intensity * k, l->color[2] * l->intensity * k},
+                                     std::cos(std::clamp(l->outerAngle, 0.001f, 3.13f)), frameNumber};
+        const auto [it, added] = t.lights.try_emplace(l->id, now);
+        TargetState::Light before = it->second;
+        if (added || before.frame + 1 != frameNumber) before.color[0] = before.color[1] = before.color[2] = 0.0f;  // it was not there
+        it->second = now;
+        const Vec3 moved = before.position - now.position, turned = before.direction - now.direction;
+        bool changed = dot(moved, moved) > 1e-10f || dot(turned, turned) > 1e-10f || before.cosOuter != now.cosOuter;
+        for (int c = 0; c < 3; ++c) changed |= std::abs(before.color[c] - now.color[c]) > 1e-3f * std::max(before.color[c], now.color[c]);
+        if (!changed) continue;
+        lightsChanged = true;
+        const float record[12] = {before.position.x, before.position.y, before.position.z, 1.0f,
+                                  before.color[0] * in.preExposure, before.color[1] * in.preExposure, before.color[2] * in.preExposure, 0.0f,
+                                  before.direction.x, before.direction.y, before.direction.z, before.cosOuter};
+        std::memcpy(r.worldToLocal, record, sizeof(record));
+    }
+    if (t.lights.size() > 2 * in.lights.size() + 64) std::erase_if(t.lights, [&](const auto& l) { return l.second.frame != frameNumber; });
+    if (!lightsChanged) lightsBefore_.clear();
+
     // ---- local fog volumes
     uint32_t volumeCount = 0;
-    if (in.volumes && !in.volumes->empty()) {
-        if (fr.volumeCapacity < in.volumes->size()) {  // grows with the scene: any number of volumes
-            const size_t capacity = std::max<size_t>({64, in.volumes->size(), size_t{fr.volumeCapacity} * 2});
+    const size_t records = (in.volumes ? in.volumes->size() : 0) + lightsBefore_.size();
+    if (records) {
+        if (fr.volumeCapacity < records) {  // grows with the scene: any number of volumes
+            const size_t capacity = std::max<size_t>({64, records, size_t{fr.volumeCapacity} * 2});
             post_->destroyBuffer(fr.volumes);
             fr.volumeCapacity = 0;
             if (!post_->createBuffer(fr.volumes, "Fog: volumes", capacity * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true)) return true;
             fr.volumeCapacity = static_cast<uint32_t>(capacity);
         }
         auto* out = static_cast<FogVolumeGpu*>(fr.volumes.mapped);
-        for (const SceneFogVolume& v : *in.volumes) {
+        for (const SceneFogVolume& v : in.volumes ? std::span<const SceneFogVolume>(*in.volumes) : std::span<const SceneFogVolume>()) {
             FogVolumeGpu gv{};
             const Vec3 axes[3] = {v.right, v.up, v.forward};
             for (int r = 0; r < 3; ++r) {
@@ -354,7 +388,8 @@ bool Fog::record(const Inputs& in) {
             gv.scroll[2] = v.noiseScroll.z;
             out[volumeCount++] = gv;
         }
-        ctx_->flush(fr.volumes.buffer, 0, volumeCount * sizeof(FogVolumeGpu));
+        if (!lightsBefore_.empty()) std::memcpy(out + volumeCount, lightsBefore_.data(), lightsBefore_.size() * sizeof(FogVolumeGpu));
+        ctx_->flush(fr.volumes.buffer, 0, records * sizeof(FogVolumeGpu));
     }
 
     // ---- parameters
@@ -379,9 +414,10 @@ bool Fog::record(const Inputs& in) {
     p.prevForward[3] = in.depth ? 1.0f : 0.0f;
     p.jitter[0] = halton(jitterIndex, 3);
     p.jitter[1] = halton(jitterIndex, 5);
+    p.jitter[2] = lightsBefore_.empty() ? 0.0f : 1.0f;
     for (int c = 0; c < 3; ++c) p.scatter[c] = std::clamp(f.albedo[static_cast<size_t>(c)], 0.0f, 1.0f);
     p.scatter[3] = std::clamp(f.anisotropy, -0.95f, 0.95f);
-    p.mult[0] = std::max(f.sunIntensity, 0.0f);
+    p.mult[0] = std::max(f.sunIntensity * in.sunFogIntensity, 0.0f);
     p.mult[1] = std::max(f.lightsIntensity, 0.0f);
     p.mult[2] = std::max(f.ambientIntensity, 0.0f);
     p.mult[3] = history ? std::clamp(f.temporalBlend, 0.0f, 0.98f) : 0.0f;
@@ -413,7 +449,7 @@ bool Fog::record(const Inputs& in) {
     const RGTexture froxels = import("Fog Froxels", t.scatter[cur], false);
     const RGTexture historyTex = history ? import("Fog History", t.scatter[prv], true) : RGTexture{};
     const RGTexture integrated = import("Fog Volume", t.integrated, t.integratedValid);
-    const rhi::Buffer volumesBuffer = volumeCount ? fr.volumes.buffer : rhi::Buffer{};
+    const rhi::Buffer volumesBuffer = records ? fr.volumes.buffer : rhi::Buffer{};
     const rhi::ResourceSet* frameSet = in.frameSet;
     const size_t* frameOffset = in.frameOffset;
     const uint32_t frameIndex = in.frameIndex;

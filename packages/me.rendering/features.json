@@ -299,7 +299,7 @@
       "name": "Volumetric fog",
       "area": "Graphics",
       "what": "Fog that shows the light of the sun and lamps in the air. Local volumes put it in one place.",
-      "when": "Mood in interiors, forests and nights: beams through windows, glow around lamps.",
+      "when": "Mood in interiors, forests and nights: beams through windows, glow around lamps. Lower fogIntensity on lights without a lamp, or a bright point hangs in the air.",
       "cost": "GPU: medium.",
       "effects": ["fog.volumetric"],
       "components": ["LocalFogVolume"],
