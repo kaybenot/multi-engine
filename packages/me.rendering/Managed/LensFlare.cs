@@ -7,14 +7,15 @@ namespace MultiEngine;
 /// </summary>
 /// <remarks>
 /// Lights without this component show the effect's own look, unless the effect is set to lights with the component only
-/// (<c>lensFlare.lights</c>). The brightness follows from the light that reaches the camera, so a weak lamp far away shows none.
+/// (<c>lensFlare.lights</c>). A light whose own <c>LensFlare</c> is 0 (<see cref="PointLight.LensFlare"/>) shows none, with or without
+/// this component. The brightness follows from the light that reaches the camera, so a weak lamp far away shows none.
 /// </remarks>
 /// <example>
 /// <code>
 /// // the headlights of a car: a look of their own, twice as strong
 /// world.Add(headlight, new LensFlare { Look = Headlight, Intensity = 2 });
 /// // a light that only brightens a dark corner: no lamp is there to be seen
-/// world.Add(fill, new LensFlare { Intensity = 0 });
+/// world.Add(fill, new PointLight { Intensity = 300, Range = 4, LensFlare = 0 });
 /// </code>
 /// </example>
 [Component("MultiEngine.LensFlare")]

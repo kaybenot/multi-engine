@@ -1571,6 +1571,8 @@ void VulkanContext::shutdown() {
         stopPipelineThreads();  // background compiles finish (they use the device and the cache)
         idle();
         destroyOffscreenTarget();  // its image is freed with the deletions below
+        if (everyDraw_) destroyBuffer(everyDraw_);
+        everyDraw_ = {};
         flushDeferred();
         for (std::vector<VkCommandBuffer>& parts : parts_) parts.clear();
         for (FrameData& f : frames_) {

@@ -366,7 +366,7 @@
       "name": "Lens flares",
       "area": "Graphics",
       "what": "Reflections in the lens around the sun and lamps.",
-      "when": "A film look. Too much soon disturbs.",
+      "when": "A film look. Too much soon disturbs. Set lensFlare to 0 on lights without a lamp (fill lights), or a star hangs in the air.",
       "cost": "GPU at 1080p: sun 0.3 ms, 16 lamps 1.5 ms.",
       "effects": ["lensFlare"],
       "components": ["LensFlare"],

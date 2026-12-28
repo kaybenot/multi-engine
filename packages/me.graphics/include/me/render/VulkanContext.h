@@ -417,6 +417,7 @@ private:
     uint32_t frameWork_ = 0;                                 // passes, dispatches and copies of the last frame
     std::vector<VkCommandBuffer> parts_[kFramesInFlight];    // the frame's command buffers after FrameData::cmd
     std::vector<RecordedCommand> boundState_, again_;        // what a new command buffer has to bind again
+    rhi::Buffer everyDraw_;  // lavapipe only: a count for the indirect draws that have none (fillCaps)
 };
 
 // On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR

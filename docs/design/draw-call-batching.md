@@ -77,8 +77,9 @@ become cheaper since: [still-objects.md](still-objects.md).)
 - Hand-written shaders and the visual effects bind their materials as before.
 - A material whose textures a renderer feature changes while the frame is recorded shows them a frame later on devices
   without a table.
-- Mesa's lavapipe keeps the count buffer of an earlier `drawIndexedIndirectCount` for a `drawIndexedIndirect` after it, so
-  the Object Motion pass uses the call with a count wherever there is one.
+- Mesa's lavapipe keeps the count buffer of an earlier `drawIndexedIndirectCount` for the indirect draws after it that have
+  none. The Vulkan backend gives those a count there (`VulkanContext::fillCaps`), and `indirect_draw_tests` checks it. Before
+  that, particles were missing whenever the last culled pass before them had nothing to draw.
 
 ## Tests
 

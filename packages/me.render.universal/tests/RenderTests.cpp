@@ -3538,6 +3538,37 @@ void testFarEffects(AppWindow& app, SceneRenderer& scene, SceneView view, const 
     CHECK(shown > 0.0 && off < shown * 0.5);  // (thin lines, seen by a camera that moves: their edges shimmer)
 }
 
+// Occlusion culling without a depth prepass draws the opaque objects in two passes, the second often with nothing in it:
+// effects have to look the same as without the culling.
+void testEffectsAfterCulling(AppWindow& app, SceneRenderer& scene, SceneView view, const std::vector<std::filesystem::path>& files, const std::string& outPrefix) {
+    const auto fire = std::find_if(files.begin(), files.end(), [](const auto& f) { return f.stem().string() == "Fire"; });
+    CHECK(fire != files.end());
+    if (fire == files.end()) return;
+    const uint64_t asset = static_cast<uint64_t>(fire - files.begin()) + 1;
+    const auto still = [](int) { return Vec3{}; };
+    view.environment.ambientOcclusion.intensity = 0.0f;  // (no effect that asks for the prepass)
+    scene.setGpuCulling(GpuWork::On);
+    uint64_t id = 9500;
+    for (const GpuWork prepass : {GpuWork::Off, GpuWork::On}) {
+        scene.setDepthPrepass(prepass);
+        scene.setOcclusionCulling(GpuWork::Off);
+        const Image nothing = playEffect(app, scene, view, WorldPosition{}, ++id, 0, 1, still);
+        const Image plain = playEffect(app, scene, view, WorldPosition{}, ++id, asset, 16, still);
+        scene.setOcclusionCulling(GpuWork::On);
+        const Image culled = playEffect(app, scene, view, WorldPosition{}, ++id, asset, 16, still);
+        CHECK(scene.lastDepthPrepass() == (prepass == GpuWork::On));
+        const char* name = prepass == GpuWork::On ? "with" : "without";
+        culled.writePpm(outPrefix + "_vfxculled_" + name + "_prepass.ppm");
+        const auto [shown, shownPixels] = pictureDifference(plain, nothing);
+        const auto [off, offPixels] = pictureDifference(plain, culled);
+        std::printf("  occlusion culling %s a depth prepass: %.4f from the picture without culling (without the effect: %.4f)\n", name, off, shown);
+        CHECK(shownPixels > 0.0002 && offPixels < shownPixels * 0.05);
+    }
+    scene.setDepthPrepass(GpuWork::Auto);
+    scene.setOcclusionCulling(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+}
+
 // Visual effects on the GPU: every compiled effect in `dir` (vfx_graph_tests writes the VFX Graph
 // templates there) plays for a while; it must load, simulate (particles alive) and draw without
 // validation errors.
@@ -3655,6 +3686,7 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
         scene.setQuality(QualityLevel{});
     }
     testFarEffects(app, scene, view, files, outPrefix);
+    testEffectsAfterCulling(app, scene, view, files, outPrefix);
     view.lighting.effects.clear();
     app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
     app.device().waitIdle();
@@ -4334,6 +4366,7 @@ int main(int argc, char** argv) {
     testSunTransmittance();
     testLensGhosts();
     testLampLight();
+    testLightsWithoutFlare();
     testShaderVariants();
     testDepthOnlyVertices();
     testLeanCode();

@@ -507,7 +507,7 @@
     "Lamps": "Lampy",
     "Multiplies the flares of point, spot and area lights.": "Mnoży flary świateł punktowych, reflektorów i świateł powierzchniowych.",
     "Lights": "Światła",
-    "Which lights show a flare. A Lens Flare component on a light always decides for that light.": "Które światła pokazują flarę. Komponent Lens Flare na świetle zawsze decyduje za to światło.",
+    "Which lights show a flare. A Lens Flare component on a light decides for that light, and a light whose own Lens Flare is off never shows one.": "Które światła pokazują flarę. Komponent Lens Flare na świetle decyduje za to światło, a światło z wyłączoną własną Flarą obiektywu nigdy jej nie pokazuje.",
     "All": "Wszystkie",
     "With Component": "Z komponentem",
     "Size of the elements.": "Rozmiar elementów.",
