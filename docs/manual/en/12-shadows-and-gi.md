@@ -146,9 +146,9 @@ Ambient occlusion darkens the light of the surroundings where things are close t
 
 ## Surface cache GI
 
-The surfaces in view are covered with patches, about 24 pixels wide on Medium. Each keeps the light that reaches it from all sides, and a few rays per patch and frame keep it up to date. Pixels only look at the patches around them. So light also comes from the wall behind the camera and through a door that just opened, and the picture stays calm, because a patch remembers many frames. It is part of the package [Live Light](package:me.livelight).
+The surfaces in view are covered with patches, about 48 pixels wide on Medium. Each keeps the light that reaches it from all sides, and a few rays per patch and frame keep it up to date. Pixels only look at the patches around them. So light also comes from the wall behind the camera and through a door that just opened, and the picture stays calm, because a patch remembers many frames. It is part of the package [Live Light](package:me.livelight).
 
-**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. It is *Very low* on every level, as the finer ones add little and take several times as long. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
+**How to turn it on:** the map's environment → **Surface Cache GI → Enabled**, or **Global Illumination → Method**. Quality per quality level: *Project Settings → Quality → Surface cache*. The levels *Low* and *Medium* start with *Very low* and *Low*, *High* and *Ultra* with *Medium*: the finer ones add little and take much longer. In the game: `GraphicsSettings.SurfaceCache`, and `GraphicsSettings.SurfaceCacheSupported` says whether the card can.
 
 | Setting | What it does |
 |---|---|
@@ -161,14 +161,17 @@ The surfaces in view are covered with patches, about 24 pixels wide on Medium. E
 
 **To make it cheaper (or finer),** every number of a quality can be set on its own, per quality level (*Project Settings → Quality*) or by the game for the player. 0 leaves it to the quality:
 
-| Setting | In the game: `GraphicsSettings.` | Very low | Low | Medium | High |
-|---|---|---|---|---|---|
-| Surface cache patch size (pixels of a 1080p picture) | `SurfaceCachePatchPixels` | 48 | 32 | 24 | 16 |
-| Surface cache rays, of a patch per frame | `SurfaceCacheRays` | 8 | 12 | 16 | 24 |
-| Surface cache rays per frame, at most | `SurfaceCacheFrameRays` | 32,000 | 64,000 | 96,000 | 160,000 |
-| Surface cache resolution | `SurfaceCacheResolution` | a quarter | a quarter | half | half |
+| Setting | In the game: `GraphicsSettings.` | Very low | Low | Medium | High | Very high |
+|---|---|---|---|---|---|---|
+| Surface cache new light (over how many frames it is worked out) | `SurfaceCacheFrames` | 2 | 1 | 1 | 1 | 1 |
+| Surface cache resolution | `SurfaceCacheResolution` | an eighth | an eighth | a quarter | a quarter | half |
+| Surface cache patch size (pixels of a 1080p picture) | `SurfaceCachePatchPixels` | 48 | 48 | 48 | 32 | 16 |
+| Surface cache rays, of a patch per frame | `SurfaceCacheRays` | 8 | 8 | 8 | 12 | 24 |
+| Surface cache rays per frame, at most | `SurfaceCacheFrameRays` | 32,000 | 32,000 | 32,000 | 64,000 | 160,000 |
 
-Larger patches save the most: twice the size is about a quarter of the patches. The rays per frame bound the cost while the camera turns. The resolution is what separates Low from Medium.
+The resolution saves the most, and new light over two frames: half of the work each, and light follows a lamp that is switched or a door that opens half as fast. Patches larger than those of Medium, or fewer rays, save next to nothing on a fast graphics card: it waits for the longest rays, however many there are. The rays per frame bound the cost while the camera turns.
+
+Projects saved with 0.10 or older keep their look: what was called Very low is now Medium, Low is High, High is Very high.
 
 Good to know:
 

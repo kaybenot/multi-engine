@@ -212,6 +212,7 @@ struct SceneLight {
     int32_t patternLayer = -1;           // set by the renderer: its layer in the decals' maps, -1: none
     bool patternRound = false;           // around the light (a light profile)
     LightFlare flare;
+    float fogIntensity = 1.0f;           // how strongly volumetric fog shows it: 0 = not at all, any number
 };
 
 // Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
@@ -297,6 +298,7 @@ struct SceneLighting {
     WorldPosition sunPosition;      // where the pattern's middle is (nothing else asks where the sun is)
     Vec3 sunRight{1, 0, 0}, sunUp{0, 1, 0};
     LightFlare sunFlare;
+    float sunFogIntensity = 1.0f;  // as SceneLight::fogIntensity
     // The world shows baked light: what is in it is not drawn again (lights of LightMode::Baked; the sky keeps its sun).
     // Set by whoever loaded the bake (ExtensionType::collect, after the lights). Without it every light is live.
     bool baked = false;

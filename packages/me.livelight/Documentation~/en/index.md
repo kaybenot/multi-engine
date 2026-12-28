@@ -33,7 +33,7 @@ Objects that stand still are joined into groups for rays, which makes rays throu
 ## Surface cache
 
 1. In the map's environment add **Surface Cache GI** and turn on **Enabled**.
-2. Quality per quality level: **Project Settings > Quality > Surface cache**. *Very low* on every level: the finer ones add little and take several times as long. Its patch size, rays and resolution can also be set one by one ([the numbers](shadows-and-gi.md#surface-cache-gi)).
+2. Quality per quality level: **Project Settings > Quality > Surface cache**. The levels *Low* and *Medium* start with *Very low* and *Low*, *High* and *Ultra* with *Medium*; the finer ones add little and take much longer. Over how many frames new light is worked out, the size of the patches, their rays and the resolution can also be set one by one ([the numbers](shadows-and-gi.md#surface-cache-gi)).
 
 | Setting | |
 |---|---|

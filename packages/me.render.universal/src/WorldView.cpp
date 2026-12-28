@@ -217,6 +217,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     out.sunMaskChannel = -1;
     out.sunCookie = 0;
     out.sunFlare = {};
+    out.sunFogIntensity = 1.0f;
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
         WorldPosition position;
@@ -264,12 +265,14 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
                 out.sunRight = f.right;
                 out.sunUp = f.up;
                 out.sunFlare = flareOf(e, sun->lensFlare);
+                out.sunFogIntensity = sun->fogIntensity;
                 first = false;
                 continue;
             }
             SceneLight l;
             l.id = e;
             l.flare = flareOf(e, sun->lensFlare);
+            l.fogIntensity = sun->fogIntensity;
             l.type = LightType::Directional;
             l.direction = f.forward;
             unpackLinear(sun->color, l.color);
@@ -296,6 +299,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             SceneLight l;
             l.id = e;
             l.flare = flareOf(e, p->lensFlare);
+            l.fogIntensity = p->fogIntensity;
             l.type = LightType::Point;
             const Frame f = frameOf(e);
             l.position = f.position;
@@ -318,6 +322,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             SceneLight l;
             l.id = e;
             l.flare = flareOf(e, p->lensFlare);
+            l.fogIntensity = p->fogIntensity;
             l.type = LightType::Spot;
             l.position = f.position;
             l.direction = f.forward;
@@ -341,6 +346,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             SceneLight l;
             l.id = e;
             l.flare = flareOf(e, p->lensFlare);
+            l.fogIntensity = p->fogIntensity;
             l.type = p->shape == static_cast<uint32_t>(AreaShape::Disc) ? LightType::Disc : LightType::Rect;
             l.position = f.position;
             l.direction = f.forward;

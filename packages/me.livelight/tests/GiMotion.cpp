@@ -1,7 +1,7 @@
 // Global illumination while the camera moves (docs/design/gi-in-motion.md): does the light on a wall stay what it is when the
 // camera turns, walks past columns or stops? Still pictures and means over the picture do not show that. Here places in the world
 // are followed: every frame says how much light each of them has, and the path tracer of me.raytracing says how much it should be.
-//   gi_motion --gi screen|cache|rays|none [--quality 1|2|3|4] [--path <part of a name>] [--size <width>x<height>]
+//   gi_motion --gi screen|cache|rays|none [--quality 1..5] [--path <part of a name>] [--size <width>x<height>]
 //             [--forward] [--aa none|taa|msaa2|msaa4] [--ao <intensity>] [--shaders <dir>] [--out <prefix>] [--every <n>]
 //             [--truth <dir>] [--samples <paths per place>] [--ev <exposure; without it: one that shows the shade>] [--eyes] [--check]
 //   gi_motion --scene <file> --path <file> --sun <x>,<y>,<z>,<light> --sky <light> ...   another scene (the format: loadScene, readPath)
@@ -961,7 +961,7 @@ int main(int argc, char** argv) {
                 known = value == "none" || value == "taa" || value == "msaa2" || value == "msaa4";
                 aa = value == "taa" ? AntiAliasing::TAA : value == "msaa2" ? AntiAliasing::MSAA2 : value == "msaa4" ? AntiAliasing::MSAA4 : AntiAliasing::None;
             }
-            else if (arg == "--quality") quality = static_cast<uint32_t>(std::clamp(std::atoi(next), 1, 4));
+            else if (arg == "--quality") quality = static_cast<uint32_t>(std::clamp(std::atoi(next), 1, 5));
             else if (arg == "--path") only = value;
             else if (arg == "--scene") sceneFile = value;
             else if (arg == "--sun") known = std::sscanf(next, "%f,%f,%f,%f", &sun[0], &sun[1], &sun[2], &sun[3]) == 4;

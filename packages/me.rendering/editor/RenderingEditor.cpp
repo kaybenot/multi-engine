@@ -511,7 +511,7 @@ public:
         static const char* kWater[] = {"Low", "Medium", "High", "Ultra"};
         static const char* kGi[] = {"The map's choice", "Baked only", "Screen space", "Surface cache", "Ray traced (experimental)"};
         static const char* kSsgi[] = {"Off", "Low", "Medium", "High", "Ultra"};
-        static const char* kSurfaceCache[] = {"Off", "Very low", "Low", "Medium", "High"};
+        static const char* kSurfaceCache[] = {"Off", "Very low", "Low", "Medium", "High", "Very high"};
         int remove = -1;
         for (size_t i = 0; i < rs.qualityLevels.size(); ++i) {
             QualityLevel& q = rs.qualityLevels[i];
@@ -583,9 +583,10 @@ public:
                 combo("Screen space GI", l.ssgiQuality, kSsgi, 5,
                       "Light bounced off what is on screen (when the map turns it on; replaces ambient occlusion): Low, Medium and High a quarter "
                       "of the resolution with more and more samples, Ultra half of it (about three times the time of High).");
-                combo("Surface cache", l.surfaceCacheQuality, kSurfaceCache, 5,
-                      "Light from the surroundings kept on patches of the surfaces in view (when the map turns it on): Very low patches of about 48 pixels of a "
-                      "1080p picture, for little time, Low 32 pixels, Medium 24, High 16, each with more rays.");
+                combo("Surface cache", l.surfaceCacheQuality, kSurfaceCache, static_cast<int>(std::size(kSurfaceCache)),
+                      "Light from the surroundings kept on patches of the surfaces in view (when the map turns it on): Medium patches of about 48 pixels of a "
+                      "1080p picture; Low the same looked up at an eighth of the resolution, Very low also with new light every other frame, for the least time; High 32 pixels, Very "
+                      "high 16, each with more rays and for several times the time.");
                 if (l.surfaceCacheQuality > 0) {
                     const auto number = [&](const char* id, uint32_t& value, int usual, int most) {
                         int v = static_cast<int>(value);
@@ -599,6 +600,10 @@ public:
                     number("##cache1", l.surfaceCacheRays, 64, 252);
                     ui::propertyRow(tr("Surface cache rays per frame"), tr("The most rays all patches shoot in a frame: the upper end of the cost while the camera moves. 0: as the quality has it."));
                     number("##cache2", l.surfaceCacheFrameRays, 262144, 262144);
+                    static const char* kFrames[] = {"As the quality", "Every frame", "Two frames"};
+                    uint32_t frames = std::min(l.surfaceCacheFrames, 2u);
+                    combo("Surface cache new light", frames, kFrames, 3, "Over how many frames new light is worked out: two take half of the work each, and light follows changes and a moving camera half as fast.");
+                    l.surfaceCacheFrames = frames;
                     uint32_t resolution = l.surfaceCacheResolution ? static_cast<uint32_t>(std::bit_width(std::min(l.surfaceCacheResolution, 8u))) : 0;
                     const uint32_t had = resolution;
                     static const char* kResolution[] = {"As the quality", "Full", "Half", "Quarter", "Eighth"};

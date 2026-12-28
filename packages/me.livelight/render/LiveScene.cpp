@@ -131,10 +131,11 @@ void LiveScene::nextFrame() {
             if (m.second.structure && m.second.placed + kSpareFrames <= frame_) {  // (all of its objects are in groups)
                 device_->destroyAccelerationStructure(m.second.structure);
                 m.second.structure = {};
+                ++structures_;
             }
             return false;
         }
-        if (m.second.structure) device_->destroyAccelerationStructure(m.second.structure);
+        if (m.second.structure) device_->destroyAccelerationStructure(m.second.structure), ++structures_;
         return true;
     });
     if (erased)
@@ -145,12 +146,13 @@ void LiveScene::nextFrame() {
         for (Member& m : g->members)
             if (!m.left) joined_.erase(m.part);
         device_->destroyAccelerationStructure(g->structure);
+        ++structures_;
         g.reset();
         ++groupsMade_;
     }
     std::erase_if(ground_, [&](auto& g) {
         if (g.second.used + (ownTree_ ? 60 : 4) > frame_) return false;
-        if (g.second.structure) device_->destroyAccelerationStructure(g.second.structure);
+        if (g.second.structure) device_->destroyAccelerationStructure(g.second.structure), ++structures_;
         for (Buffer* b : {&g.second.vertices, &g.second.indices, &g.second.staging}) destroy(*b);
         return true;
     });
@@ -346,6 +348,7 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
             if (m.structure && m.serial != serial) {  // another mesh has this handle now, or it was loaded again
                 device_->destroyAccelerationStructure(m.structure);
                 m.structure = {};
+                ++structures_;
             }
             if (m.serial != serial) m.tree.reset();
             m.serial = serial;
@@ -963,6 +966,7 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         desc.maxInstances = slot_->capacity;
         desc.name = "Live light scene";
         slot_->top = device_->createAccelerationStructure(desc);
+        slot_->holds.clear();
     }
     if (!slot_->top) return false;
     if (!reserve(slot_->places, uint64_t{slot_->capacity} * sizeof(AccelerationInstance), kInput, Memory::Upload, "Live light instances") ||
@@ -979,7 +983,8 @@ bool LiveScene::build(rhi::CommandList& cmd) {
     const uint64_t address = device_->bufferAddress(scratch_.buffer);
     const uint64_t start = (address + align - 1) / align * align - address, room = scratch_.size - start;
 
-    auto* places = reinterpret_cast<AccelerationInstance*>(slot_->places.mapped);
+    objects_.resize(most);
+    auto* places = objects_.data();
     auto* records = reinterpret_cast<LiveInstance*>(slot_->records.mapped);
     const auto write = [&](uint32_t at, uint64_t structure, const float rows[12], uint32_t mask, const LiveInstance& look) {
         AccelerationInstance p;
@@ -1052,32 +1057,45 @@ bool LiveScene::build(rhi::CommandList& cmd) {
         p.mask = g.mask;
         p.flags = acceleration_instance::DisableCulling;
         p.structure = g.address;
-        std::memcpy(&places[count++], &p, sizeof(p));
+        objects_[count++] = p;
     }
     slot_->transformsAddress = grouped ? device_->bufferAddress(slot_->transforms.buffer) : 0;
     if (grouped) device_->flush(slot_->transforms.buffer, 0, uint64_t{grouped} * sizeof(Member::rows));
     if (count) {
-        device_->flush(slot_->places.buffer, 0, uint64_t{count} * sizeof(AccelerationInstance));
         device_->flush(slot_->records.buffer, 0, uint64_t{looks} * sizeof(LiveInstance));
     }
 
+    // Nothing moved since this slot's last build: its structure is still right. (Compared in the CPU's own memory, not in the card's.)
+    if (!builds.empty()) ++structures_;
+    objects_.resize(count);
+    const auto same = [&] {
+        return slot_->structures == structures_ && slot_->holds.size() == count && (count == 0 || std::memcmp(slot_->holds.data(), objects_.data(), count * sizeof(AccelerationInstance)) == 0);
+    };
     // --- the builds: after the copies and the skinning, a scratch buffer full at a time
     cmd.barrier(MemoryBarrier{stage::Copy | stage::ComputeShader, access::TransferWrite | access::ShaderWrite,
                               stage::AccelerationStructureBuild | stage::ComputeShader, access::ShaderRead});
-    built(cmd, stage::AccelerationStructureBuild);  // (another view or the last frame used the scratch memory)
-    uint64_t used = 0;
-    for (const Build& b : builds) {
-        const uint64_t bytes = (device_->accelerationScratchSize(b.structure) + align - 1) / align * align;
-        if (used + bytes > room) {
-            built(cmd, stage::AccelerationStructureBuild);
-            used = 0;
+    if (!same()) {
+        if (count) {
+            std::memcpy(slot_->places.mapped, objects_.data(), count * sizeof(AccelerationInstance));
+            device_->flush(slot_->places.buffer, 0, uint64_t{count} * sizeof(AccelerationInstance));
         }
-        cmd.buildBottomLevel(b.structure, b.geometries, scratch_.buffer, start + used);
-        used += bytes;
+        slot_->holds.swap(objects_);
+        slot_->structures = structures_;
+        built(cmd, stage::AccelerationStructureBuild);  // (another view or the last frame used the scratch memory)
+        uint64_t used = 0;
+        for (const Build& b : builds) {
+            const uint64_t bytes = (device_->accelerationScratchSize(b.structure) + align - 1) / align * align;
+            if (used + bytes > room) {
+                built(cmd, stage::AccelerationStructureBuild);
+                used = 0;
+            }
+            cmd.buildBottomLevel(b.structure, b.geometries, scratch_.buffer, start + used);
+            used += bytes;
+        }
+        if (!builds.empty()) built(cmd, stage::AccelerationStructureBuild);
+        cmd.buildTopLevel(slot_->top, slot_->places.buffer, 0, count, scratch_.buffer, start);
+        built(cmd, stage::ComputeShader);
     }
-    if (!builds.empty()) built(cmd, stage::AccelerationStructureBuild);
-    cmd.buildTopLevel(slot_->top, slot_->places.buffer, 0, count, scratch_.buffer, start);
-    built(cmd, stage::ComputeShader);
     stats_.instances = count;
     stats_.groups = static_cast<uint32_t>(groupsHere_.size());
     stats_.grouped = grouped;

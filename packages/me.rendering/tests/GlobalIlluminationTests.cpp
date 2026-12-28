@@ -75,7 +75,7 @@ void testPlayer() {
     shadowOverrides().surfaceCacheQuality = 0;
     CHECK(is(globalIlluminationOf(env, withQualityOverrides(level())), false, false, false));
     shadowOverrides().surfaceCacheQuality = 9;
-    CHECK(withQualityOverrides(level()).surfaceCacheQuality == 4);
+    CHECK(withQualityOverrides(level()).surfaceCacheQuality == kSurfaceCacheLevels);
     // anti-aliasing and the render path; values that are none leave the project's
     QualityLevel smooth = level();
     smooth.antiAliasing = AntiAliasing::TAA;
@@ -109,17 +109,33 @@ void testSettings() {
     s.qualityLevels[1].surfaceCacheQuality = 3;
     s.qualityLevels[1].surfaceCacheRays = 5;
     s.qualityLevels[1].surfaceCacheFrameRays = 7000;
+    s.qualityLevels[1].surfaceCacheFrames = 2;
     s.qualityLevels[2].giMethod = static_cast<uint32_t>(GlobalIllumination::RayTraced);
     RenderingSettings read;
     read.read(s.write());
     CHECK(read.qualityLevels.size() == 4);
     CHECK(read.qualityLevels[0].giMethod == static_cast<uint32_t>(GlobalIllumination::Baked) && read.qualityLevels[2].giMethod == static_cast<uint32_t>(GlobalIllumination::RayTraced));
     CHECK(read.qualityLevels[1].surfaceCacheQuality == 3 && read.qualityLevels[1].giMethod == 0);
-    CHECK(read.qualityLevels[1].surfaceCacheRays == 5 && read.qualityLevels[1].surfaceCacheFrameRays == 7000 && read.qualityLevels[1].surfaceCachePatchPixels == 0);
+    CHECK(read.qualityLevels[1].surfaceCacheRays == 5 && read.qualityLevels[1].surfaceCacheFrameRays == 7000 && read.qualityLevels[1].surfaceCacheFrames == 2 && read.qualityLevels[1].surfaceCachePatchPixels == 0);
     shadowOverrides().surfaceCacheRays = 0;  // (the player goes back to the quality's own)
     shadowOverrides().surfaceCacheResolution = 8;
     CHECK(withQualityOverrides(read.qualityLevels[1]).surfaceCacheRays == 0 && withQualityOverrides(read.qualityLevels[1]).surfaceCacheResolution == 8);
     shadowOverrides() = {};
+
+    // Projects saved with the four levels of 0.10 look as before.
+    const auto saved = [](const char* text) {
+        QualityLevel q;
+        q.read(nlohmann::json::parse(text));
+        return q;
+    };
+    CHECK(saved(R"({"surfaceCacheQuality": 0})").surfaceCacheQuality == 0);
+    CHECK(saved(R"({"surfaceCacheQuality": 1})").surfaceCacheQuality == 3);
+    CHECK(saved(R"({"surfaceCacheQuality": 2})").surfaceCacheQuality == 4);
+    CHECK(saved(R"({"surfaceCacheQuality": 4})").surfaceCacheQuality == 5);
+    const QualityLevel between = saved(R"({"surfaceCacheQuality": 3, "surfaceCacheRays": 9})");
+    CHECK(between.surfaceCacheQuality == 5 && between.surfaceCachePatchPixels == 24 && between.surfaceCacheRays == 9 && between.surfaceCacheFrameRays == 96000);
+    CHECK(saved(R"({"surfaceCacheQuality": 1, "surfaceCacheLevel": 2})").surfaceCacheQuality == 2);
+    CHECK(saved("{}").surfaceCacheQuality == QualityLevel{}.surfaceCacheQuality);
 }
 
 }  // namespace

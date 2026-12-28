@@ -206,14 +206,16 @@ public enum SurfaceCacheQuality
 {
     /// <summary>Off: the next simpler way the map allows lights it.</summary>
     Off = 0,
-    /// <summary>Patches of about 48 pixels, 8 rays each per frame: soft light for little time.</summary>
+    /// <summary>As Low with half as many patches brought up to date per frame, looked up at an eighth of the resolution: the cheapest.</summary>
     VeryLow = 1,
-    /// <summary>Patches of about 32 pixels, 12 rays each per frame.</summary>
+    /// <summary>As Medium with at most 8192 patches brought up to date per frame: light settles more slowly, for about half the time.</summary>
     Low = 2,
-    /// <summary>Patches of about 24 pixels, 16 rays each per frame, looked up at half the resolution.</summary>
+    /// <summary>Patches of about 48 pixels, 8 rays each per frame, looked up at a quarter of the resolution.</summary>
     Medium = 3,
-    /// <summary>Patches of about 16 pixels, 24 rays each per frame.</summary>
+    /// <summary>Patches of about 32 pixels, 12 rays each per frame.</summary>
     High = 4,
+    /// <summary>Patches of about 16 pixels, 24 rays each per frame, looked up at half the resolution: several times the time of Medium.</summary>
+    VeryHigh = 5,
 }
 
 /// <summary>A way to find the light from the surroundings (<see cref="GraphicsSettings.GlobalIllumination"/>).</summary>
@@ -483,7 +485,7 @@ public static class GraphicsSettings
 
     /// <summary>
     /// The surface cache (light kept on patches of the surfaces in view, brought up to date with a few rays each per frame)
-    /// for this player: <see cref="SurfaceCacheQuality.Off"/> turns it off, Very Low to High choose its quality; null =
+    /// for this player: <see cref="SurfaceCacheQuality.Off"/> turns it off, Very Low to Very High choose its quality; null =
     /// the quality level's setting. It only runs where the map or <see cref="GlobalIllumination"/> choose it.
     /// </summary>
     public static SurfaceCacheQuality? SurfaceCache
@@ -493,28 +495,34 @@ public static class GraphicsSettings
     }
 
     /// <summary>
-    /// How many pixels of a 1080p picture a patch of the surface cache covers along a side (very low 48, low 32, medium 24, high 16):
+    /// How many pixels of a 1080p picture a patch of the surface cache covers along a side (up to medium 48, high 32, very high 16):
     /// larger patches are fewer, cost less and give softer light. 0 = its quality's, null = the quality level's setting.
     /// </summary>
     public static int? SurfaceCachePatchPixels { get => GetNumber(13); set => SetNumber(13, value); }
 
     /// <summary>
-    /// Rays of a patch of the surface cache per frame (very low 8, low 12, medium 16, high 24): fewer cost less and settle more
+    /// Rays of a patch of the surface cache per frame (up to medium 8, high 12, very high 24): fewer cost less and settle more
     /// slowly. 0 = its quality's, null = the quality level's setting.
     /// </summary>
     public static int? SurfaceCacheRays { get => GetNumber(14); set => SetNumber(14, value); }
 
     /// <summary>
-    /// The most rays all patches of the surface cache shoot in a frame (very low 32,000, low 64,000, medium 96,000, high 160,000; up
-    /// to 262,144): the upper end of its cost while the camera moves. 0 = its quality's, null = the quality level's setting.
+    /// The most rays all patches of the surface cache shoot in a frame (up to medium 32,000, high 64,000, very high 160,000; at
+    /// most 262,144): the upper end of its cost while the camera moves. 0 = its quality's, null = the quality level's setting.
     /// </summary>
     public static int? SurfaceCacheFrameRays { get => GetNumber(15); set => SetNumber(15, value); }
 
     /// <summary>
-    /// Pixels look up the surface cache at 1 / so much of the resolution: 1, 2, 4 or 8 (very low and low 4, medium and high 2).
+    /// Pixels look up the surface cache at 1 / so much of the resolution: 1, 2, 4 or 8 (very low and low 8, medium and high 4, very high 2).
     /// 0 = its quality's, null = the quality level's setting.
     /// </summary>
     public static int? SurfaceCacheResolution { get => GetNumber(16); set => SetNumber(16, value); }
+
+    /// <summary>
+    /// Over how many frames the surface cache works out new light: 1 (every quality but very low) or 2 (very low): half of the work a
+    /// frame, and light follows changes and a moving camera half as fast. 0 = its quality's, null = the quality level's setting.
+    /// </summary>
+    public static int? SurfaceCacheFrames { get => GetNumber(17); set => SetNumber(17, value); }
 
     private static int? GetNumber(int which) { float v = NativeGetShadowOverride(which); return v < 0 ? null : (int)(v + 0.5f); }
     private static void SetNumber(int which, int? value) => NativeSetShadowOverride(which, value is null ? -1f : Math.Max(value.Value, 0));

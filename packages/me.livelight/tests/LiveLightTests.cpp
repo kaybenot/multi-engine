@@ -48,7 +48,7 @@ namespace {
 
 int g_apiErrors = 0;
 std::string g_shaders = ME_SHADER_DIR;
-uint32_t g_cacheQuality = 3;  // --quality: the surface cache's, 1..4
+uint32_t g_cacheQuality = 4;  // --quality: the surface cache's, 1..5
 int g_frames = 80;  // a view is given to settle
 bool g_taa = false;  // --taa
 std::string g_series;
@@ -1080,12 +1080,14 @@ void testCabin(Stage& s, bool night) {
         worst = std::max(worst, off);
         jump = std::max(jump, std::abs(mean(seen[f]) - mean(seen[f - 1])) / level);
     }
-    // the same car standing still at some of these places
+    // the same car standing still at some of these places. It drives the last bit of the way: one that was only put there has the light of
+    // the world's probes and not of its own, and those are up to a quarter off (screen space)
     std::printf("  place: driving / standing\n ");
     float apartAll = 0.0f;
     int places = 0;
     for (int f = 30; f <= kFrames; f += 24, ++places) {
-        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), k == 0);
+        for (int k = 3; k > 0; --k) frame(Drive::at(f - k), k == 3);
+        for (int k = 0; k < g_frames; ++k) frame(Drive::at(f), false);
         const Picture p = s.read();
         const auto still = cabin(p);
         const float a = mean(seen[static_cast<size_t>(f - 1)]), b = mean(still);
@@ -1193,7 +1195,7 @@ void testCarriers() {
     constexpr float kStep = 1.0f / 60.0f;
     Pose car = Pose::of({10, 0, 0}, 0, 0, 0), truck = Pose::of({10, 0, -30}, 3.1f, 0, 0);
     const Vec3 seat{0.4f, 0.8f, 0.5f};
-    const auto frame = [&](float forward, float turn) {
+    const auto frame = [&](float forward, float turn, bool cut = false) {
         const Pose wasCar = car, wasTruck = truck;
         car = car * Pose::of({0, 0, -forward}, turn, 0, 0);
         truck = truck * Pose::of({0, 0, -0.2f}, 0, 0, 0);
@@ -1203,7 +1205,7 @@ void testCarriers() {
         const Pose inside{.at = seat};
         const LiveCarriers::Body bodies[] = {body(1, car, wasCar, {0.8f, 0.7f, 2.0f}), body(2, car * inside, wasCar * inside, {0.3f, 0.4f, 0.3f}),
                                              body(3, truck, wasTruck, {1.2f, 1.5f, 4.0f})};
-        carriers.update(bodies, kStep);
+        carriers.update(bodies, kStep, cut);
     };
     frame(0.0f, 0.0f);
     CHECK(carriers.carrierOf(1) == 0);  // (it stands: the world's)
@@ -1222,8 +1224,16 @@ void testCarriers() {
     // it stops: nothing changes hands
     for (int i = 0; i < 120; ++i) frame(0.0f, 0.0f);
     CHECK(carriers.carrierOf(1) == its && carriers[its - 1].id == id && !carriers[its - 1].moves);
+    // it is put somewhere else: that is no driving, and it begins anew when it does
+    frame(60.0f, 0.0f);
+    CHECK(carriers.carrierOf(1) == 0 && carriers.carrierOf(2) == 0);
+    frame(0.35f, 0.0f);
+    CHECK(carriers.carrierOf(1) != 0 && carriers.carrierOf(1) == carriers.carrierOf(2) && carriers[carriers.carrierOf(1) - 1].id != id);
     carriers.clear();
     CHECK(carriers.empty() && carriers.carrierOf(1) == 0);
+    // another scene, whose walls have the numbers of what was there
+    frame(1.5f, 0.0f, true);
+    CHECK(carriers.empty());
 }
 
 int testGpu(ContextSettings context, const std::string& picture, const std::string& only, bool must) {
@@ -1325,7 +1335,7 @@ int main(int argc, char** argv) {
         }
         else if (arg == "--only" && i + 1 < argc) only = argv[++i];
         else if (arg == "--frames" && i + 1 < argc) g_frames = std::max(std::atoi(argv[++i]), 2);
-        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 4));
+        else if (arg == "--quality" && i + 1 < argc) g_cacheQuality = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 5));
         else if (arg == "--shaders" && i + 1 < argc) g_shaders = argv[++i];
         else if (arg == "--surface-cache") g_way = Way::SurfaceCache;
         else if (arg == "--small-detail" && i + 1 < argc) g_smallDetail = static_cast<float>(std::atof(argv[++i]));

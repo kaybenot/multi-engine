@@ -24,7 +24,7 @@ The engine has the same two sources: light probes, and the grid that a live GI m
 
 **How open a place is.** The first attempt compared the average light in a cell with the sky's average. In the open that made dark clouds around dark houses: the grid knows what is on the screen, and a dark house far away counted as if it were all around. Now each place on the screen says how much of the light it would get in the open its surface *receives*. A dark house in a field receives all of it, a white wall in a cellar nothing.
 
-**No sun through walls.** A cell of the grid near a wall reached through it, and the sunlight outside showed as stripes on the inside. The fog's passes now run after the opaque objects and know the depth: light is only taken from places the camera sees. A cell that is all behind a surface takes the place in front of it, because cells are blended.
+**No sun through walls.** A cell of the grid near a wall reached through it, and the sunlight outside showed as stripes on the inside. The fog's passes now run after the opaque objects and know the depth: light is only taken from places the camera sees. A cell just behind a surface takes the air in front of it, because cells are blended. (For cells farther behind see [Lanterns](#lanterns).)
 
 **Edges of beams.** The sun's shadow is taken at four places of a cell, others every frame, and the history is read at the cell's middle, not at the place that moves. When the sun changes by more than four times in one frame (day to night, a cut), the history is dropped: it would show the beams of a sun that is gone.
 
@@ -41,8 +41,61 @@ Light of a pixel, 1 = white.
 
 A still camera: the fog adds at most 3 of 255 to how much a pixel changes from frame to frame (10 without fog, the noise of screen-space GI).
 
+## Lanterns
+
+A game at night, two lanterns in its haze: soft bright patches hung in the air around them, and walking past one drew a wide streak of light out of it, across the picture. Two faults (2026-12-28).
+
+**The streak: hidden cells kept the lantern's light.** A cell behind a surface used to take its light from the place just in front of that surface, however far behind it was. For a lantern that meant every cell behind it, down to the end of the grid, was lit like the air at its glass. Nobody sees those cells, until the camera moves: they are far away and hardly move in the picture while the lantern does, so they come out from behind it and show the light they kept (nine tenths of it per frame). Turning the camera uncovers nothing, so it left no streak. Now a hidden cell takes
+
+1. the air at its own distance in the column beside it, when the camera sees that far there (the edge of a post, a wall that runs away from the camera);
+2. else, when the surface is within the cell before it, the air in front of the surface (nothing comes through walls);
+3. else its own place: not seen now, and right when it comes into view.
+
+The bright rim, one cell wide, that the lantern had at rest came from the same cells and is gone too. What is left is the glow the lamp really has in that air; bloom adds the rest as before.
+
+**A lamp in the cell.** The light of a point grows with the square of the nearness, and a cell is long (0.8 m at 5 m) and thin. One place in it, another every frame, made it a hundred times brighter in one frame than in the next. Now the average along the cell's piece of the view ray is worked out exactly, and the cone, pattern and shadow of the lamp are asked at a place chosen by how much light comes from there (equi-angular sampling, Kulla and Fajardo 2012). The same number of shadow lookups as before.
+
+**The patches** were not the fog's: they came from the GI's light in the air ([ssgi.md, section 32](ssgi.md)).
+
+Test: `render_tests --gpu <prefix> --lanterns-only`: the same place reached by a cut, by turning and by walking, and squares of 12 pixels compared (1 = white, the sky is 0.08).
+
+| | before | now |
+|---|--:|--:|
+| Walking, against the picture at rest | 0.858 | 0.003 |
+| Turning, against the picture at rest | 0.013 | 0.002 |
+| Brightest spot in the air, at rest (0.004 without GI: the lamp's glow) | 0.017 | 0.004 |
+| Brightest spot on a pane in front of the camera | 0.174 | 0.0004 |
+
+## Lights that move
+
+Driving at night through that haze, two bright streaks flew into the car, only while it moved (2026-12-28): the air the headlights lit a moment ago. The history of the fog is looked up at the same place in the world, and the driver's seat is where the beams were some frames before. At 60 km/h the car moves 0.28 m per frame, and nine tenths of the light stay for the next one. The glow in front of the car was smeared by the same.
+
+**Light belongs to its lamp.** `Fog::record` keeps every light as it was in the last frame. When one has moved, turned or changed, the shader gets the former ones (behind the local fog volumes in their buffer: no further binding, a browser has few), and a cell has two histories:
+
+- the light of lamps that moved is looked up where the cell was *beside those lamps*. For the driver that is the same cell as before, as steady as in a parked car;
+- everything else at the same place in the world, times how much the lights there have changed (without shadows, along the middle of the cell). Behind a headlight almost nothing is left. Where the light changes many times over in one frame, the frame alone counts.
+
+The two are mixed by how much of the cell's light can be the moving lamps' at most. (With what they bring to the middle of the cell instead, cells they only shine into at a corner had no history, and light patches flickered at the edge of the bonnet.)
+
+**A limit from physics.** Air cannot hold more light than all lights would bring there now with nothing in the way. The history is cut there: that also ends what the grid's blending carries along, and the light of a lamp that was switched off or destroyed.
+
+With lights that stand still nothing is different, and the second lookup is not made. A game without a moving light pays only for the limit.
+
+Considered: limiting the history to the cells around (needs another pass, and the noise of one frame would cut beams of the sun), carrying it along with bodies as the light in a car is ([moving-light.md](moving-light.md): only with a package that knows them, and the fog runs without global illumination), and no history for lamps at all (their shadows would be grainy).
+
+**How strongly fog shows a light** is up to each one: `fogIntensity` (package ABI 127), 1 by default. A light in the air behind a car that stands for both its rear lamps drew a red point there. 0 would take the glow from the lamps altogether, so it is a number, not a switch. In the shaders it is the fraction of the light's type (`meLightInFog`).
+
+Test: also `--lanterns-only` (`driving_fog_test.inl`): the driver's view parked and at four speeds, a car that drives by, a lamp at half strength. Squares of 20 pixels, the largest difference from the parked car:
+
+| | before | now |
+|---|--:|--:|
+| Inside the car (0.0007 parked) at 2 / 8 / 17 / 40 m/s | 0.016 / 0.091 / 0.116 / 0.137 | 0.0000 at all of them |
+| The glow outside (0.38 parked) at 2 / 8 / 17 / 40 m/s | 0.039 / 0.079 / 0.119 / 0.175 | 0.008 / 0.001 / 0.009 / 0.001 |
+
 ## Limits
 
+- The shadows of things that move still leave some of their last frames in the fog.
+- A light that moves while others do too in the same air, each its own way, is looked up between them.
 - The Compat tier and browsers have no GI grid: only light probes light their fog.
 - The grid knows what is on the screen. The air of a room whose walls are out of the picture falls back to the sky.
 - Lightmaps alone do not light the air: bake light probes with them.

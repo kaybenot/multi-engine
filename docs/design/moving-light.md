@@ -19,6 +19,7 @@ The Road, a game in which one drives a car: while it drives, light falls into th
 **Carriers** (`LiveCarriers`). Bodies that move as one, a car with its seats, doors and wheel, carry a space of their own. They are found by their motion since the last frame, so a game marks nothing. Up to eight at a time, those that look largest. A place, a patch and what a ray finds on such a body are in that space: the key of its cell, its position and its normal. Directions light comes from stay the world's, so a car that turns has the sun on its other side.
 
 - A carrier's space begins as the world's: at that moment what is known about its surfaces is still true, and is taken over.
+- What goes farther in a frame than twice its size and 100 m/s did not drive there but was put there: it leaves its carrier. In the first frame after a camera cut nothing begins one. Without this the walls of a scene that replaces another, with the same entity numbers, became carriers that lay inside one another, and a dark room flickered by 60 % for as long as they stood.
 - A car that stops keeps its space until another needs the place, so nothing changes hands when it halts.
 - What moves, its places are never at rest: around them everything changes.
 - A pixel belongs to a carrier when it lies in its bounds and moves as it does. The road seen between the wheels stays the world's.
@@ -44,6 +45,7 @@ The cabin by day, on a CPU driver at 320 x 180:
 ## 5. Limits
 
 - In the first third of a second of a car that is at full speed at once, screen space still shows some of the world's light. One that sets off has no such moment.
+- A car that was put somewhere and has not driven yet has the light of the world's probes. With screen space that is up to a quarter off, and it changes when the car sets off.
 - Things in a car that move on their own (a hand, the steering wheel) are lit by its probes, but their surfaces keep no light in its space.
 - Lamps without shadows shine through a car's roof as through everything. That is the lamp's setting.
 - What it costs on a graphics card is not measured.
