@@ -158,7 +158,17 @@ One structure would be the fastest to walk, but anything that changes in it mean
 - **An object that moves, changes or goes away** leaves in the same frame. Its triangles stay in the structure, and the group is marked: a ray that ends on such a triangle goes again and asks at every one. Groups without a missing object pay nothing for this. A group that lost a quarter of its triangles is built again without them.
 - **An object that comes back** gets a structure of its own at once and may join a group later.
 - **Memory.** A group's structure is about as large as those of its meshes together. Meshes that only groups use give theirs back after 60 frames; until then both are there. In Sponza on the software driver that is 151 MB, 302 MB for those frames.
-- **The same picture**: `livelight_tests --only groups` compares a room with and without groups while an object stands, moves, is taken away and comes back. Blocks of pixels differ by 0.2 to 0.3 %, as much as two runs do.
+- **The same picture**: `livelight_tests --only groups` compares a room with and without groups while an object stands, moves, is taken away and comes back. Blocks of pixels differ by 0.2 to 0.3 %, as much as two runs do. On the card the pictures with and without groups differ by 0.10 to 0.50 L*, two runs of the same by 0.15 to 0.39.
+- **What it saves.** RTX 3070, Sponza demo, 1440p, *Ray traced High*, median of the GPU's time, two runs each, without groups → with them:
+
+| Place | Whole frame | Trace pass |
+|---|---|---|
+| 1, noon | 25.9 → 24.3 ms | 7.2 → 6.0 ms |
+| 1, night | 27.7 → 26.1 ms | 6.6 → 5.6 ms |
+| 4, noon | 19.7 → 18.9 ms | 3.9 → 3.4 ms |
+| 4, night | 21.5 → 20.7 ms | 3.4 → 3.0 ms |
+
+The update of the places in the world takes 0.3 to 0.5 ms less, the scene's own structure the same (0.08 ms). The longest frame in the five seconds after a jump to another place is no longer than without groups. Other scenes and the memory on the card were not measured.
 
 ### Against whole paths
 
