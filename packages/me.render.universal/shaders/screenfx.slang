@@ -18,7 +18,7 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
-    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone, z = 1 there are motion vectors (tex2)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -253,7 +253,7 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 }
 
 // ------------------------------------------------------------------------------ SSR
-// tex0 = depth, tex1 = normals. Output: xy = the hit's uv in last frame's image, z = the hit's footprint per unit
+// tex0 = depth, tex1 = normals, tex2 = motion vectors, tex3 = last frame's image (a = its view depth). Output: xy = the hit's uv in last frame's image, z = the hit's footprint per unit
 // cone tangent (full-resolution pixels: a cone of half-angle tan t covers z t pixels there), w = confidence.
 // The material picks the mip for its roughness. A G-buffer's normals have the smoothness beside them (alpha = 1 + smoothness,
 // me_gbuffer.slang): where no surface around is smooth enough to show a reflection, no ray is marched. The prepass's
@@ -291,6 +291,9 @@ float fxViewDepth(float2 uv, out bool sky)
     sky = meDepthIsFar(d);
     return mul(fxColumns(fx.viewProj), float4(fxWorld(uv, d), 1.0)).w;
 }
+
+// The view depth last frame's image has at a uv (its alpha).
+float fxLastDepth(float2 uv) { return ME_LOAD(tex3, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).a; }
 
 // Two numbers in [0, 1): other ones at every texel, spread evenly over the frames.
 float2 fxRandom(uint2 texel, float frame)
@@ -476,9 +479,33 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     // the surface hit must face the ray (its back: the ray went through a thin object)
     float3 hn = fxNormal(hs.xy);
     float backFace = length(hn) > 0.5 ? saturate(-dot(normalize(hn), r) * 4.0 + 0.5) : 1.0;
-    float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
+    // Where the picture of last frame shows it. A thing that moved was somewhere else: with its place taken for one that stands still, the
+    // door of a moving car mirrored what lay a third of a meter further along the road, bright streaks that grew with the speed.
+    const float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
     float2 puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
-    if (any(puv < 0.0) || any(puv > 1.0) || backFace <= 0.0)
+    float seen = 1.0;
+    if (fx.params1.z > 0.5)
+    {
+        const float2 moved = hs.xy - ME_LOAD(tex2, int3(int2(clamp(hs.xy, 0.0, 0.9999) * fx.source.xy), 0)).xy;
+        const bool byItself = length((moved - puv) * fx.source.xy) > 1.5;  // (more than the jitter)
+        puv = moved;
+        if (byItself)
+        {
+            // Something else may have been in front of it there: the tread of a turning wheel comes from behind the bumper, and the wet road
+            // showed the tail lamp in its place. How deep it was is not known, only that it was about as deep as it is, or would be if it stood
+            // still. Where the picture shows something else, the same place on the screen may show it: a wheel turns, the car is where it was.
+            const float now = 1.0 / hs.z, still = max(prev.w, 0.0), tolerance = 0.03 + 0.01 * now;
+            const float there = fxLastDepth(moved), here = fxLastDepth(hs.xy);
+            seen = saturate(2.0 - max(min(now, still) - there, there - max(now, still)) / tolerance);
+            const float seenHere = saturate(2.0 - abs(here - now) / tolerance);
+            if (seenHere > seen)
+            {
+                seen = seenHere;
+                puv = hs.xy;
+            }
+        }
+    }
+    if (any(puv < 0.0) || any(puv > 1.0) || backFace * seen <= 0.0)
     {
         outImage.Store(id.xy, 0);
         return;
@@ -486,7 +513,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float2 edge = min(hs.xy, 1.0 - hs.xy);
     float distance = length(hit - start);
     float travelled = distance / fx.params0.x;
-    float confidence = saturate(min(edge.x, edge.y) * 12.0) * saturate(1.0 - travelled * travelled) * facing * backFace * fx.params0.z;
+    float confidence = saturate(min(edge.x, edge.y) * 12.0) * saturate(1.0 - travelled * travelled) * facing * backFace * seen * fx.params0.z;
     // A ray that was behind something on its way may have met what the camera does not see: the far side of a column, a curtain. A mirror
     // shows the picture all the same (a hole in it would be worse); a rough surface asks its surroundings, which know better.
     const float wide = saturate(alpha * 8.0 - 0.2);
