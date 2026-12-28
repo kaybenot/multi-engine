@@ -109,7 +109,7 @@ void testLanternsInFog(AppWindow& app, SceneRenderer& scene, const std::string& 
                 if (!isAir(x, y)) continue;
                 float around = 0.0f;
                 int count = 0;
-                for (const auto [dx, dy] : {std::pair{-away, 0}, std::pair{away, 0}, std::pair{0, -away}, std::pair{0, away}})
+                for (const auto& [dx, dy] : {std::pair{-away, 0}, std::pair{away, 0}, std::pair{0, -away}, std::pair{0, away}})
                     if (x + dx >= 0 && y + dy >= 0 && isAir(x + dx, y + dy)) {
                         around += s[size_t(y + dy) * kX + size_t(x + dx)];
                         ++count;
