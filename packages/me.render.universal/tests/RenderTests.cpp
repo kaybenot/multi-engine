@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --fog-only | --sun-shadows-only | --ao-only | --driven-only | --still-only | --taa-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only | --dof-only | --motion-blur-only | --focus-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --fog-only | --lanterns-only | --sun-shadows-only | --ao-only | --driven-only | --still-only | --taa-only | --deferred-only | --base-light-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only | --dof-only | --motion-blur-only | --focus-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -486,6 +486,7 @@ int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_sunShadowsOnly = false;  // --sun-shadows-only: of the GPU tests only the sun's shadows against rays (sun_shadow_test.inl)
 bool g_wovenOnly = false;     // --woven-only: of the GPU tests only screen-space GI on woven cloth (woven_light_test.inl)
+bool g_lanternsOnly = false;       // --lanterns-only: of the GPU tests only small bright things in the fog (lantern_air_test.inl)
 bool g_fogOnly = false;            // --fog-only: of the GPU tests only the light of the fog (fog_light_test.inl)
 bool g_giTransparentOnly = false;  // --gi-transparent-only: of the GPU tests only global illumination on transparent surfaces (gi_transparent_test.inl)
 bool g_hiddenOnly = false;    // --hidden-only: of the GPU tests only what is behind a surface (hidden_behind_test.inl)
@@ -591,6 +592,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "woven_light_test.inl"
 #include "gi_transparent_test.inl"
 #include "fog_light_test.inl"
+#include "lantern_air_test.inl"
 #include "sun_shadow_test.inl"
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
@@ -2226,7 +2228,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         setLogSink(nullptr);
         return 0;
     }
-    if (g_fogOnly || g_giTransparentOnly) {
+    if (g_fogOnly || g_giTransparentOnly || g_lanternsOnly) {
+        if (g_lanternsOnly) testLanternsInFog(app, scene, outPrefix);
         if (g_fogOnly) testFogLight(app, scene, outPrefix, compat);
         if (g_giTransparentOnly) testGiOnTransparent(app, scene, outPrefix, compat);
         app.device().waitIdle();
@@ -4269,6 +4272,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--woven-only") == 0) g_wovenOnly = true;
         else if (std::strcmp(argv[i], "--hidden-only") == 0) g_hiddenOnly = true;
+        else if (std::strcmp(argv[i], "--lanterns-only") == 0) g_lanternsOnly = true;
         else if (std::strcmp(argv[i], "--fog-only") == 0) g_fogOnly = true;
         else if (std::strcmp(argv[i], "--gi-transparent-only") == 0) g_giTransparentOnly = true;
         else if (std::strcmp(argv[i], "--sun-shadows-only") == 0) g_sunShadowsOnly = true;

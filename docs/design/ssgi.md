@@ -524,7 +524,7 @@ Glass, lanterns and smoke are not in the depth prepass, so no live method (scree
 
 **What others do.** A coarse volume in front of the camera that holds the GI's light, looked up once per transparent pixel: Unreal's translucency lighting volume (Lumen fills it as well), Frostbite's and Unity's probe volumes, irradiance fields of ray traced methods. Reading the surface cache's patches at the pixel was considered: its table is not bound in the forward pass, there need not be a patch where a pane is, and the other methods would need something of their own.
 
-**What was built.** One compute pass, *GI Volume* (`shaders/ssgivolume.slang`), for views that draw something transparent, after the opaque objects. All live methods leave their result in the same screen images (light, chroma and depth, normals), and that is what it reads, so there is one solution for all of them and no ray:
+**What was built.** (The lookups of single places and their weights are replaced since: section 32.) One compute pass, *GI Volume* (`shaders/ssgivolume.slang`), for views that draw something transparent, after the opaque objects. All live methods leave their result in the same screen images (light, chroma and depth, normals), and that is what it reads, so there is one solution for all of them and no ray:
 
 - a grid of 40 × 24 columns over the screen and 32 slices, from 0.25 m to about 540 m, 2.8 slices per doubling of the distance;
 - a column looks up 32 places of the screen around it, in a spiral that is denser in the middle and reaches half the picture's height. Each tells what its surface receives (the harmonics, one hemisphere) and what it gives back into the other one (its color in this frame's picture, direct light included: smoke over a sunlit floor is lit from below);
@@ -674,3 +674,25 @@ Handing over nearer (0.3 to 1 step) made neither better. What is left comes from
 **The cause**, found by coloring the light by where its probe is: probes of the coarse levels under the floor. Below a building that is only its visible surfaces there is nothing, so they see the open sky beneath them and count as probes in the open. The depth they see towards the foot of a wall is blurred over the edge of the floor, and of the few probes that reach such a corner they were the brightest.
 
 **What it does now.** A probe whose rays leave the world downwards (more than a fifth to a half of those that point below the horizon) counts for a five hundredth. Where no other probe is near, as on an island in the sky, all are weighed alike and nothing changes. In the cloud the strip falls from 0.5 to 0.01 cd/m2 with 0.005 by the path tracer; the mean error of the arcade, the aisle and the tree stays (0.43, 0.60, 0.65 stops).
+
+## 32. Patches of light in the air and on windscreens
+
+**The fault** (The Road, a game at night). Soft square patches hung in the haze around two lanterns, and green and red ones on the windscreen of a car, with every GI method. They jumped when the camera moved.
+
+**The cause**: the grid of section 24. A column looked up 32 single places of the picture, spread over half its height, and each counted as if the surface there filled half of all that is around the cell. A lantern's glass is a few hundred times brighter than the night and takes up a thousandth of the picture: the columns one of whose places fell on it were lit as by a glowing wall, their neighbors not at all. A patch is two columns wide, a blended cell of the grid. On the windscreen it was the road signs in the headlights and the lamps of the dashboard.
+
+**What it does now.** Nothing in the picture is left out, and everything counts as much as it is large:
+
+- *GI Volume Tiles* sums the whole picture up in 40 × 24 tiles, then in tiles of twice, four and eight times the size. A tile keeps two layers, what is near in it and what is far, with a smooth division between them: a post and the hill behind it do not become something halfway. A layer holds its average place, normal, received light and light given back, the average of the *logarithm* of the latter, and how much of the tile it takes up.
+- A column asks the picture once and without a gap: the 16 small tiles around it, then larger ones farther out (51 tiles of two layers).
+- What a cell gets from the surfaces' received light, and from what they *usually* give back (that average of the logarithm, which a lamp hardly moves), is weighted by the surfaces' area and nearness: the nearest decide.
+- What is brighter than usual, a lamp or a patch of sunlight, adds by its solid angle, exactly as much as it takes up of what is around the cell.
+- How much is known grows with the solid angle of what is seen, not with the distance to the nearest thing: a lamp post before the night sky says little about the air a few meters beside it.
+
+All of this changes evenly when something moves through the picture, so the grid needs no history.
+
+**Tried and left**: only reading a blurred picture (coarser mips for the places farther out). The light spreads, but the place it is counted at stays one texel of the depth buffer, now the lantern, now the sky behind it, and it flickers on.
+
+**Test**: `render_tests --lanterns-only` ([fog.md](fog.md#lanterns)). A pane before the lanterns: the brightest spot falls from 0.174 to 0.0004. `--gi-transparent-only`: in a room a matte card reads 0.012 as a transparent surface, 0.014 as an opaque one; in the open 0.185 and 0.189.
+
+**Cost**: independent of the resolution as before, about four times the lookups and three times the weights of section 24 (0.018 ms on an RTX 3070 then; not measured yet).
