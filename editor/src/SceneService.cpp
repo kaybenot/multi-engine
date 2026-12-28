@@ -1,5 +1,6 @@
 #include "SceneService.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -94,6 +95,19 @@ void SceneService::discardChanges() { edit_.resetHistory(); }
 
 // ============================================================================ recovery
 
+namespace {
+constexpr const char* kUnanswered = "scene.unanswered.json";
+
+// Of a scene, or of the newest cell of a streaming map.
+fs::file_time_type lastWritten(const fs::path& scene) {
+    std::error_code ec;
+    if (!fs::is_directory(scene, ec)) return fs::last_write_time(scene, ec);
+    fs::file_time_type newest = fs::file_time_type::min();
+    for (const auto& e : fs::directory_iterator(scene, ec)) newest = std::max(newest, e.last_write_time(ec));
+    return newest;
+}
+}  // namespace
+
 fs::path SceneService::recoveryFile() const {
     const Project* p = project();
     return p ? p->libraryDir() / "Recovery" / "scene.recovery.json" : fs::path();
@@ -113,42 +127,67 @@ void SceneService::autosave(float dt) {
     writeRecoveryCopy();
 }
 
-void SceneService::writeRecoveryCopy() noexcept {
+bool SceneService::writeRecoveryCopy(bool unused) noexcept {
     try {
-        if (!project() || !edit_.dirty()) return;
+        if (!project() || !edit_.dirty()) return true;
+        setRecoveryAside();
         std::error_code ec;
         fs::create_directories(recoveryFile().parent_path(), ec);
         json data{{"file", pathToUtf8(edit_.file())}, {"scene", edit_.save()}};
-        scene::writeJson(recoveryFile(), data);
+        if (unused) data["unused"] = true;
+        if (edit_.editingCells()) {  // of a streaming map: which ones, so that saving puts them back into their files
+            data["cells"] = {{"size", edit_.cellSize()}};
+            if (const CellRegion* r = edit_.cellRegion()) data["cells"]["region"] = {r->min.x, r->min.z, r->max.x, r->max.z};
+        }
+        return scene::writeJson(recoveryFile(), data);
     } catch (...) {
-        // best effort (this also runs from the crash handler)
+        return false;  // best effort (this also runs from the crash handler)
     }
+}
+
+// The question about an older copy was not answered yet (an AI assistant went on without it): it stays, under another name.
+void SceneService::setRecoveryAside() {
+    if (recoveryCandidate_.empty() || recoveryCandidate_ != recoveryFile()) return;
+    const fs::path aside = recoveryFile().parent_path() / kUnanswered;
+    std::error_code ec;
+    fs::rename(recoveryCandidate_, aside, ec);
+    if (!ec) recoveryCandidate_ = aside;
 }
 
 void SceneService::removeRecoveryCopy() {
     if (!project()) return;
+    setRecoveryAside();
     std::error_code ec;
     fs::remove(recoveryFile(), ec);
 }
 
-void SceneService::checkRecovery() {
+bool SceneService::checkRecovery(bool takeBack) {
     std::error_code ec;
     recoveryCandidate_.clear();
-    const fs::path file = recoveryFile();
-    if (file.empty() || !fs::exists(file, ec)) return;
+    recoveryUnused_ = false;
+    fs::path file = recoveryFile();
+    if (file.empty()) return false;
+    if (!fs::exists(file, ec)) file = file.parent_path() / kUnanswered;
+    if (!fs::exists(file, ec)) return false;
     json data;
     if (!scene::readJson(file, data) || !data.contains("scene")) {
         fs::remove(file, ec);
-        return;
+        return false;
     }
     // Only offer it for the scene that is open now (the startup scene, usually).
     fs::path scene = pathFromUtf8(data.value("file", std::string()));
-    if (scene != edit_.file()) {
-        if (!scene.empty() && fs::exists(scene, ec)) open(scene);
-        else if (!scene.empty()) return;
+    if (scene != edit_.file() || data.contains("cells")) {
+        if (!scene.empty() && fs::exists(scene, ec)) {
+            if (!data.contains("cells")) open(scene);
+        } else if (!scene.empty()) {
+            return false;
+        }
     }
     recoveryCandidate_ = file;
+    recoveryUnused_ = data.value("unused", false);
+    if (takeBack && recoveryUnused_ && (scene.empty() || lastWritten(scene) <= fs::last_write_time(file, ec)) && restoreRecovery()) return true;
     if (host_.ask) host_.ask(Prompt::Recovery);
+    return false;
 }
 
 bool SceneService::restoreRecovery() {
@@ -160,9 +199,22 @@ bool SceneService::restoreRecovery() {
         return false;
     }
     const fs::path file = pathFromUtf8(data.value("file", std::string()));
+    if (const auto cells = data.find("cells"); cells != data.end()) {  // of a streaming map: opened as such, then what was unsaved
+        const json at = cells->value("region", json());
+        std::optional<CellRegion> region;
+        if (at.is_array() && at.size() == 4) region = CellRegion{{at[0].get<int32_t>(), at[1].get<int32_t>()}, {at[2].get<int32_t>(), at[3].get<int32_t>()}};
+        if (!edit_.loadCells(file, cells->value("size", 256.0f), region ? &*region : nullptr, &error)) {
+            logError("{}", error);
+            recoveryCandidate_ = copy;
+            return false;
+        }
+        selection_.dropPrimary();
+    }
     edit_.load(data["scene"]);
     edit_.setFile(file);
     edit_.markChanged();  // restored but not saved yet
+    std::error_code ec;
+    if (copy != recoveryFile()) fs::rename(copy, recoveryFile(), ec);  // asked again only while it is not saved
     logInfo("{}", tr("Unsaved changes restored. Save the scene to keep them."));
     return true;
 }

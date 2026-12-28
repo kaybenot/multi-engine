@@ -26,6 +26,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/LongWork.h"
 #include "me/editor/Platform.h"
 #include "me/lightbaking/BakeScene.h"
 #include "me/lightprobes/LightProbeComponents.h"
@@ -81,6 +82,7 @@ public:
             std::string why;
             if (!start(next, &why)) ended(next, false, why);
         }
+        work_.running(busy() || !queue_.empty());
     }
     void onEvent(EditorEvent event) override {
         if (event == EditorEvent::SceneOpened) {
@@ -720,6 +722,7 @@ private:
     std::unique_ptr<raytracing::DistanceTracer> distances_;
     std::future<Built> building_;
     std::unique_ptr<ProbeBake> bake_;
+    LongWork work_{"Baking light probes"};
     std::deque<EntityId> queue_;
     std::unordered_map<EntityId, Report> reports_;
     std::unordered_map<uint64_t, BakeQuality> quality_;  // per file (0: volumes without one)

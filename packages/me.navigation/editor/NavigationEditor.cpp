@@ -29,6 +29,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
+#include "me/editor/LongWork.h"
 #include "me/editor/SceneTools.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
@@ -94,6 +95,7 @@ public:
     // ---------------------------------------------------------------- frame
     void update(float) override {
         finishBake();
+        work_.running(baking());
         const auto now = std::chrono::steady_clock::now();
         const NavigationSettings& settings = context_->projectSettings().get<NavigationSettings>();
         const bool overlay = showMesh();
@@ -668,6 +670,7 @@ private:
     std::vector<nav::DebugMesh> debug_;      // per agent type of display_
     std::string loadError_;
     std::unique_ptr<BakeJob> job_;
+    LongWork work_{"Baking the navigation mesh"};
     std::unique_ptr<HashJob> hashJob_;
     bool hashing_ = false;
     uint64_t lastFingerprint_ = 0;

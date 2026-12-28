@@ -86,7 +86,7 @@ Settings of a quality level are changed by its name: `project_settings_set` with
 
 ## Working in the background
 
-The assistant can work while you do something else: the bridge's tool `editor_start` (`Engine.Tools mcp`) starts an editor without a window, without taking the focus and without sound; the assistant reads the editor's state and UI as data and uses it with a virtual mouse. Details, taking the editor over and the limits: [Working with an AI assistant in the background](ai-in-background.md).
+The assistant can work while you do something else: the bridge's tool `editor_start` (`Engine.Tools mcp`) starts an editor without a window, without taking the focus and without sound; the assistant reads the editor's state and UI as data and uses it with a virtual mouse. An editor the assistant forgets closes itself. If you have the project open, the assistant works in your editor instead, and leaves it open. Details, taking the editor over and the limits: [Working with an AI assistant in the background](ai-in-background.md).
 
 ## Without the editor
 

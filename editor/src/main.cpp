@@ -1,12 +1,15 @@
 // Multi Engine editor.
 //   editor.exe [--project <folder>] [--open <file>] [--user-dir <folder>] [--validation] [--no-vsync]
 //              [--self-test undo|agent [--report <file.json>]]
-//              [--background [--background-size WxH] [--background-fps ACTIVE[:IDLE]] [--eco]] [--gpu=auto|integrated|discrete]
+//              [--background [--background-size WxH] [--background-fps ACTIVE[:IDLE]]
+//               [--background-quit IDLE[:DISCONNECTED]] [--eco]] [--gpu=auto|integrated|discrete]
 //   --background: for an AI assistant working while the user does something else (docs/design/agent-mode.md): the
 //   window is never shown or activated, frames are drawn offscreen (default 1920x1080), at most ACTIVE frames per
 //   second while something happens and IDLE while nothing does, below-normal process priority (--eco: also EcoQoS),
 //   play mode is silent and no native dialog, browser or Explorer window opens. Tools work as usual over MCP;
-//   editor_window shows the window on request.
+//   editor_window shows the window on request. Without use it closes itself: after IDLE minutes without a request of an
+//   assistant (default 10), or DISCONNECTED minutes after the last one disconnected (default 3); 0: never. Unsaved changes
+//   are kept and come back when the project is opened again.
 //   --user-dir: the per-user settings (preferences, themes, layout, MCP address) in this folder instead of
 //   %APPDATA%/MultiEngine/Editor (tests, a second editor with its own settings)
 //   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
@@ -116,6 +119,16 @@ int main(int argc, char** argv) {
             const int n = std::sscanf(argv[++i], "%d:%d", &active, &idle);
             if (n >= 1) options.activeFps = active;
             if (n == 2) options.idleFps = idle;
+        } else if (std::strcmp(argv[i], "--background-quit") == 0 && i + 1 < argc) {
+            double idle = 0, disconnected = 0;
+            const int n = std::sscanf(argv[++i], "%lf:%lf", &idle, &disconnected);
+            if (n < 1 || idle < 0 || disconnected < 0) {
+                logWarn("--background-quit {}: expected minutes, e.g. 10 or 10:3 (0: never)", argv[i]);
+            } else {
+                options.quitIdleMinutes = idle;
+                if (n == 2) options.quitDisconnectedMinutes = disconnected;
+                else if (idle == 0) options.quitDisconnectedMinutes = 0;  // "never" means never
+            }
         }
     }
     if (options.background) {

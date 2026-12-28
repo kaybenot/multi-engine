@@ -668,6 +668,16 @@ private:
     std::filesystem::path settingsFile_;
     bool quit_ = false;
     float quitAfter_ = 0.0f;  // editor_quit: closes after its answer has gone out
+    // The background's editor closes itself when no assistant uses it (AgentMode.cpp, UnusedEditor.h).
+    void updateUnused();
+    bool closeUnused(UnusedEditor::Close why);
+    void readQuitLimits();
+    bool keepRecovery_ = false;  // it does: the copies of what is unsaved stay for the next start
+    std::chrono::steady_clock::time_point unusedChecked_{}, quitLimitsRead_{};
+    nlohmann::json takenBack_;  // project_info: what such an editor had left unsaved and is back, unsaved
+    void checkRecovery();       // after a project was opened
+    // An assistant may close the user's own editor only when the user asked for it: throws a ToolError otherwise.
+    bool usersEditor() const;
 
     // tools (before the packages: destroyed after them)
     EditorToolRegistry tools_;

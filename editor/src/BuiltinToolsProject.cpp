@@ -420,6 +420,7 @@ void EditorApp::registerProjectTools() {
         .description =
             "Where things stand: the engine (version, folder, editorBuild: Debug or Release - a Debug editor is several times slower; "
             "engineRebuild: the result of the engine_rebuild that restarted this editor; engineUpdate: a newer release exists), "
+            "restoredUnsaved: files with unsaved changes from an editor that closed itself for want of use, back and still unsaved, "
             "the open project (name, folder, startup scene, maps, game type: multiplayer / singleplayer / both, "
             "start mode), the scene being edited (file, unsaved changes, "
             "entity count, selection), play mode, the C# script build, enabled packages and the game build. Call it first.",
@@ -433,6 +434,7 @@ void EditorApp::registerProjectTools() {
                 // the editor came back from engine_rebuild / Tools > Build Tools: how that build went
                 if (lastRebuild_.happened) out["engineRebuild"] = engineRebuildJson();
                 if (json update = engineUpdateJson(); !update.is_null()) out["engineUpdate"] = std::move(update);
+                if (projectOpen_ && takenBack_.is_array() && !takenBack_.empty()) out["restoredUnsaved"] = takenBack_;
                 out["editorLanguage"] = language();
                 if (!projectOpen_) {
                     out["projectOpen"] = false;
@@ -595,11 +597,18 @@ void EditorApp::registerProjectTools() {
         .title = "Close the editor",
         .description = "Closes the editor normally (like File > Exit): play mode stops, settings are saved and the next start shows "
                        "no 'did not close normally' recovery. Use it instead of killing the process, e.g. before rebuilding the engine. "
-                       "Unsaved changes (the scene, scripts open in the code editor, windows that edit a file) need unsaved = 'save' or 'discard'.",
-        .input = ToolSchema().choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+                       "Unsaved changes (the scene, scripts open in the code editor, windows that edit a file) need unsaved = 'save' or 'discard'. "
+                       "Close an editor you started when you are done with it. The user's own editor (on their screen) stays open: it closes only with "
+                       "userAsked = true, when the user asked you to close it.",
+        .input = ToolSchema()
+                     .choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"})
+                     .boolean("userAsked", "The user asked for their editor to be closed (needed only for an editor on their screen)"),
         .destructive = true,
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
+                if (usersEditor() && !args.boolean("userAsked", false))
+                    throw ToolError("This is the user's own editor (its window is on their screen): leave it open when you are done. Only when the user "
+                                    "asked you to close it, call again with userAsked = true.");
                 const std::string unsaved = args.string("unsaved", "fail");
                 const bool anyUnsaved = (projectOpen_ && edit_.dirty()) || codeEditor_.hasUnsaved() || !AssetDocument::allUnsaved().empty();
                 saveOrDiscardBeforeQuit(unsaved);

@@ -330,6 +330,39 @@ of one core used by the editor process (`TotalProcessorTime`), FPS and times fro
   argument comparison at startup). The engine has no separate "development build" variant today; when one exists, the channel
   should move there only (open issues).
 
+## 7b. Editors nobody uses any more
+
+Assistants often leave an editor running in the background and forget it. It holds the project's lock, memory and graphics memory, blocks
+`engine_rebuild`, and with play mode left on it draws `activeFps` frames per second for as long as the computer runs.
+
+**Decision**: a background editor closes itself after 10 minutes without a request, or 3 minutes after every client has gone.
+Looked at and not enough on their own:
+
+- *Telling assistants to call `editor_quit`* (tool texts, instructions, prompt): done as well, but forgetting is the problem.
+- *Closing with the process that started it* (the bridge): one editor serves several sessions, `Engine.Tools editor start` ends at once, and
+  a session that forgot its editor often stays open for days.
+- *Closing on disconnect only*: the same open sessions; and a client without a notification stream never tells that it is gone.
+
+How it works:
+
+- `UnusedEditor` (no dependencies, tested) counts the seconds between frames, at most 2 per frame, so neither a long import nor a sleeping
+  computer counts as time without use. `EditorApp::updateUnused` feeds it. Only `--background` with the window hidden.
+- Use is `McpServer::requests()`: tool calls, documents, prompts, a new connection. Pings and list requests are not: clients send them by
+  themselves. Pending calls, builds, package installation and the shader warm-up hold the clock. Play mode does not.
+- Bakes run inside packages. A package tells the editor with `LongWork` (`me/editor/LongWork.h`), an object outside the package ABI's virtual
+  functions; its work is also a task in `editor_state` and for `editor_wait`.
+- `McpServer::everyoneLeft()`: sessions ended (DELETE; the bridge sends it when its input closes) or their event stream ended, noticed within
+  20 s by the keep-alive. A session that never opened a stream counts as present, so only the longer limit applies to it.
+- The limits come from the user's own settings, not from the copy in the agent's folder, and are read again while it runs.
+- Unsaved changes go through the recovery copies (scene, document windows, and now scripts of the code editor and the open cells of a
+  streaming map), marked `unused`. If one cannot be kept, the editor stays open. The next background editor puts them back without a
+  question when no file is newer; otherwise, and in the user's editor, it is the usual question. An assistant may never see that question: a
+  copy it is about is set aside (`*.unanswered.json`), not overwritten.
+- `editor_quit` refuses to close the user's editor (normal mode, or a background editor on screen) without `userAsked`, `engine_rebuild` refuses
+  to discard its changes, and an assistant's click on File > Exit does nothing there.
+
+Not covered: an editor started with a window (`editor.exe` without `--background`) looks the same as the user's.
+
 ## 8. Open issues
 
 - **WebGPU without offscreen.** `WindowBackend::setOffscreen` exists only in the Vulkan backend. A game client on WebGPU with

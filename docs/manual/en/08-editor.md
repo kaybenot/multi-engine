@@ -192,7 +192,7 @@ Windows that only show or run things (Console, Game view, Network, Events, Insta
 
 **Unsaved changes.** Quitting, opening, creating or closing a project, rebuilding the editor and disabling or removing a package ask first when the scene, a script or a document window (a shader graph, an animator, a UI document, an animation, an audio event, ...) has changes that are not saved: **Save all**, **Don't save** or **Cancel**. A game build asks too, because it is made from the files on disk.
 
-**After a crash** the editor offers the unsaved changes back when the project opens: the scene's and those of the document windows. **Restore** opens the files with the changes, still unsaved (Ctrl+Z goes back to what is on disk). How often the copies are made: Edit → Preferences → **Recovery copy of unsaved changes** (they are in `Library/Recovery`).
+**After a crash** the editor offers the unsaved changes back when the project opens: the scene's and those of the document windows and scripts in the code editor. **Restore** opens the files with the changes, still unsaved (Ctrl+Z goes back to what is on disk). How often the copies are made: Edit → Preferences → **Recovery copy of unsaved changes** (they are in `Library/Recovery`).
 
 ## Themes
 

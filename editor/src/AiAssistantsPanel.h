@@ -17,7 +17,8 @@ namespace me::editor {
 
 class EditorToolRegistry;
 
-// The MCP options in the editor settings (enabled, port, readOnly, disabledTools, the background's frame rates).
+// The MCP options in the editor settings (enabled, port, readOnly, disabledTools, the background's frame rates and
+// when it closes itself).
 nlohmann::json& mcpSettings(EditorSettings& settings);
 
 class AiAssistantsPanel final : public Panel {

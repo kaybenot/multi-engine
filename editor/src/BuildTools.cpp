@@ -13,6 +13,7 @@
 // scripts/build-package.bat find them, so "found" here means those scripts will work.
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <fstream>
 
 #include <imgui.h>
@@ -179,6 +180,8 @@ void EditorApp::rebuildEngine(const std::string& config) {
     if (projectOpen_) args += " --project " + quoted(project_.root);
     // an assistant's editor in the background comes back the same way: no window, its own user folder
     if (options_.background) args += " --background --user-dir " + quoted(options_.userDir);
+    if (options_.background && options_.quitIdleMinutes >= 0)
+        args += std::format(" --background-quit {:g}:{:g}", options_.quitIdleMinutes, agent_.quitLimits.disconnected);
     {
         std::ofstream out(script, std::ios::binary | std::ios::trunc);
         out << "@echo off\r\n"
@@ -227,6 +230,8 @@ void EditorApp::rebuildEngine(const std::string& config) {
     std::string args;
     if (projectOpen_) args += " --project " + quoted(project_.root);
     if (options_.background) args += " --background --user-dir " + quoted(options_.userDir);
+    if (options_.background && options_.quitIdleMinutes >= 0)
+        args += std::format(" --background-quit {:g}:{:g}", options_.quitIdleMinutes, agent_.quitLimits.disconnected);
     {
         std::ofstream out(script, std::ios::binary | std::ios::trunc);
         out << "#!/usr/bin/env bash\n"
@@ -449,7 +454,8 @@ void EditorApp::registerBuildTools() {
             "Only the engine: the game's C# is scripts_build, C++ of project packages packages_build.",
         .input = ToolSchema()
                      .choice("config", "Release or Debug (default: the configuration of this editor)", {"Release", "Debug"})
-                     .choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"}),
+                     .choice("unsaved", "If there are unsaved changes: 'fail' (default), 'save' or 'discard'", {"fail", "save", "discard"})
+                     .boolean("userAsked", "The user agreed to 'discard' (needed only for an editor on their screen)"),
         .destructive = true,
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
@@ -458,6 +464,9 @@ void EditorApp::registerBuildTools() {
                 checkBuildEnvironment();
                 if (const std::string blocker = engineRebuildBlocker(); !blocker.empty()) throw ToolError(blocker);
                 if (build_.anyRunning()) throw ToolError("A build is running (scripts, the game or packages): wait for it (editor_wait until = tasksDone).");
+                if (usersEditor() && args.string("unsaved", "fail") == "discard" && !args.boolean("userAsked", false))
+                    throw ToolError("This is the user's own editor: its unsaved changes may be theirs. Use unsaved = 'save', or userAsked = true when the "
+                                    "user agreed to lose them.");
                 saveOrDiscardBeforeQuit(args.string("unsaved", "fail"));
                 rebuildEngine(config);
                 return ToolResult::json({{"restarting", true},

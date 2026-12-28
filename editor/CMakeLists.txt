@@ -14,6 +14,7 @@ add_library(me_editor SHARED
     src/EngineUpdate.cpp
     src/EngineUpdateUi.cpp
     src/AgentService.cpp
+    src/UnusedEditor.cpp
     src/EditorTask.cpp
     src/Undo.cpp
     src/EditorUndo.cpp

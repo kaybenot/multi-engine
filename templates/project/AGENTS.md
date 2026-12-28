@@ -1,8 +1,8 @@
 # {{NAME}}: notes for AI assistants
 
-{{GAME_INTRO}}, gameplay only in C# (namespace `{{NAMESPACE}}`). The Multi Engine editor is an MCP server (`multi-engine`, see `.mcp.json`): keep it
-open with this project and make scene, asset and settings changes through its tools, so undo, asset ids and
-compilation stay right.
+{{GAME_INTRO}}, gameplay only in C# (namespace `{{NAMESPACE}}`). The Multi Engine editor is an MCP server (`multi-engine`, see `.mcp.json`): work
+with this project open in it and make scene, asset and settings changes through its tools, so undo, asset ids and
+compilation stay right. Close an editor you started with `editor_quit` when you are done; leave the user's own open.
 
 <!-- multi-engine:generated:begin -->
 <!-- The Multi Engine editor fills this part when the project is opened (engine, game type, packages). -->

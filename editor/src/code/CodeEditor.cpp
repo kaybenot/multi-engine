@@ -192,6 +192,28 @@ bool CodeEditor::saveAll() {
     return ok;
 }
 
+std::vector<fs::path> CodeEditor::unsavedFiles() const {
+    std::vector<fs::path> files;
+    for (const OpenDoc& d : docs_)
+        if (d.doc->dirty()) files.push_back(d.doc->path());
+    return files;
+}
+
+std::string CodeEditor::textOf(const fs::path& file) const {
+    const int index = findIndex(file);
+    return index < 0 ? std::string() : docs_[static_cast<size_t>(index)].doc->text();
+}
+
+bool CodeEditor::restoreText(const fs::path& file, const std::string& text) {
+    if (!open(file)) return false;
+    OpenDoc& d = *active();
+    d.doc->beginEdit(selection(d));
+    d.doc->replace({{0, 0}, d.doc->endPos()}, text);
+    setCursor(d, {0, 0}, false);
+    d.doc->endEdit(selection(d));
+    return true;
+}
+
 void CodeEditor::runOrAskToSave(std::function<void()> action) {
     if (!hasUnsaved()) {
         action();

@@ -27,6 +27,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/LongWork.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
@@ -103,6 +104,7 @@ public:
             if (!start(&why)) summary_ = why;
         }
         if (bake_ && bake_->update()) finish();
+        work_.running(bake_ != nullptr);
     }
 
     void onEvent(EditorEvent event) override {
@@ -524,6 +526,7 @@ private:
     LightmapBakeSettings settings_, bakedSettings_;
     std::unique_ptr<raytracing::PathTracer> tracer_;
     std::unique_ptr<lightmaps::LightmapBake> bake_;
+    LongWork work_{"Baking lightmaps"};
     bool broughtDenoiser_ = false;
     std::vector<ToolReply> waiting_;  // MCP calls waiting for the bake
     bool wanted_ = false;

@@ -49,6 +49,7 @@
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/LongWork.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
@@ -116,6 +117,7 @@ public:
         if (!context_->windowOpen("AudioDesigner")) designer_.silence();
         if (!context_->windowOpen("SoundGraph")) soundGraph_.stopPreview();
         finishProbeBake();
+        work_.running(bake_ != nullptr);
         if (!engine.frameDriven()) engine.update();  // (the editor's frame does it once: the package's FrameHooks)
     }
 
@@ -1781,6 +1783,7 @@ private:
     bool settingsLoaded_ = false;
     // a bake of AcousticProbes on its worker thread
     std::unique_ptr<ProbeBake> bake_;
+    LongWork work_{"Baking acoustic probes"};
     std::string probeBakeMessage_;
     GroundState ground_;
     double nextGroundCheck_ = 0.0;
