@@ -941,12 +941,19 @@ void testGroups(Stage& s) {
     s.renderer.setQuality(s.quality);
     const char* names[] = {"still", "moved, after 2 frames", "moved", "gone, after 2 frames", "gone", "back, after 2 frames", "back again", "a ball, after 2 frames", "a ball"};
     for (size_t i = 0; i < seen[0].size(); ++i) {
-        const float off = apart(blocksOf(seen[1][i]), blocksOf(seen[0][i])), level = Stage::mean(seen[1][i]) / Stage::mean(seen[0][i]);
+        const auto with = blocksOf(seen[1][i]), without = blocksOf(seen[0][i]);
+        const float off = apart(with, without), level = Stage::mean(seen[1][i]) / Stage::mean(seen[0][i]);
+        // (an object at its old place shows in the few blocks it shades)
+        std::vector<float> each(with.size());
+        for (size_t b = 0; b < each.size(); ++b) each[b] = std::abs(with[b] - without[b]) / std::max(without[b], 1e-6f);
+        std::sort(each.begin(), each.end());
+        const float worst = each[each.size() * 99 / 100];
         s.save("groups_" + std::to_string(i), seen[1][i]);
         s.save("alone_" + std::to_string(i), seen[0][i]);
-        std::printf("  %-22s blocks differ by %.2f %%, the whole picture is %.3f of it\n", names[i], static_cast<double>(off * 100.0f), static_cast<double>(level));
+        std::printf("  %-22s blocks differ by %.2f %%, a hundredth by more than %.1f %%, the whole picture is %.3f of it\n", names[i], static_cast<double>(off * 100.0f), static_cast<double>(worst * 100.0f), static_cast<double>(level));
         // (the surface cache still gains about 1 % over a thousand frames, with groups in neither round too)
         CHECK(off < 0.02f && std::abs(level - 1.0f) < (g_way == Way::SurfaceCache ? 0.02f : 0.01f));
+        CHECK(worst < 0.08f);  // (13 % when the rays' scene is not built again for another mesh)
     }
 }
 
