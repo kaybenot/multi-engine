@@ -12,6 +12,7 @@ constexpr float kAlongJoin = 0.25f;   // of the carrier's way in a frame: someth
 constexpr float kAlongStay = 0.5f;    // and stays with it up to this
 constexpr float kSlack = 1.2f;        // m/s besides, for what belongs to it: a hand on the wheel, a door that opens
 constexpr float kBeside = 0.5f;       // m around what is in it already
+constexpr float kFastest = 100.0f;    // m/s besides twice its own size in a frame: what goes farther did not drive there, it was put there
 constexpr uint32_t kYoung = 30;       // frames (Carrier::young)
 constexpr uint32_t kForget = 120;     // frames without any of its members
 constexpr uint32_t kRests = 300;      // frames without moving, after which another may take its place
@@ -20,6 +21,12 @@ float halfDiagonal(const LiveCarriers::Body& b) { return std::sqrt(lengthSq(b.hi
 Vec3 middle(const LiveCarriers::Body& b) { return (b.low + b.high) * 0.5f; }
 Vec3 lower(Vec3 a, Vec3 b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
 Vec3 upper(Vec3 a, Vec3 b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
+
+// Whether it was put somewhere else: another scene, a car that starts anew.
+bool jumped(const LiveCarriers::Body& b, float dt) {
+    const float most = 4.0f * halfDiagonal(b) + kFastest * dt;
+    return lengthSq(b.now.place(middle(b)) - b.before.place(middle(b))) > most * most;
+}
 
 // The corners of a body's box, in another space.
 void boxIn(const LiveCarriers::Pose& to, const LiveCarriers::Body& b, Vec3& low, Vec3& high) {
@@ -71,7 +78,7 @@ void LiveCarriers::clear() {
     ++version_;
 }
 
-void LiveCarriers::update(std::span<const Body> bodies, float deltaTime) {
+void LiveCarriers::update(std::span<const Body> bodies, float deltaTime, bool cut) {
     const float dt = std::clamp(deltaTime, 0.001f, 0.25f);
     // --- where the carriers are now: with the largest of what is in them
     const Body* leaders[kCount] = {};
@@ -93,6 +100,13 @@ void LiveCarriers::update(std::span<const Body> bodies, float deltaTime) {
         c.shown.moves = false;
         if (!leaders[i]) {
             ++c.lost;
+            continue;
+        }
+        if (jumped(*leaders[i], dt)) {
+            std::erase_if(members_, [&](const auto& m) { return m.second == i + 1; });
+            c = State{};
+            leaders[i] = nullptr;
+            ++version_;
             continue;
         }
         c.lost = 0;
@@ -184,7 +198,8 @@ void LiveCarriers::update(std::span<const Body> bodies, float deltaTime) {
         if (carriers_[i].shown.id != 0 && leaders[i]) join(i);
     // the largest first: a car, before what lies in it
     std::sort(free_.begin(), free_.end(), [&](uint32_t a, uint32_t b) { return halfDiagonal(bodies[a]) > halfDiagonal(bodies[b]); });
-    while (!free_.empty()) {
+    std::erase_if(free_, [&](uint32_t n) { return jumped(bodies[n], dt); });
+    while (!free_.empty() && !cut) {
         const Body& b = bodies[free_.front()];
         const float worth = halfDiagonal(b) / (b.distance + 1.0f);
         if (halfDiagonal(b) < kSmallest) break;
