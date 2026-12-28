@@ -37,6 +37,7 @@ struct TransportStats {
 struct TransportReach {
     std::string publicAddress;  // "203.0.113.5:7777": the address the internet sees this server at
     std::string joinCode;       // the code friends join with through the rendezvous service ("K7QM2X")
+    std::string platformAddress;  // over the network of a platform both are signed in to ("steam:76561197960287930", TransportProvider.h)
 };
 
 // The only thing the engine knows about networking. Implementations:

@@ -1,0 +1,17 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "A player who presses Join on a platform is connected at once, unless the game's code holds the request (Joining.Request).": "Gracz, który kliknie Dołącz na platformie, łączy się od razu, chyba że kod gry zatrzyma prośbę (Joining.Request).",
+    "Also in the editor": "Także w edytorze",
+    "Friends may get a numeric address when nothing better is known (Steam, a join code, a server with a name). It tells them where the host lives.": "Znajomi mogą dostać adres liczbowy, gdy nie ma nic lepszego (Steam, kod dołączenia, serwer z nazwą). Taki adres zdradza, skąd łączy się host.",
+    "Join automatically": "Dołączaj od razu",
+    "Share IP addresses": "Udostępniaj adresy IP",
+    "Status and Joining": "Status i dołączanie",
+    "Status and Joining Friends": "Status i dołączanie do znajomych",
+    "The first test client of play mode shows its status and takes invitations, like the built game.": "Pierwszy klient testowy trybu gry pokazuje status i przyjmuje zaproszenia, jak zbudowana gra.",
+    "What friends see on Steam and Discord, and how they join. The game sets its status with Presence.Set.": "Co znajomi widzą na Steamie i Discordzie i jak dołączają. Gra ustawia swój status przez Presence.Set.",
+    "What platforms such as Steam and Discord share: the status a game sets once and every platform shows (Presence), the address friends join with, and one way to handle a friend who presses Join or accepts an invitation (Joining). It shows nothing by itself: add the Steam or Discord package.": "To, co wspólne dla platform takich jak Steam i Discord: status, który gra ustawia raz, a każda platforma pokazuje (Presence), adres, pod którym dołączają znajomi, i jeden sposób obsługi znajomego, który klika Dołącz albo przyjmuje zaproszenie (Joining). Sama niczego nie pokazuje: dodaj paczkę Steam albo Discord."
+  }
+}

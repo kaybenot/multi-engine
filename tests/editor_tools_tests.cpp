@@ -2071,7 +2071,8 @@ void testEngineFeatureLists() {
         }
         static const std::regex registration("add<(\\w+)>\\(k\\w+Name");
         std::set<std::string> added;
-        for (const auto& src : fs::recursive_directory_iterator(entry.path() / "src")) {
+        std::error_code noSources;  // a package of C# only
+        for (const auto& src : fs::recursive_directory_iterator(entry.path() / "src", noSources)) {
             if (src.path().extension() != ".cpp") continue;
             const std::string text = readSource(src.path());
             for (std::sregex_iterator it(text.begin(), text.end(), registration), end; it != end; ++it) added.insert((*it)[1]);
@@ -2090,6 +2091,14 @@ void testEngineFeatureLists() {
     }
     CHECK(features.size() > 50);
 
+    // a setting of a C# page (ProjectSettingsPage): the page and the key are in the C#
+    const auto managedSetting = [&](const std::string& path) {
+        const size_t dot = path.find('.');
+        const std::string section = path.substr(0, dot), key = dot == std::string::npos ? "" : path.substr(dot + 1);
+        return !key.empty() && managed.find('"' + key + '"') != std::string::npos &&
+               (managed.find("ProjectSettingsPage(\"" + section + "\")") != std::string::npos || managed.find("Section = \"" + section + "\")") != std::string::npos);
+    };
+
     // what a feature names exists
     static const std::regex word("\\w+");
     for (const EngineFeature& f : features) {
@@ -2097,7 +2106,7 @@ void testEngineFeatureLists() {
         for (const auto& [path, wanted] : f.on.items()) paths.push_back(path);
         if (!f.choice.empty()) paths.push_back(f.choice);
         for (const std::string& p : paths)
-            if (featureSetting(settings, p).is_null()) problems.push_back(f.id + ": no setting " + p);
+            if (featureSetting(settings, p).is_null() && !managedSetting(p)) problems.push_back(f.id + ": no setting " + p);
         for (const std::string& e : f.effects)
             if ((e.find('.') == std::string::npos ? findEnvironmentEffect(e) : findEnvironmentParam(e)) < 0) problems.push_back(f.id + ": no volume effect " + e);
         for (const std::string& c : f.components)

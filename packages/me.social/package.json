@@ -1,0 +1,23 @@
+{
+  "id": "me.social",
+  "displayName": "Status and Joining Friends",
+  "version": "0.1.0",
+  "engine": "0.10.0",
+  "category": "Networking",
+  "description": "What platforms such as Steam and Discord share: the status a game sets once and every platform shows (Presence), the address friends join with, and one way to handle a friend who presses Join or accepts an invitation (Joining). It shows nothing by itself: add the Steam or Discord package.",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.scripting.dotnet": "^0.4.0",
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": [
+    "server",
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "managed": [
+    "MultiEngine.Social"
+  ]
+}

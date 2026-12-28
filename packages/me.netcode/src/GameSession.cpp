@@ -192,6 +192,17 @@ bool GameSession::openToNetwork(uint16_t port, std::string* error) {
     if (local_->openToNetworkActive()) return true;
     std::string why;
     auto listener = setup_.listenRemote(port, &why);
+    std::vector<std::unique_ptr<ITransport>> parts;
+    for (ITransportProvider* provider : setup_.transportProviders) {
+        std::string reason;
+        if (auto part = provider->listen(setup_.providerListen, &reason)) parts.push_back(std::move(part));
+        else if (!reason.empty()) logWarn("local game: friends cannot join over {}: {}", provider->scheme(), reason);
+    }
+    if (!parts.empty()) {
+        if (!listener) logWarn("local game: friends can join only over {}: {}", setup_.transportProviders.front()->scheme(), why);
+        parts.insert(parts.begin(), std::move(listener));
+        listener = mergeServerTransports(std::move(parts));
+    }
     if (!listener) {
         if (error) *error = why.empty() ? std::string("cannot listen on the network") : why;
         return false;
@@ -409,6 +420,8 @@ void GameSession::stopLocal() {
 
 std::unique_ptr<ITransport> GameSession::openTransport(std::string* error) {
     if (mode_ == SessionMode::Local && local_) return local_->connect();
+    if (ITransportProvider* provider = mode_ == SessionMode::Remote ? transportProviderFor(setup_.transportProviders, address_) : nullptr)
+        return provider->connect(address_, error);
     if (mode_ == SessionMode::Remote && setup_.connectRemote) return setup_.connectRemote(address_, error);
     if (error) *error = "nowhere to connect";
     return nullptr;

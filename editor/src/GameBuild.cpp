@@ -783,18 +783,19 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             return false;
         }
         const uint32_t context = client ? (localServer ? kContextServer | kContextClient : kContextClient) : kContextServer;
-        if (web) {  // the native part is linked into the page: only the C# of the packages that run in a browser
+        if (web) {  // the native part is linked into the page: only the packages' C#, also of those that do nothing in a
+                    // browser (me.steam), because the game's code may name their types
             int assemblies = 0;
             for (const std::string& id : modules) {
                 const PackageManifest* m = PackageCatalog::instance().find(id);
-                if (!m || !(m->contexts & context) || !m->runsOn("web")) continue;
+                if (!m || !(m->contexts & context)) continue;
                 for (const std::string& name : m->managed) {
                     const int n = copyAssembly(m->source == PackageSource::Project ? m->folder / "Plugins" / "Managed" : in.engineManagedDir, name, managed, error);
                     if (n < 0) return false;
                     assemblies += n > 0;
                 }
             }
-            log("build:   " + std::to_string(assemblies) + " package C# assemblies (packages that run in a browser)");
+            log("build:   " + std::to_string(assemblies) + " package C# assemblies");
         } else if (!copyPackages(in, binDir, modules, context, side.dir, log, error)) {
             return false;
         }
@@ -846,6 +847,31 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             for (const nlohmann::json& f : answer.value("files", nlohmann::json::array())) {
                 if (!copyFile(pathFromUtf8(f.value("from", std::string())), side.dir / pathFromUtf8(f.value("to", std::string())), error)) return false;
                 log("build:   " + f.value("to", std::string()) + " (" + f.value("why", std::string("sign-in")) + ")");
+            }
+        }
+        // Other packages may do the same (HandleRequest in C#, op "build.side"): files beside the game (me.steam: Steam's
+        // library), their settings as this side gets them, warnings. An answer without "build.side": not about a build.
+        if (in.packageRequest) {
+            for (const std::string& id : modules) {
+                const PackageManifest* m = PackageCatalog::instance().find(id);
+                if (id == "me.auth" || !m || m->managed.empty() || !m->runsOn(platformFamily(in.platform))) continue;
+                const nlohmann::json answer = nlohmann::json::parse(
+                    in.packageRequest(id, nlohmann::json{{"op", "build.side"}, {"side", side.label}, {"platform", platformInfo(in.platform).folder}}.dump()),
+                    nullptr, false);
+                if (!answer.is_object() || !answer.contains("build.side")) continue;
+                if (!answer.value("ok", true)) {
+                    if (error) *error = m->displayName + ": " + answer.value("error", std::string("no answer"));
+                    return false;
+                }
+                if (answer.contains("sections") && answer["sections"].is_object())
+                    for (const auto& [name, section] : answer["sections"].items()) sideConfig.settings.section(name) = section;
+                for (const nlohmann::json& f : answer.value("files", nlohmann::json::array())) {
+                    const fs::path to = pathFromUtf8(f.value("to", std::string()));
+                    if (!copyFile(pathFromUtf8(f.value("from", std::string())), side.dir / to, error)) return false;
+                    log("build:   " + pathToUtf8(to) + " (" + f.value("why", m->displayName) + ")");
+                }
+                for (const nlohmann::json& w : answer.value("warnings", nlohmann::json::array()))
+                    if (w.is_string()) log("build:   warning: " + w.get<std::string>());
             }
         }
         // Settings pages of the game's C# editor code (ProjectSettingsPage): the client's copy of their sections without

@@ -18,6 +18,7 @@ Multi Engine is a client-server engine for multiplayer games (all the way to MMO
 ├──────────── packages (packages/, .dll libraries) ──────────┤
 │ me.netcode: replication, AOI, RPC, prediction, play mode   │
 │ me.net.enet (UDP) · me.net.websocket (browsers) ·          │
+│ me.steam · me.discord · me.social (status, joining) ·      │
 │ me.scripting.dotnet (.NET, NativeApi)                      │
 │ me.physics (Jolt) · me.rendering (data) · me.graphics      │
 │ (Vulkan, render graph) · me.render.universal (forward+,    │
@@ -701,6 +702,9 @@ The engine is a small **core** (`core/`, the `me.core` library: the world and co
 | `me.netcode` | server, client, editor | replication with AOI, RPC, prediction, in-memory network, play session; network time, an input stream with exact times, prediction of your own components, high-fidelity groups with history and view levels, elastic hit-stop, input limits and validators, player telemetry | (in the C# core: `Net`, `[Sync]`, `[ServerRpc]`, `NetTime`, `Inputs`, `NetGroups`, `History`, `NetTelemetry`) |
 | `me.net.enet` | server, client | UDP transport (ENet) for builds, encrypted (X25519, XChaCha20-Poly1305, a server key clients can check) | |
 | `me.net.websocket` | server, client | WebSocket transport: Web builds join dedicated servers, which listen for browsers beside UDP (same encryption) | |
+| `me.social` | client, editor | the status friends see on Steam and Discord (`Presence`) and joining a friend's game from there (`Joining`), one API for every platform | `MultiEngine.Social` |
+| `me.steam` | client, editor | Steam: status and Join game, invitations, co-op over Steam's network, friends, achievements, statistics, the overlay (off by default; the developer provides the Steamworks SDK) | `MultiEngine.Steam` |
+| `me.discord` | client, editor | the game's status on the player's Discord profile with a Join button (off by default; nothing to download) | `MultiEngine.Discord` |
 | `me.scripting.dotnet` | everywhere | .NET hosting, the ABI with C# (`NativeApi.h`), package assemblies | |
 | `me.physics` | everywhere | Jolt: `Collider` (box, sphere, capsule, cylinder, cone, convex hull, mesh, plane; several on one body), `RigidBody` (continuous collision detection, locked axes, forces), `PhysicsSurface` (belts, one-way platforms), `CharacterController`, `Joint` (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths), `Spline` curves, `Vehicle`s, zones (`TriggerEntered` / `TriggerExited`), collision events, collision layers, queries (raycast, casts and overlaps of any shape, first hit or all), movement prediction; editor tools | `MultiEngine.Physics` |
 | `me.softbody` | everywhere | cloth, ropes, jelly and balloons on Jolt's soft bodies: the `SoftBody` component (a sheet, a rope or the entity's model), held by entities, bones or painted points; capes that lie on a character; `Wind`; simulated on clients for looks or on the server as a part of the game | `MultiEngine.SoftBody` |

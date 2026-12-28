@@ -96,7 +96,8 @@ json effectParams(const std::vector<std::string>& effects) {
 }
 
 bool matches(const json& value, const json& wanted) {
-    if (wanted.is_object() && wanted.contains("not")) return value != wanted["not"];
+    // (a setting of a C# page that nobody has set yet is not in the project: null, so its default)
+    if (wanted.is_object() && wanted.contains("not")) return !value.is_null() && value != wanted["not"];
     if (wanted.is_array()) return std::find(wanted.begin(), wanted.end(), value) != wanted.end();
     return value == wanted;
 }

@@ -1,0 +1,23 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Address": "Adres",
+    "Application id": "Id aplikacji",
+    "Discord": "Discord",
+    "Discord Status": "Status na Discordzie",
+    "Discord starts the game": "Discord uruchamia grę",
+    "Join also works when the game is not running. The game registers itself for the player's account on Windows and Linux.": "Dołącz działa też, gdy gra nie jest włączona. Gra rejestruje się na koncie gracza w Windows i Linuksie.",
+    "Label": "Napis",
+    "Links": "Linki",
+    "Picture": "Obrazek",
+    "Picture text": "Tekst obrazka",
+    "Shown over the picture.": "Pokazywany po najechaniu na obrazek.",
+    "Shows what the player does in the game on their Discord profile (Presence of me.social), with a Join button when friends can join their game or server, requests to join, and starting the game from Discord. It talks to the Discord app on the player's computer: nothing to download, no sign-in. Without Discord the game runs as always.": "Pokazuje na profilu Discord, co gracz robi w grze (Presence z me.social), z przyciskiem Dołącz, gdy znajomi mogą wejść do jego gry albo na serwer, z prośbami o dołączenie i uruchamianiem gry z Discorda. Rozmawia z aplikacją Discord na komputerze gracza: nic do pobrania, bez logowania. Bez Discorda gra działa jak zawsze.",
+    "The big picture: the name of an art asset of the application (Rich Presence > Art Assets) or an https address. A status of the game can have its own.": "Duży obrazek: nazwa grafiki aplikacji (Rich Presence > Art Assets) albo adres https. Status ustawiany przez grę może mieć własny.",
+    "The game's status on the player's Discord profile. Create an application on discord.com/developers: its name is what Discord shows as the game.": "Status gry na profilu Discord gracza. Utwórz aplikację na discord.com/developers: jej nazwę Discord pokazuje jako nazwę gry.",
+    "The number under General Information. Nothing is shown without it.": "Liczba z zakładki General Information. Bez niej nic nie jest pokazywane.",
+    "Up to two buttons under the status, shown while nobody can join (Discord does not show both).": "Do dwóch przycisków pod statusem, widocznych, gdy nikt nie może dołączyć (Discord nie pokazuje jednego i drugiego)."
+  }
+}

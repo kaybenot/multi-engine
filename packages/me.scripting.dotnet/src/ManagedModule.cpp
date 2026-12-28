@@ -387,9 +387,14 @@ const abi::NativeApi& nativeApi() {
         };
         a.sessionNetworkReach = [](void* c, int32_t what, char* buffer, uint32_t capacity) -> uint32_t {
             const ISessionControl* session = sessionControl();
+            if (!session) return 0;
+            const ClientHost& client = *static_cast<ClientHost*>(c);
             TransportReach reach;
-            if (!session || !session->networkReach(*static_cast<ClientHost*>(c), reach)) return 0;
-            const std::string& text = what == 0 ? reach.publicAddress : what == 1 ? reach.joinCode : std::string();
+            std::string text;
+            if (what == 3) text = session->connectedAddress(client);
+            else if (what == 4) text = std::to_string(session->networkPlayers(client));
+            else if (session->networkReach(client, reach))
+                text = what == 0 ? reach.publicAddress : what == 1 ? reach.joinCode : what == 2 ? reach.platformAddress : std::string();
             if (buffer && capacity) std::snprintf(buffer, capacity, "%s", text.c_str());
             return static_cast<uint32_t>(text.size());
         };

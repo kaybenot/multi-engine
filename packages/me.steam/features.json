@@ -1,0 +1,37 @@
+{
+  "features": [
+    {
+      "id": "steam",
+      "name": "Steam",
+      "area": "Multiplayer",
+      "what": "Status and Join game in the friends list, invitations, the overlay, DLC.",
+      "when": "Games on Steam; needs an app id and the Steamworks SDK (480 for trying).",
+      "cost": "None.",
+      "on": { "Steam.appId": { "not": 0 } },
+      "code": ["Steam.", "SteamFriends."],
+      "settings": ["Steam.appId", "Steam.sdkPath", "Steam.displayToken", "Steam.restartThroughSteam"],
+      "docs": ["packages/me.steam/index"]
+    },
+    {
+      "id": "steamNetworking",
+      "name": "Playing over Steam's network",
+      "area": "Multiplayer",
+      "what": "Friends join a player's game over Steam: no open port, the host's address stays hidden.",
+      "when": "Co-op with a host on Steam.",
+      "cost": "None for the game; a relayed connection can add delay.",
+      "settings": ["Steam.networking", "Steam.friendsOnly"],
+      "code": ["Session.OpenToNetwork"],
+      "docs": ["packages/me.steam/index"]
+    },
+    {
+      "id": "steamAchievements",
+      "name": "Steam achievements and statistics",
+      "area": "Gameplay",
+      "what": "Unlocking achievements and keeping statistics that are set up on the partner site.",
+      "when": "Games on Steam.",
+      "cost": "None.",
+      "code": ["SteamAchievements.", "SteamStats."],
+      "docs": ["packages/me.steam/index"]
+    }
+  ]
+}

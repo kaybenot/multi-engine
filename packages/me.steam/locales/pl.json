@@ -1,0 +1,26 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "A game opened to friends also takes them over Steam: no open port, and nobody sees the host's address.": "Gra otwarta dla znajomych przyjmuje ich też przez Steam: bez otwartego portu i nikt nie widzi adresu hosta.",
+    "A game started outside Steam closes and Steam starts it again. Leave it off for a game that is sold elsewhere too.": "Gra uruchomiona poza Steamem zamyka się i Steam włącza ją ponownie. Zostaw wyłączone, jeśli gra jest sprzedawana także gdzie indziej.",
+    "Always start through Steam": "Zawsze uruchamiaj przez Steam",
+    "App id": "Id gry (app id)",
+    "Instead of the SDK folder: steam_api64.dll, libsteam_api.so or libsteam_api.dylib itself.": "Zamiast folderu SDK: sam plik steam_api64.dll, libsteam_api.so albo libsteam_api.dylib.",
+    "Off: everybody with the game who knows the host's SteamID can join over Steam.": "Wyłączone: przez Steam może dołączyć każdy, kto ma grę i zna SteamID hosta.",
+    "On Steam": "Na Steamie",
+    "Play over Steam's network": "Gra przez sieć Steam",
+    "Playing together": "Wspólna gra",
+    "SDK folder": "Folder SDK",
+    "Status text": "Tekst statusu",
+    "Steam": "Steam",
+    "Steam for a game: its status and \"Join game\" in the friends list (Presence and Joining of me.social), invitations, friends playing together over Steam's own network without open ports, friends in the same game, achievements and statistics, DLC and the overlay. The Steamworks SDK is not part of the engine: point the package at your copy. Without Steam on the player's computer the game runs as always.": "Steam w grze: status i „Dołącz do gry\" na liście znajomych (Presence i Joining z me.social), zaproszenia, granie ze znajomymi przez sieć Steam bez otwierania portów, znajomi w tej samej grze, osiągnięcia i statystyki, DLC i nakładka. Steamworks SDK nie jest częścią silnika: wskaż paczce swoją kopię. Bez Steama na komputerze gracza gra działa jak zawsze.",
+    "Steam friends only": "Tylko znajomi ze Steama",
+    "Steam library": "Biblioteka Steam",
+    "Steam needs the game's app id and the Steamworks SDK, which you download from partner.steamgames.com under Valve's agreement.": "Steam potrzebuje id gry i Steamworks SDK, które pobierasz z partner.steamgames.com na warunkach Valve.",
+    "The game's number on Steam. 480 is Valve's test game Spacewar, for trying things before you have one.": "Numer gry na Steamie. 480 to testowa gra Valve (Spacewar), do prób, zanim masz własny.",
+    "The token of the rich presence translation file on the partner site that shows the game's status (the package's documentation has the file).": "Token z pliku tłumaczeń rich presence na stronie partnera, który pokazuje status gry (plik jest w dokumentacji paczki).",
+    "The unpacked SDK (with the folder redistributable_bin). Empty: the environment variable ME_STEAMWORKS_SDK. Game builds take the library from here.": "Rozpakowane SDK (z folderem redistributable_bin). Puste: zmienna środowiskowa ME_STEAMWORKS_SDK. Stąd buildy gry biorą bibliotekę."
+  }
+}

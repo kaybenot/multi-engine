@@ -65,6 +65,17 @@ public:
         (void)out;
         return false;
     }
+    // The address this client plays at (SessionMode::Remote: what connect was asked for); empty anywhere else, and in the
+    // editor's play mode, which has no address.
+    virtual std::string connectedAddress(const ClientHost& client) const {
+        (void)client;
+        return {};
+    }
+    // Host co-op: how many players came to this client's game over the network.
+    virtual size_t networkPlayers(const ClientHost& client) const {
+        (void)client;
+        return 0;
+    }
     // ---- several people on this screen (me/runtime/LocalPlayers.h, docs/design/split-screen-online.md): each has a
     // client of their own. Every client of the screen may ask; null: this program has none.
     virtual LocalPlayers* localPlayers(const ClientHost& client) {

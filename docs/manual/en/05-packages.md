@@ -82,6 +82,20 @@ The tool `engine_features` ([AI assistants](ai-assistants.md)) shows a package b
 
 In the engine's own packages a test (`editor_tools_tests`) checks these files: a new setting of Player or Rendering, a new volume effect or a new component of a package with a `features.json` belongs to a feature, or into `notFeatures` when it is none.
 
+### What it adds to a game build
+
+An assembly of the package can put files next to a built game: its [ManagedPackage](api:ManagedPackage) answers the request `build.side`, which comes once for the server and once for the client (also for packages that do nothing on that side):
+
+```csharp
+public override string? HandleRequest(string json)   // {"op":"build.side","side":"client","platform":"Windows"}
+{
+    if ((string?)JsonNode.Parse(json)?["op"] != "build.side") return null;
+    return """{ "build.side": true, "ok": true, "files": [ { "from": "D:/SDK/vendor.dll", "to": "vendor.dll" } ] }""";
+}
+```
+
+The answer always has `"build.side": true`. `"ok": false` with an `"error"` stops the build, `"warnings"` are shown, and `"sections"` replaces settings sections in that side's copy (to leave out paths and keys).
+
 ## Adding to a compiled engine, without its source
 
 Yes - that is what packages are for. An engine you received compiled (the editor, the executables and its **SDK**: headers, import libraries and CMake files) accepts new packages without being rebuilt:

@@ -9,14 +9,14 @@ Steam accounts for games on Steam. Provider `steam` of [me.auth](package:me.auth
 
 ## Setting up
 
-1. **The Steamworks SDK** is not part of the engine (Valve's license and download are yours). Download it from partner.steamgames.com and set Project Settings → Auth → `providers.steam.sdkPath` to its folder (the package uses `redistributable_bin/<platform>/steam_api64.dll`), or `library` to the library itself, or the environment variable `ME_STEAMWORKS_SDK`. Without it everything builds; picking Steam says exactly what is missing.
+1. **Steam itself** is package [me.steam](package:me.steam), which this one switches on: set the SDK folder and the app id in Project Settings → Steam, as its page says. The Steamworks SDK is not part of the engine (Valve's license and download are yours); without it everything builds, and picking Steam says exactly what is missing. `providers.steam` can still have an `sdkPath`, a `library` and an `appId` of its own: they come first.
 2. **Settings:**
 
    ```json
-   "steam": { "appId": 480, "webApiKey": "${STEAM_WEB_API_KEY}", "sdkPath": "D:/SDK/steamworks_sdk_160/sdk" }
+   "steam": { "webApiKey": "${STEAM_WEB_API_KEY}" }
    ```
 
-   `appId` 480 is Valve's test app (Spacewar): use it until your game has its own. `webApiKey` is a **publisher** Web API key (Steamworks → Users & Permissions → Manage Groups); it is server only and never in a client build.
+   App id 480 is Valve's test app (Spacewar): use it until your game has its own. `webApiKey` is a **publisher** Web API key (Steamworks → Users & Permissions → Manage Groups); it is server only and never in a client build.
 3. Put `steam` in the providers: `build.providers` for the server, and the client tries it silently (`client.providers`), so a player who started the game from Steam is in at once.
 
 Game builds copy the Steam library next to the client. Steam must know the app id: when the game is not started from Steam (play mode, a build run by hand) the package sets `SteamAppId` for the process, so no `steam_appid.txt` is needed.
@@ -40,7 +40,7 @@ Settings `denyPublisherBanned` (default `true`), `denyVacBanned`, `denyFamilySha
 |---|---|
 | `identity` | the identity tickets are made for (default `multi-engine`; the same on both sides) |
 | `apiHost` | `https://partner.steam-api.com` (default, publisher keys) or `https://api.steampowered.com` |
-| `initSteam` | `false` when the game runs the Steam API itself (Steamworks.NET, Facepunch.Steamworks): it then gets the ticket there (`GetAuthTicketForWebApi("multi-engine")`) and passes it: `Auth.LoginAsync("steam", new() { ["ticket"] = hex })` |
+| `initSteam` | `false` when the game runs the Steam API itself (Steamworks.NET, Facepunch.Steamworks; leave the app id of Project Settings → Steam at 0 then, so that only one of them reads Steam's messages): it then gets the ticket there (`GetAuthTicketForWebApi("multi-engine")`) and passes it: `Auth.LoginAsync("steam", new() { ["ticket"] = hex })` |
 
 ## Why the Web API and not BeginAuthSession
 

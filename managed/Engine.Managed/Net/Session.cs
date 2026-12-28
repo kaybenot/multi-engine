@@ -136,7 +136,8 @@ public static unsafe class Session
     /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing; an IPv6 address
     /// with a port in brackets: "[2001:db8::5]:7777"), optionally followed by
     /// "#" and the server's public key in hex (its server.pub): the client then refuses any other server. "code:K7QM2X":
-    /// a friend's game by its <see cref="JoinCode"/> (<see cref="ConnectWithCode"/>).</param>
+    /// a friend's game by its <see cref="JoinCode"/> (<see cref="ConnectWithCode"/>). "steam:" and a SteamID: a friend's game
+    /// over Steam's network (package me.steam, <see cref="PlatformAddress"/>).</param>
     /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game without Host co-op.</returns>
     /// <example>
     /// <code>
@@ -234,6 +235,28 @@ public static unsafe class Session
     public static string? JoinCode => Reach(1);
 
     /// <summary>
+    /// Host co-op: the address friends join this game with (<see cref="Connect"/>) over the network of a platform the player
+    /// is signed in to, e.g. "steam:76561197960287930" (package me.steam): no open port, no address of the player's home.
+    /// Null while the game is not open, or without such a package or platform.
+    /// </summary>
+    /// <remarks>Package me.social gives it to friends through the platform's own "Join game" and invitations.</remarks>
+    public static string? PlatformAddress => Reach(2);
+
+    /// <summary>
+    /// The address this client plays at while <see cref="Mode"/> is <see cref="SessionMode.Remote"/> (what
+    /// <see cref="Connect"/> was given, or the server's address from client.json); null anywhere else and in the editor's play mode.
+    /// </summary>
+    public static string? Address => Reach(3);
+
+    /// <summary>Host co-op: how many players came to this player's game over the network (0 while it is not open).</summary>
+    /// <example>
+    /// <code>
+    /// friendsLabel.Text = $"{1 + Session.NetworkPlayers} playing";
+    /// </code>
+    /// </example>
+    public static int NetworkPlayers => int.TryParse(Reach(4), out int players) ? players : 0;
+
+    /// <summary>
     /// Joins a friend's game by its <see cref="JoinCode"/> through the rendezvous service of Project Settings &gt;
     /// Network &gt; Local game: a direct path through both routers when they allow one, else through the service's
     /// relay. The same as <c>Connect("code:" + code)</c>; when it fails, the reason is in the log and the client tries again
@@ -250,8 +273,8 @@ public static unsafe class Session
 
     static string? Reach(int what)
     {
-        byte* buffer = stackalloc byte[128];
-        uint length = Native.Api->SessionNetworkReach(Client(), what, buffer, 128);
+        byte* buffer = stackalloc byte[512];
+        uint length = Native.Api->SessionNetworkReach(Client(), what, buffer, 512);
         return length == 0 ? null : Marshal.PtrToStringUTF8((IntPtr)buffer);
     }
 

@@ -266,7 +266,8 @@ struct NativeApi {
     void (*sessionCloseToNetwork)(void* client);
     int32_t (*sessionOpenToNetworkActive)(void* client);
     // v26: how friends reach a game opened to the network (ISessionControl::networkReach). what: 0 the public address,
-    // 1 the join code. Returns the text's length (copied up to capacity with a terminating zero); 0: not known.
+    // 1 the join code, 2 the address over a platform's network ("steam:..."); 3 the address the client is connected to,
+    // 4 the players who came over the network (a number). Returns the text's length (copied up to capacity with a terminating zero); 0: not known.
     uint32_t (*sessionNetworkReach)(void* client, int32_t what, char* buffer, uint32_t capacity);
     // v27: the player is the host of a local game, not a friend who joined it (IInstanceHost::isHost).
     int32_t (*processIsHost)(void* process, uint32_t client);

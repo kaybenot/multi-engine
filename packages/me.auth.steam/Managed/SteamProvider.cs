@@ -11,7 +11,7 @@ namespace MultiEngine.Authentication;
 /// account is <c>steam:&lt;SteamID64&gt;</c>, the display name the Steam persona name.
 /// </summary>
 /// <remarks>
-/// <para>Settings (<c>providers.steam</c>): <c>appId</c> (480 = Spacewar, for tests), <c>webApiKey</c> (server only: a
+/// <para>Settings (<c>providers.steam</c>): <c>appId</c> (480 = Spacewar, for tests; default: the one of Project Settings → Steam), <c>webApiKey</c> (server only: a
 /// publisher Web API key, as <c>${STEAM_WEB_API_KEY}</c>), <c>identity</c> (default "multi-engine": the same on both
 /// sides), <c>sdkPath</c> or <c>library</c> (the client's Steamworks SDK or steam_api64.dll), <c>apiHost</c> (default
 /// https://partner.steam-api.com), <c>fetchName</c> (default true), <c>denyVacBanned</c>, <c>denyFamilySharing</c>
@@ -41,12 +41,12 @@ public sealed class SteamProvider : IAuthProvider
         (string folder, string name) = platform switch
         {
             "Linux" => ("linux64", "libsteam_api.so"),
-            "MacOS" => ("osx", "libsteam_api.dylib"),
+            "macOS" or "MacOS" => ("osx", "libsteam_api.dylib"),
             _ => ("win64", "steam_api64.dll"),
         };
         string? from = settings.Text("sdkPath") is { } sdk ? Path.Combine(sdk, "redistributable_bin", folder, name)
                        : Environment.GetEnvironmentVariable("ME_STEAMWORKS_SDK") is { Length: > 0 } env ? Path.Combine(env, "redistributable_bin", folder, name)
-                       : settings.Text("library");
+                       : settings.Text("library") ?? (Steamworks.SteamBuild.Library(platform).From);  // Project Settings → Steam
         if (from is null || !File.Exists(from))
             throw new AuthException(RejectCodes.AuthNotConfigured,
                 $"the Steam library for {platform} is not there ({from ?? "set Project Settings → Auth → steam → sdkPath"}): the client could not sign in with Steam");
@@ -64,21 +64,13 @@ public sealed class SteamProvider : IAuthProvider
         // the same account twice would throw the first player out.
         if (context.ClientIndex > 0 && !MultiEngine.Editor.EditorApplication.IsEditor)
             return context.Interactive ? throw new AuthException("steam_first_player_only", "Steam signs in only the first player of a screen") : null;
-        uint appId = (uint)(context.Settings.Number("appId") ?? 0);
+        uint appId = (uint)(context.Settings.Number("appId") ?? 0);  // 0: the one of Project Settings → Steam
         try { SteamClient.Load(context.Settings, appId); }
         catch (AuthException) when (!context.Interactive)
         {
             return null;  // no Steam now: other providers, or the login screen (which shows why when the player picks Steam)
         }
-        uint handle = SteamClient.RequestTicketForWebApi(Identity(context.Settings));
-        var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (DateTime.UtcNow < deadline)
-        {
-            if (SteamClient.Pump(handle) is { } hex) return Credential.FromText(hex, SteamClient.PersonaName);
-            await Task.Delay(20, cancel);
-        }
-        SteamClient.Cancel(handle);
-        throw new AuthException(RejectCodes.AuthUnavailable, "Steam did not send the ticket in time");
+        return Credential.FromText(await SteamClient.TicketForWebApiAsync(Identity(context.Settings), TimeSpan.FromSeconds(10), cancel), SteamClient.PersonaName);
     }
 
     // ------------------------------------------------------------------ the server
@@ -91,7 +83,8 @@ public sealed class SteamProvider : IAuthProvider
         if (ticket.Length is 0 or > SteamClient.MaxTicketBytes * 2 || !ticket.All(Uri.IsHexDigit))
             return Verdict.Reject(RejectCodes.AuthFailed, "not a Steam ticket");
         string key = settings.Require("webApiKey");
-        string appId = settings.Require("appId");
+        uint shared = ProjectSettings.Get("Steam", "appId", 0u);
+        string appId = settings.Text("appId") ?? (shared != 0 ? shared.ToString(CultureInfo.InvariantCulture) : settings.Require("appId"));
         string host = (settings.Text("apiHost") ?? "https://partner.steam-api.com").TrimEnd('/');
         AuthHttp.RequireHttps(host, "apiHost");
         string url = $"{host}/ISteamUserAuth/AuthenticateUserTicket/v1/?key={Uri.EscapeDataString(key)}&appid={Uri.EscapeDataString(appId)}" +
@@ -110,15 +103,15 @@ public sealed class SteamProvider : IAuthProvider
         if (steamId.Length == 0 || !ulong.TryParse(steamId, NumberStyles.None, CultureInfo.InvariantCulture, out _))
             return Verdict.Reject(RejectCodes.AuthFailed, "Steam gave no SteamID");
         string owner = (string?)p["ownersteamid"] ?? steamId;
-        bool vac = (bool?)p["vacbanned"] == true, publisher = (bool?)p["publisherbanned"] == true, shared = owner != steamId;
+        bool vac = (bool?)p["vacbanned"] == true, publisher = (bool?)p["publisherbanned"] == true, borrowed = owner != steamId;
         if (publisher && settings.Bool("denyPublisherBanned") != false) return Verdict.Reject(RejectCodes.Banned, "this Steam account is banned from the game");
         if (vac && settings.Bool("denyVacBanned") == true) return Verdict.Reject(RejectCodes.Banned, "VAC-banned accounts cannot join this server");
-        if (shared && settings.Bool("denyFamilySharing") == true) return Verdict.Reject(RejectCodes.Rejected, "a family-shared copy cannot join this server");
+        if (borrowed && settings.Bool("denyFamilySharing") == true) return Verdict.Reject(RejectCodes.Rejected, "a family-shared copy cannot join this server");
 
         var claims = new Dictionary<string, string>
         {
             ["steam.owner"] = owner,
-            ["steam.familyShared"] = shared ? "true" : "false",
+            ["steam.familyShared"] = borrowed ? "true" : "false",
             ["steam.vacBanned"] = vac ? "true" : "false",
             ["steam.publisherBanned"] = publisher ? "true" : "false",
         };

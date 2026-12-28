@@ -29,6 +29,7 @@ public:
     struct ManagedPage {  // of C# editor code (ProjectSettingsPage)
         std::string name;     // in the list of pages
         std::string section;  // ProjectSettings/<section>.json
+        std::string package;  // whose page it is: its texts are translated with the package's; empty: the game's own
     };
     struct Host {
         std::function<void()> reloadPackages;    // which packages may load C++ changed

@@ -6,6 +6,7 @@ me_add_package(
         src/BitStream.cpp
         src/LoopbackTransport.cpp
         src/JoinedTransport.cpp
+        src/TransportProvider.cpp
         src/Protocol.cpp
         src/AdaptiveBudget.cpp
         src/CrowdSheets.cpp

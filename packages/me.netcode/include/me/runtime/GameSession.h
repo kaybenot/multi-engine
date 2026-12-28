@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "me/maps/Maps.h"
+#include "me/net/TransportProvider.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/replication/ClientHost.h"
 #include "me/runtime/GameModule.h"
@@ -65,6 +66,10 @@ public:
         // Host co-op: listens for friends on a port (ENet in the game client; port 0: the project's
         // Network port). Null: a local game cannot be opened to the network.
         std::function<std::unique_ptr<ITransport>(uint16_t port, std::string* error)> listenRemote;
+        // Networks of platforms (Steam: package me.steam), for connect("<scheme>:...") and beside listenRemote. A game
+        // opened to friends takes them over every one that is there; a port that cannot be opened is then only a warning.
+        std::vector<ITransportProvider*> transportProviders;
+        TransportListenOptions providerListen;
         // Players who join a local game over the network: unreliable bytes per tick each (Network >
         // snapshotBudgetBytes; the local player keeps localServer.snapshotBudgetBytes).
         uint32_t remoteSnapshotBudgetBytes = 1200;
@@ -117,6 +122,8 @@ public:
     void closeToNetwork(ClientHost& client) override;
     bool openToNetworkActive(const ClientHost& client) const override;
     bool networkReach(const ClientHost& client, TransportReach& out) const override;
+    std::string connectedAddress(const ClientHost&) const override { return mode_ == SessionMode::Remote ? address_ : std::string(); }
+    size_t networkPlayers(const ClientHost&) const override { return openToNetworkActive() ? local_->remoteConnections() : 0; }
     LocalPlayers* localPlayers(const ClientHost&) override { return &players_; }
     int32_t localPlayerNumber(const ClientHost& client) const override;
     ClientHost* localPlayerClient(const ClientHost&, int32_t number) override { return client(number); }

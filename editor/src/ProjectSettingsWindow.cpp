@@ -282,6 +282,7 @@ void ProjectSettingsPanel::draw() {
     struct Page {
         std::string name;
         EditorPackage* module;
+        std::string package{};  // of C# pages: whose
     };
     std::vector<Page> pages = {{"Player", nullptr},     {"Maps", nullptr},      {"Input", nullptr},   {"Network", nullptr},
                                {"Prediction", nullptr}, {"Rendering", nullptr}, {"Packages", nullptr}};
@@ -292,15 +293,16 @@ void ProjectSettingsPanel::draw() {
     const size_t firstManaged = pages.size();
     const std::vector<ManagedPage>& managed = host_.managedPages();
     for (const ManagedPage& p : managed)
-        if (std::none_of(pages.begin(), pages.end(), [&](const Page& q) { return q.name == p.name; })) pages.push_back({p.name, nullptr});
+        if (std::none_of(pages.begin(), pages.end(), [&](const Page& q) { return q.name == p.name; })) pages.push_back({p.name, nullptr, p.package});
     if (std::none_of(pages.begin(), pages.end(), [&](const Page& p) { return p.name == page_; })) page_ = "Player";
 
     if (ImGui::BeginChild("pages", ImVec2(170, 0), ImGuiChildFlags_Borders)) {
         for (size_t i = 0; i < pages.size(); ++i) {
             const Page& p = pages[i];
             if (i == firstManaged) ImGui::Separator();  // the game's own pages
-            // the game's pages keep their names (no translation of the engine's texts)
-            if (ImGui::Selectable(i >= firstManaged ? p.name.c_str() : tr(p.name.c_str()), page_ == p.name)) page_ = p.name;
+            // the game's pages keep their names (no translation of the engine's texts); a package translates its own
+            const char* label = i < firstManaged ? tr(p.name.c_str()) : p.package.empty() ? p.name.c_str() : trIn(p.package.c_str(), p.name.c_str());
+            if (ImGui::Selectable(label, page_ == p.name)) page_ = p.name;
         }
     }
     ImGui::EndChild();

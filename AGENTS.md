@@ -19,6 +19,9 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.netcode/              BitStream, ITransport, ServerHost (process), MapInstance (a map's world), ClientHost (+ prediction), PlaySession, NetcodeHooks
   me.net.enet/             UDP transport (ENet)
   me.net.websocket/        WebSocket transport: browsers (Web builds) on dedicated servers
+  me.social/               status for friends (Presence) and joining them (Joining), shared by the platforms: MultiEngine.Social (C# only)
+  me.steam/                Steam by its flat C API (the SDK is the developer's): transport, friends, achievements, MultiEngine.Steam (C#)
+  me.discord/              status and Join on Discord, over the app's local pipe: MultiEngine.Discord (C# only)
   me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI with C#)
   me.physics/              Jolt Physics, physics editor tools, MultiEngine.Physics (C#)
   me.softbody/             cloth, ropes, jelly and balloons on me.physics, painting what is held, MultiEngine.SoftBody (C#)
