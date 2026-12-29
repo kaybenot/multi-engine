@@ -231,10 +231,11 @@
       "area": "Graphics",
       "what": "Wet floors, water and metal reflect what is on screen.",
       "when": "Smooth surfaces in view. With reflection probes for what is off screen.",
-      "cost": "GPU: medium.",
+      "cost": "GPU: medium. quality.ssrQuality: 1 low (a quarter of the resolution), 2 medium, 3 high, 4 ultra (the full resolution).",
       "effects": ["ssr"],
       "on": {"quality.screenSpaceReflections": true},
-      "settings": ["quality.screenSpaceReflections"],
+      "playerOption": ["GraphicsSettings.ScreenSpaceReflections"],
+      "settings": ["quality.screenSpaceReflections", "quality.ssrQuality"],
       "docs": ["packages/me.rendering/volumes"]
     },
     {

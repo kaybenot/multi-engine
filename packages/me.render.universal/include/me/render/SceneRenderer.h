@@ -493,6 +493,7 @@ private:
         RendererExtension* tracer = nullptr;
         bool lightRecords = false;     // an opaque item brings its own light (DrawItem::light)
         bool surfaceLightsDrawn = false;  // the pass Surface Lights of this view
+        bool keepSmoothness = false;      // opaque surfaces write their smoothness into the color's alpha, for the next frame's reflections
         size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
         uint32_t gbufferTypes = 0;     // their material types (LightingPathFrame::surfaceTypes)
         bool shadowMapsBound = false;

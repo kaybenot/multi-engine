@@ -201,6 +201,21 @@ public enum ScreenSpaceGIQuality
     Ultra = 4,
 }
 
+/// <summary>Quality of screen-space reflections (<see cref="GraphicsSettings.ScreenSpaceReflections"/>).</summary>
+public enum ScreenSpaceReflectionsQuality
+{
+    /// <summary>Off: reflection probes and the sky.</summary>
+    Off = 0,
+    /// <summary>A quarter of the resolution in each axis: the least time, soft edges in mirrors and puddles.</summary>
+    Low = 1,
+    /// <summary>Half the resolution in each axis, half as many steps per ray as High.</summary>
+    Medium = 2,
+    /// <summary>Half the resolution in each axis, with rays that also find small and thin things.</summary>
+    High = 3,
+    /// <summary>As High at the full resolution: sharp mirrors, for about four times the time.</summary>
+    Ultra = 4,
+}
+
 /// <summary>Quality of the surface cache (<see cref="GraphicsSettings.SurfaceCache"/>).</summary>
 public enum SurfaceCacheQuality
 {
@@ -453,6 +468,18 @@ public static class GraphicsSettings
     {
         get { float v = NativeGetShadowOverride(4); return v < 0 ? null : (ScreenSpaceGIQuality)(int)(v + 0.5f); }
         set => NativeSetShadowOverride(4, value is null ? -1f : (float)(int)value.Value);
+    }
+
+    /// <summary>
+    /// Screen-space reflections (wet roads, floors and metal reflect what is on screen) for this player:
+    /// <see cref="ScreenSpaceReflectionsQuality.Off"/> turns them off, Low to Ultra choose their quality; null = the quality
+    /// level's setting. They only run where the map's environment turns them on (the Screen Space Reflections effect of
+    /// volumes). What is not on screen comes from reflection probes and the sky.
+    /// </summary>
+    public static ScreenSpaceReflectionsQuality? ScreenSpaceReflections
+    {
+        get { float v = NativeGetShadowOverride(18); return v < 0 ? null : (ScreenSpaceReflectionsQuality)(int)(v + 0.5f); }
+        set => NativeSetShadowOverride(18, value is null ? -1f : (float)(int)value.Value);
     }
 
     /// <summary>

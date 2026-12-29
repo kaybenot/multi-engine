@@ -243,6 +243,10 @@ QualityLevel withQualityOverrides(const QualityLevel& level) {
     if (shadowOverrides().depthOfField >= 0) q.depthOfField = shadowOverrides().depthOfField != 0;
     if (shadowOverrides().motionBlur >= 0) q.motionBlur = shadowOverrides().motionBlur != 0;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 4);
+    if (shadowOverrides().ssrQuality >= 0) {
+        q.screenSpaceReflections = shadowOverrides().ssrQuality > 0;
+        if (q.screenSpaceReflections) q.ssrQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssrQuality), 4);
+    }
     if (shadowOverrides().liveLightQuality >= 0) q.liveLightQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().liveLightQuality), 3);
     if (shadowOverrides().surfaceCacheQuality >= 0) q.surfaceCacheQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().surfaceCacheQuality), kSurfaceCacheLevels);
     if (shadowOverrides().surfaceCachePatchPixels >= 0) q.surfaceCachePatchPixels = static_cast<uint32_t>(shadowOverrides().surfaceCachePatchPixels);
@@ -302,6 +306,7 @@ json QualityLevel::write() const {
             {"waterQuality", waterQuality},
             {"ambientOcclusion", ambientOcclusion},
             {"screenSpaceReflections", screenSpaceReflections},
+            {"ssrQuality", ssrQuality},
             {"depthOfField", depthOfField},
             {"motionBlur", motionBlur},
             {"skyUpdateFrames", skyUpdateFrames},
@@ -360,6 +365,8 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "waterQuality", waterQuality);
     jsonRead(j, "ambientOcclusion", ambientOcclusion);
     jsonRead(j, "screenSpaceReflections", screenSpaceReflections);
+    jsonRead(j, "ssrQuality", ssrQuality);
+    ssrQuality = std::min<uint32_t>(ssrQuality, 4);
     jsonRead(j, "depthOfField", depthOfField);
     jsonRead(j, "motionBlur", motionBlur);
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
@@ -439,6 +446,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.motionBlur = false;
     low.skyUpdateFrames = 8;
     low.contactShadowSteps = 6;
+    low.ssrQuality = 1;
     low.ssgiQuality = 1;
     low.liveLightQuality = 0;
     low.surfaceCacheQuality = 1;
@@ -465,6 +473,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.screenSpaceReflections = false;
     medium.skyUpdateFrames = 6;
     medium.contactShadowSteps = 8;
+    medium.ssrQuality = 2;
     medium.ssgiQuality = 2;
     medium.liveLightQuality = 1;
     medium.surfaceCacheQuality = 2;
@@ -484,6 +493,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.fogSlices = 128;
     ultra.cloudsQuality = 3;
     ultra.waterQuality = 3;
+    ultra.ssrQuality = 4;
     ultra.ssgiQuality = 4;
     ultra.skyUpdateFrames = 2;
     ultra.contactShadowSteps = 16;

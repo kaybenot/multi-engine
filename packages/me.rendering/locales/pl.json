@@ -405,6 +405,7 @@
     "Local light shadows": "Cienie świateł lokalnych",
     "Ambient occlusion": "Okluzja otoczenia",
     "Screen space reflections": "Odbicia w przestrzeni ekranu",
+    "Smooth surfaces reflect what is on screen (when the map turns it on): Low at a quarter of the resolution, Medium at half of it with half the steps per ray, High with all of them, Ultra at the full resolution (about four times the time of High).": "Gładkie powierzchnie odbijają to, co widać na ekranie (gdy mapa to włącza): Niska w jednej czwartej rozdzielczości, Średnia w połowie z połową kroków na promień, Wysoka ze wszystkimi krokami, Ultra w pełnej rozdzielczości (około cztery razy więcej czasu niż Wysoka).",
     "Volumetric fog": "Mgła wolumetryczna",
     "Volumetric clouds": "Chmury wolumetryczne",
     "Post-processing": "Postprocessing",

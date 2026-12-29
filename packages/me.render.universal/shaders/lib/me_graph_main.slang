@@ -373,7 +373,13 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     outColor *= alpha;
 #endif
 #else
-    float alpha = 1.0;
+#if ME_UNLIT
+    float alpha = meOpaqueAlpha(0.0);
+#elif ME_SURFACE_TYPE == ME_SURFACE_COAT
+    float alpha = 1.0;  // (two surfaces of their own smoothness)
+#else
+    float alpha = meOpaqueAlpha(surface.smoothness);
+#endif
 #endif
     return float4(outColor, alpha);
 }

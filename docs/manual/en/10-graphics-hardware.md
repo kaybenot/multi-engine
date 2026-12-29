@@ -41,7 +41,8 @@ The project's and the player's settings are preferences: when that API cannot ru
 | Lighting (clustered forward), PCF / PCSS shadows | full | full, at most 2 sun shadow cascades |
 | Volumetric clouds | as in the quality settings | low quality (≤ 1) |
 | Volumetric fog | as in the quality settings | coarser grid (tiles ≥ 16 px, ≤ 32 slices) |
-| GTAO (ambient occlusion), SSR (screen-space reflections) | as in the volume | off |
+| GTAO (ambient occlusion) | as in the volume | off |
+| SSR (screen-space reflections) | as in the volume and the quality settings | off |
 | Water | as in the quality settings | low quality (≤ 1) |
 | Materials and Shader Graph, VFX Graph, terrain, TAA, MSAA, post-processing, depth of field, motion blur, UI, renderer features | full | full |
 | Light assignment and culling on the GPU (multi-draw indirect) | yes | yes; on WebGPU a draw call per batch instead of multi-draw |

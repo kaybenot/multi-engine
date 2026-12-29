@@ -201,3 +201,29 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
 // ------------------------------------------------------------------------------ YCoCg
 float3 meRgbToYCoCg(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 float3 meYCoCgToRgb(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+// Two numbers per pixel and frame that spread evenly over neighbors and frames together: Roberts' R2 sequence along a
+// Hilbert curve (as in XeGTAO).
+float2 meScreenSequence(uint2 pixel, uint frame)
+{
+    uint x = pixel.x & 63u, y = pixel.y & 63u, along = 0;
+    for (uint side = 32u; side > 0u; side >>= 1u)
+    {
+        const uint right = (x & side) != 0 ? 1u : 0u, up = (y & side) != 0 ? 1u : 0u;
+        along += side * side * ((3u * right) ^ up);
+        if (up == 0)
+        {
+            if (right == 1)
+            {
+                x = 63u - x;
+                y = 63u - y;
+            }
+            const uint t = x;
+            x = y;
+            y = t;
+        }
+    }
+    const uint n = along + 288u * (frame & 1023u);
+    // in whole numbers: a float has too few digits left for the fraction of a large one
+    return float2(uint2(3242174889u, 2447445414u) * n) * (1.0 / 4294967296.0);
+}

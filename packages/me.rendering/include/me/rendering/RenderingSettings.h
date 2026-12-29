@@ -156,6 +156,9 @@ struct QualityLevel {
     uint32_t waterQuality = 2;           // 0 low .. 3 high (FFT size, cascades, tessellation)
     bool ambientOcclusion = true;        // GTAO (when a volume turns it on)
     bool screenSpaceReflections = true;
+    /// Screen-space reflections (docs/design/reflections.md, section 8): 1 low (a quarter of the resolution in each axis), 2 medium (half of it, half
+    /// the steps of a ray), 3 high (half the resolution), 4 ultra (the full resolution). 0: off.
+    uint32_t ssrQuality = 3;
     bool depthOfField = true;
     bool motionBlur = true;
     uint32_t skyUpdateFrames = 4;        // the sky's ambient / reflections are refreshed over this many frames
@@ -319,6 +322,7 @@ struct ShadowOverrides {
     int fitToDepth = -1;       ///< 0 / 1
     float sunDirectionStep = -1.0f;
     int ssgiQuality = -1;      ///< screen-space GI: 0 off, 1..4 low..ultra (C#: GraphicsSettings.ScreenSpaceGI)
+    int ssrQuality = -1;       ///< screen-space reflections: 0 off, 1..4 low..ultra (C#: GraphicsSettings.ScreenSpaceReflections)
     int liveLightQuality = -1; ///< live light from ray tracing: 0 off, 1..3 low..high (C#: GraphicsSettings.LiveLight)
     int surfaceCacheQuality = -1; ///< the surface cache: 0 off, 1..5 very low..very high (C#: GraphicsSettings.SurfaceCache)
     int giMethod = -1;         ///< GlobalIllumination, 0: the map's (C#: GraphicsSettings.GlobalIllumination)
