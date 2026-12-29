@@ -49,6 +49,11 @@ memory is freed as all other memory, when no frame can use it any more. Builds o
 the barrier where the card has them. Fences nobody asks about are taken back at the start of each frame, and after 64 lists between two
 frames (a loading map).
 
+Measured on an RTX 3070 (1440p, High), driving through a game that builds its road and towns from C#, two drives each: in rain, where a mesh
+changes in every third frame, a frame takes 10.4 ms instead of 11.0 on average and 13.2 instead of 14.1 at the 99th percentile. The main
+thread's work at the 99th percentile fell from 14.1 to 8.1 ms there and from about 10 to 7 ms on dry roads, where the graphics card sets the
+pace and the average frame stays the same.
+
 ## Approaches considered
 
 - **One buffer per page, never copied** (a new page when the last is full). No copies, but small first pages mean many
