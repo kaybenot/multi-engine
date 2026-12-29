@@ -4,6 +4,26 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.0] - 2026-12-29
+
+- Surface cache: cheaper, five levels, and no black sides while the camera turns (#262)
+- Live light: cheaper rays in detailed buildings, still objects share structures (#215)
+- Steam and Discord: a game's status, Join buttons and co-op over Steam (#258)
+- Games have their own icon: one picture for every build (#266)
+- Clean reflections in glass and even film grain in the dark (#267)
+- Fix a crash when a game with masked UI closes (#264)
+- Editors that AI assistants forget in the background close themselves (#265)
+- Fix dark dots, black lines and streaks at edges in global illumination (#271)
+- Keep bloom steady with temporal anti-aliasing (#269)
+- Fix reflections on wet roads at night, add quality levels for screen-space reflections (#270)
+- Smoother frames while a game builds its world: uploads no longer wait for the graphics card (#272)
+- Prefabs with baked light can move: they take turns, and their parts are where they are drawn (#268)
+- Light probes: asked once for the screen, faster in both rendering paths (#273)
+- Keep light probes in step with a day that passes quickly (#274)
+- No hitch when ground appears under a car or a character (#275)
+- Fix white smears over boxes with rounded borders on Windows (#276)
+- Cheaper light on ledges and bloom with temporal anti-aliasing (#277)
+
 ## [0.10.1] - 2026-12-28
 
 - A switch on every light for its lens flare (#254)
