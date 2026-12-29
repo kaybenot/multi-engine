@@ -12,7 +12,8 @@ struct FogParams
     float4 noise;         // x = intensity, y = 1 / size, z = time, w = local fog volumes
     float4 wind;          // xyz = m/s, w = history exposure ratio (this frame's pre-exposure / the history's)
     float4 prevForward;   // xyz = last frame's camera forward, w = 1 sceneDepth holds this frame's depth
-    float4 jitter;        // xy = this frame's place in a cell's column and row (0..1), z = 1: some light has changed since the last frame
+    float4 jitter;        // xy = this frame's place in a cell's column and row (0..1), z = 1: some light has changed since the last frame, w = 1 or 2 in turn: hidden cells
+                          // are worked out in every other frame (0: in all, there is no last one)
 };
 
 // One LocalFogVolume (std430, 112 bytes; src/Fog.cpp: FogVolumeGpu). With fog.jitter.z there is one more per light after them, in the order
