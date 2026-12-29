@@ -92,6 +92,6 @@ On an RTX 3070 at 2560 x 1440, the same game at night (two runs each; how much t
 
 The pass (`TAA Glow`) takes 0.38 to 0.39 ms there, about as much as the resolve itself (0.39 to 0.44 ms), by day and by night alike.
 
-The same goes for everything that shines, not only for thin marks: at night a street's neon signs had next to no glow with TAA, and a small lit sign far away had a ball of light many times its size. Both now look as they do without anti-aliasing (software driver, 1280 x 720: mean difference from the picture without anti-aliasing 11.4 before and 2.6 after, of 255).
+The same goes for everything that shines, not only for thin marks: at night a street's neon signs had next to no glow with TAA, and a small lit sign far away had a ball of light many times its size. Their glow is now close to the one without anti-aliasing; the signs themselves stay a little less white (software driver, 1280 x 720: mean difference from the picture without anti-aliasing 11.4 before and 2.6 after, of 255).
 
 Limits: the marks themselves are still drawn dimmer in motion than at rest, as before. Where a small bright thing jumps away quickly (a needle of a dial), what it leaves can stay tinted with its glow for a moment. An upscaler of a card maker takes the place of the resolve, and bloom then reads its picture as it did.
