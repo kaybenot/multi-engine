@@ -48,7 +48,7 @@ With `followDay` each probe stores, besides the light of the lamps, its share of
 - A share takes 7 bytes: L0 in color as three mantissas with a common exponent, and the luminance of L1 along the three axes. (At first 6, L0 as 8 bits of the square root of its share of the brick's largest: a dark corner in a brick with a sunlit place had two or three steps left for each color, and came out red, green or black.)
 - One of the suns stands where the sun is at the time of the bake, and has all the say there: the light of that hour is exact, not a mixture of the places around it.
 - The sun of now is a weighted sum of the baked ones, `e^(k cos)` with k from how far they are apart, and goes out in the 6 degrees below the horizon.
-- The renderer reads the sky's light back from the GPU without waiting, a few frames late. A tile is lit again when a color changed by 1 % of the brightest or the sun by half a degree, four tiles at a time.
+- The renderer reads the sky's light back from the GPU without waiting, a few frames late. A tile is lit again when a color changed by 1 % of the brightest or the sun by half a degree, four tiles at a time: those without any light first, then those that had theirs the longest ago. While a day passes in minutes every tile wants new light in every frame; without turns the first four took it every time, and the others shone as at noon until the middle of the night.
 - `relight()` also takes a function of the place, for houses of a generated world that stand in a cave.
 
 ## 5. Measured

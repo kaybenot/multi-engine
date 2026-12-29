@@ -1453,6 +1453,82 @@ void measure(render::AppWindow& app, const Tracing& t, std::array<uint32_t, 3> s
     std::filesystem::remove(day, ec);
 }
 
+// While the day passes every tile wants new light in every frame, and only some are lit at once: they take turns. One that had to wait until
+// the sun stood still would shine as at noon in the middle of the night.
+void testPassingDay(render::AppWindow& app) {
+    std::printf("a day that passes, over many tiles\n");
+    std::string error;
+    render::SceneRenderer renderer;
+    if (!renderer.init(app.device(), ME_SHADER_DIR, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    constexpr uint32_t W = 160, H = 160;
+    constexpr float kSide = 192.0f;
+    const ProbeLayout l = probeLayout({kSide, 3, kSide}, 1.0f);
+    auto grid = changed(*packProbes(l, 1.0f, openProbes(l)), [](ProbeTile& t) {  // under the open sky, nothing else
+        t.lamps.assign(t.light.size(), 0);
+        t.responseScale.assign(t.bricks.size() * 3, 1.0f);
+        t.response.assign(t.bricks.size() * 3 * ProbeTile::kResponseBytes, 0);
+        for (size_t i = 0; i < t.response.size(); i += 7) {
+            render::packShare({0.33f, 0.33f, 0.33f}, &t.response[i]);
+            t.response[i + 4] = t.response[i + 5] = t.response[i + 6] = 128;
+        }
+    });
+    CHECK(sound(*grid) && grid->tileCount() >= 49);
+    render::SceneView view;
+    view.cameraPosition = Vec3{0, 150, 0};
+    view.view = lookAt({0, 150, 0}, {0, 0, 0}, {0, 0, -1});
+    view.fovY = 1.05f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, 1.0f, view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 0.0f;
+    for (int k = 0; k < 3; ++k) view.lighting.ambientSky[k] = view.lighting.ambientEquator[k] = view.lighting.ambientGround[k] = 1.0f;
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 7.0f;
+    view.environment.bloom.intensity = 0.0f;
+    ProbeVolume v;
+    v.corner = WorldPosition(l.corner + Vec3{0, 1.5f, 0});
+    v.grid = grid;
+    v.id = 9;
+    view.lighting.probes = {v};
+    std::vector<render::DrawItem> items(1);
+    const float scale[3] = {kSide, 1, kSide};
+    items[0].instance.position[1] = -0.5f;
+    std::copy(scale, scale + 3, items[0].instance.scale);
+    items[0].instance.tint = render::packTint(0.7f, 0.7f, 0.7f);
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    const auto target = renderer.createTarget();
+    renderer.setTarget(target);
+    renderer.ensureTarget(W, H);
+    renderer.setQuality(quality);
+    const int turns = static_cast<int>(grid->tileCount());
+    for (int f = 0; f < 10 + turns; ++f) {  // noon, then an evening that still changes a little in every frame
+        view.lighting.ambientIntensity = f < 10 ? 100000.0f : f % 2 ? 100.0f : 104.0f;
+        view.cut = f == 0;
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, view, items); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const auto pixels = rhi::readTexture(app.device(), renderer.colorImage(), W, H);
+    int least = 255, most = 0;
+    for (uint32_t y = H / 16; y < H - H / 16; ++y)
+        for (uint32_t x = W / 16; x < W - W / 16; ++x) {
+            const int green = pixels[(size_t{y} * W + x) * 4 + 1];
+            least = std::min(least, green), most = std::max(most, green);
+        }
+    std::printf("  %u tiles, %d frames after noon: the ground is %d to %d of 255 bright\n", grid->tileCount(), turns, least, most);
+    CHECK(least > 20 && most - least < 12 && most < 230);
+    app.device().waitIdle();
+    renderer.setTarget(0);
+    renderer.destroyTarget(target);
+    renderer.shutdown();
+}
+
 #ifdef ME_TEST_GRAPHS  // not in Web builds
 #include "compile_graph.inl"
 
@@ -1617,6 +1693,7 @@ int testGpu(render::ContextSettings context, const std::string& picture, const s
             if (wanted("day")) testDay({app.device(), *tracer, *distances});
             if (wanted("curtain")) testCurtain({app.device(), *tracer, *distances});
             if (wanted("points")) testPoints({app.device(), *tracer, *distances});
+            if (wanted("passing")) testPassingDay(app);
             if (wanted("drawn")) testDrawn(app, {app.device(), *tracer, *distances}, picture);
 #ifdef ME_TEST_GRAPHS
             if (wanted("woven")) testWoven(app, {app.device(), *tracer, *distances}, picture);
@@ -1654,7 +1731,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
-        else if (arg.starts_with("--only=")) only = arg.substr(7);  // one of the GPU tests: house, levels, day, curtain, points, drawn, woven
+        else if (arg.starts_with("--only=")) only = arg.substr(7);  // one of the GPU tests: house, levels, day, curtain, points, passing, drawn, woven
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; render::parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }

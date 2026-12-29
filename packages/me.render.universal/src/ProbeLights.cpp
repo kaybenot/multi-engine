@@ -340,25 +340,32 @@ ProbeLights::Tile* ProbeLights::tileOf(const std::shared_ptr<const ProbeTile>& t
     return &tiles_.emplace(key, std::move(t)).first->second;
 }
 
-// Has a tile lit by the sky and the sun of now. `now`: before this returns (when a grid first shows). True: it may be shown.
-bool ProbeLights::follow(const std::shared_ptr<const ProbeGrid>& grid, Tile& t, const DistantLight& day, bool now) {
-    if (!t.lighting && (!t.relit || differs(t.of, day)) && (now || lighting_ < kLightingAtOnce)) {
-        t.next = day;
-        if (now) {
-            t.light = relight(*grid, *t.tile, day);
-            t.of = day;
-            t.relit = t.lit = true;
-            if (t.uploaded) stageLight(t);
-        } else {
+// Has a tile lit by the sky and the sun of now, when its turn comes. True: it may be shown.
+bool ProbeLights::follow(const std::shared_ptr<const ProbeGrid>& grid, Tile& t, const DistantLight& day) {
+    if (!t.lighting && (!t.relit || differs(t.of, day))) wanted_.push_back({&t, grid, day});
+    return t.lit;
+}
+
+// Some at once: those without any light first, then those that had theirs the longest ago. While the sun moves every tile wants new light
+// in every frame: were the first ones always first, the others would keep the noon's until late at night.
+void ProbeLights::lightNext() {
+    if (lighting_ < kLightingAtOnce && !wanted_.empty()) {
+        std::stable_sort(wanted_.begin(), wanted_.end(), [](const Wanted& a, const Wanted& b) { return a.tile->relit != b.tile->relit ? !a.tile->relit : a.tile->since < b.tile->since; });
+        for (Wanted& w : wanted_) {
+            if (lighting_ >= kLightingAtOnce) break;
+            Tile& t = *w.tile;
+            if (t.lighting) continue;  // (in two volumes)
             ++lighting_;
+            t.next = w.day;
+            t.since = device_->frameNumber();
             t.lighting = std::make_shared<Lighting>();
-            JobSystem::instance().run([into = t.lighting, grid, tile = t.tile, day] {
+            JobSystem::instance().run([into = t.lighting, grid = std::move(w.grid), tile = t.tile, day = w.day] {
                 into->out = relight(*grid, *tile, day);
                 into->done.store(true, std::memory_order_release);
             });
         }
     }
-    return t.lit;
+    wanted_.clear();
 }
 
 void ProbeLights::takeLight(Tile& t) {
@@ -430,7 +437,7 @@ void ProbeLights::gather(Grid& g, const ProbeVolume& volume, Vec3 camera, float 
                     followsDay_ = true;
                     if (!day) t->lit = true;  // (with the light of its bake until the sky is known)
                     else if (g.fresh && !t->relit) toLight.push_back(t);
-                    else if (!follow(g.grid, *t, local, false)) ++g.waiting;
+                    else if (!follow(g.grid, *t, local)) ++g.waiting;
                 }
             }
     std::sort(missing.begin(), missing.end(), [](const Missing& a, const Missing& b) { return a.far < b.far; });
@@ -446,7 +453,7 @@ void ProbeLights::gather(Grid& g, const ProbeVolume& volume, Vec3 camera, float 
             followsDay_ = true;
             if (!day) t->lit = true;
             else if (g.fresh) toLight.push_back(t);
-            else follow(g.grid, *t, local, false);
+            else follow(g.grid, *t, local);
         }
     }
     JobSystem::instance().parallelFor(toLight.size(), 1, [&](size_t begin, size_t end, unsigned) {
@@ -454,6 +461,7 @@ void ProbeLights::gather(Grid& g, const ProbeVolume& volume, Vec3 camera, float 
             Tile& t = *toLight[i];
             t.light = relight(*g.grid, *t.tile, local);
             t.of = local;
+            t.since = now;
             t.relit = t.lit = true;
         }
     });
@@ -773,6 +781,7 @@ void ProbeLights::prepare(rhi::CommandList& cmd, uint32_t target, const std::vec
             usable.push_back(v);
         }
     }
+    lightNext();
     for (const ProbeVolume& v : usable) arrive(grids_.at(keyOf(v)));
     TargetTable& t = targets_[target];
     const auto stale = [&] {
