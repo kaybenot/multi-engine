@@ -50,7 +50,7 @@ public:
                          RGTexture normals, bool temporal = true, float detail = 0.0f, float detailByDepth = 0.0f);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                            RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true,
-                           float minSmoothness = 0.0f, bool temporal = false, bool gbuffer = false, RGTexture motion = {}, bool cut = false);
+                           float minSmoothness = 0.0f, bool temporal = false, bool gbuffer = false, RGTexture motion = {}, bool cut = false, uint32_t quality = 3);
     // traced: fills `out` with `screen` (this frame's SSR, may be none) and what rays found in addition
     // (RendererExtension::recordTracedReflections). screen: false: no screen-space reflections, only traced ones. minSmoothness: of the surfaces
     // that show reflections (the G-buffer's normals know it: the others get no ray). temporal: the frames are averaged later (TAA, an upscaler), so
@@ -58,6 +58,13 @@ public:
     // are averaged here (shaders/reflections.slang), over frames too: motion (this frame's motion vectors, may be none), cut (the camera jumped).
     // ---- shared screen-space resources (docs/design/ssgi.md §3), per target
     // Starts a view: forgets the graph handles of the last one (call before recording its passes).
+    // quality: QualityLevel::ssrQuality.
+    //
+    // How smooth the surfaces are that no G-buffer holds (Clustered Forward, and what a lighting path leaves to it): their shaders write it into the
+    // alpha of the color (me_core.slang: meOpaqueAlpha), recordSmoothness keeps it for the next frame, and knownNormals returns that frame's
+    // normals with it, as in a G-buffer (alpha = 1 + smoothness), or none when the last frame kept nothing.
+    RGTexture knownNormals(RenderGraph& g, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals, RGTexture motion, bool cut);
+    void recordSmoothness(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color);
     void beginView();
     // The depth pyramid (linear view depth, minimum mips) after the prepass, for SSR and SSGI.
     // invProj: the (jittered) projection the depth was drawn with. Returns the imported texture.
@@ -265,6 +272,10 @@ private:
     struct TargetState {
         Image ao, ssr, reflections, contact;  // reflections: ssr with traced ones
         Image resolved[2], resolvedState[2];  // reflections of known roughness: this frame's (resolvedNow) and the last one's
+        Image filtered;                       // this frame's, filtered once more
+        bool reflectionsFiltered = false;     // filtered is bound in place of resolved
+        Image smoothness;                     // of what is on the screen, for the next frame
+        bool smoothnessKept = false;          // the last frame wrote it
         uint32_t resolvedNow = 0;
         bool resolvedKept = false;            // the last frame wrote them
         float resolvedExposure = 0.0f;        // with this pre-exposure
@@ -286,10 +297,10 @@ private:
     };
     // The reflections found on the screen (SSR): recordReflections' first step.
     void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                 RGTexture depth, RGTexture normals, RGTexture motion, float preExposure, float minSmoothness, bool temporal);
+                                 RGTexture depth, RGTexture normals, RGTexture motion, float preExposure, float minSmoothness, bool temporal, uint32_t quality);
     // What their rays found becomes light (shaders/reflections.slang). reflections: this frame's rays.
     void recordReflectionLight(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals,
-                               RGTexture reflections, RGTexture motion, float preExposure, bool cut);
+                               RGTexture reflections, RGTexture motion, float preExposure, bool cut, uint32_t quality);
     bool ensure(Image& image, const char* name, uint32_t width, uint32_t height, rhi::TextureUsage usage, rhi::Format format = rhi::Format::RGBA16Float,
                 rhi::VisualizeHint visualize = rhi::VisualizeHint::None);
     void destroyTarget(TargetState& t);
@@ -317,7 +328,7 @@ private:
     PostProcess* post_ = nullptr;
     Image white_, black_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameAO_, frameSSR_, frameHistory_, frameContact_, framePyramid_, frameOcclusionPyramid_, frameShadowPyramid_, frameAtlasPyramid_;
+    RGTexture frameAO_, frameSSR_, frameHistory_, frameSmoothness_, frameContact_, framePyramid_, frameOcclusionPyramid_, frameShadowPyramid_, frameAtlasPyramid_;
     bool contactTraced_ = false;  // frameContact_ holds the whole shadow of the main light
     MipImage shadowPyramidImage_;
     ShadowPyramid shadowPyramid_;

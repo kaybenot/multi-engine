@@ -114,7 +114,8 @@ async function listen(page, errors) {
 
 // The color in the middle of the page.
 async function middle(page) {
-  const png = (await page.screenshot()).toString('base64');
+  // (it waits for the page's next frames: with the wall over the whole page that is up to 30 s on SwiftShader, Playwright's own limit)
+  const png = (await page.screenshot({ timeout: 120000 })).toString('base64');
   return page.evaluate(async (data) => {
     const picture = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob());
     const canvas = new OffscreenCanvas(picture.width, picture.height), context = canvas.getContext('2d');

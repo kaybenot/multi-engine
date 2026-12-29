@@ -19,7 +19,7 @@ struct FxParams
     float4 target;           // xy = this pass's output size, zw = 1 / size
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
-    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone, z = 1 there are motion vectors (tex2)
+    float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone, z = 1 there are motion vectors (tex2), w = the most steps of a ray
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -261,7 +261,7 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 // normals (alpha 1) do not say it: every surface gets a ray there.
 //
 // The reflected ray is projected to the screen and clipped to it (and to the near plane) first, so every step
-// lands on screen: 8-48 steps spread over the visible part (about one per 4 pixels on short rays). A hit is where
+// lands on screen: 8-48 steps (fewer or more by the quality) spread over the visible part (about one per 4 pixels on short rays). A hit is where
 // the ray goes from in front of the depth to behind it: the crossing is refined by bisection and accepted when
 // the ray is there within the thickness behind the surface (else it passed behind an object and marches on); at
 // the edge of a nearer object only when it reaches the object's depth there (no thickness behind thin objects).
@@ -271,14 +271,15 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 // faded the rays going away from it instead, so only views from above showed reflections.)
 
 // Whether a pixel that reads this texel shows reflections: the materials blend the four texels around them, so all pixels up to
-// one texel away count (4 x 4 at half resolution).
+// one texel away count (4 x 4 at half resolution, as many places farther apart at a quarter).
 bool fxReflects(float2 uv)
 {
     const float least = 1.0 + max(fx.params0.w, 0.0);
+    const float2 apart = fx.source.zw * max(fx.source.x * fx.target.z * 0.5, 1.0);
     for (int y = -2; y < 2; ++y)
         for (int x = -2; x < 2; ++x)
         {
-            const float a = ME_LOAD(tex1, int3(int2(clamp(uv + (float2(x, y) + 0.5) * fx.source.zw, 0.0, 0.9999) * fx.source.xy), 0)).a;
+            const float a = ME_LOAD(tex1, int3(int2(clamp(uv + (float2(x, y) + 0.5) * apart, 0.0, 0.9999) * fx.source.xy), 0)).a;
             if (a > least || (a > 0.5 && a <= 1.0))
                 return true;
         }
@@ -288,25 +289,31 @@ bool fxReflects(float2 uv)
 // The view depth (m) of the depth buffer at a uv (the texel's center), and whether it is the sky.
 float fxViewDepth(float2 uv, out bool sky)
 {
-    float d = fxDepth(uv);
+    const float d = fxDepth(uv);
     sky = meDepthIsFar(d);
-    return mul(fxColumns(fx.viewProj), float4(fxWorld(uv, d), 1.0)).w;
+    // (the last row of the inverse gives one over it: a ray asks for this at every step, so not the whole way to the world and back)
+    const float2 at = (floor(clamp(uv, 0.0, 0.9999) * fx.source.xy) + 0.5) * fx.source.zw * 2.0 - 1.0;
+    return 1.0 / dot(float4(fx.invViewProj[0].w, fx.invViewProj[1].w, fx.invViewProj[2].w, fx.invViewProj[3].w), float4(at, d, 1.0));
 }
 
 // The view depth last frame's image has at a uv (its alpha).
 float fxLastDepth(float2 uv) { return ME_LOAD(tex3, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).a; }
 
-// Two numbers in [0, 1): other ones at every texel, spread evenly over the frames.
-float2 fxRandom(uint2 texel, float frame)
+// The normal of a smooth surface at the size of a texel: the mean of those around it. Rings of rain in a puddle are finer than that, and one ray
+// from whichever slope a texel happened to hit found a neon tube from anywhere. How far they are apart makes the surface rougher instead
+// (reflections.slang: rpRoughness). Normals much farther apart are an edge, not the grain of one surface.
+float3 fxTexelNormal(float2 uv, float3 n, float smoothness)
 {
-    uint2 h = texel * 1664525u + 1013904223u;
-    h.x += h.y * 1664525u;
-    h.y += h.x * 1664525u;
-    h ^= h >> 16u;
-    h.x += h.y * 1664525u;
-    h.y += h.x * 1664525u;
-    h ^= h >> 16u;
-    return frac(float2(h & 0xFFFFu) / 65536.0 + frame * float2(0.7548776662, 0.5698402910));
+    const float2 texel = fx.target.zw;
+    float3 sum = n;
+    for (int i = 0; i < 8; ++i)
+    {
+        const float angle = float(i) * 0.785398, far = (i & 1) == 0 ? 1.0 : 2.0;
+        const float4 m = ME_LOAD(tex1, int3(int2(clamp(uv + float2(cos(angle), sin(angle)) * far * texel, 0.0, 0.9999) * fx.source.xy), 0));
+        const float3 other = normalize(m.xyz * 2.0 - 1.0), off = other - n;
+        sum += abs(m.a - 1.0 - smoothness) < 0.15 && dot(off, off) < 0.2 ? other : float3(0, 0, 0);
+    }
+    return normalize(sum);
 }
 
 // A direction in the cone a surface of this roughness (GGX alpha) reflects toward the camera: the normals of its microscopic
@@ -349,7 +356,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float3 nw = fxNormal(uv);
     if (meDepthIsFar(depth) || length(nw) < 0.5 || !fxReflects(uv))
     {
-        outImage.Store(id.xy, 0);
+        outImage.Store(id.xy, float4(0, 0, -1, 0));  // (z < 0: nobody asks for a reflection here, so reflections.slang has nothing to average)
         return;
     }
     float3 p = fxWorld(uv, depth);
@@ -360,6 +367,8 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     const float rough = 1.0 - saturate((smoothness - 0.55) / 0.25);
     if (smoothness > 0.0 && rough > 0.0)
         n = normalize(lerp(n, fxSurfaceNormalNear(uv, p, n), rough));
+    else if (smoothness > 0.0)
+        n = fxTexelNormal(uv, n, smoothness);
     float3 v = normalize(p - fx.camera.xyz);
     float3 r = reflect(v, n);
     // where the roughness is known every ray goes somewhere else into the cone, and reflections.slang averages them; a smooth surface, whose
@@ -367,7 +376,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     const float alpha = smoothness > 0.0 ? (1.0 - smoothness) * (1.0 - smoothness) : 0.0;
     const float spread = alpha * meReflectionSpread(alpha);
     if (spread > 0.002)
-        r = fxConeRay(v, n, r, spread, fxRandom(id.xy, fx.params1.y));
+        r = fxConeRay(v, n, r, spread, meScreenSequence(id.xy, uint(fx.params1.y)));
     // rays back toward the camera show what is behind it (not on screen): faded out
     float facing = saturate((dot(v, r) + 0.5) * 3.0);
     if (facing <= 0.0)
@@ -402,7 +411,9 @@ void csSSR(uint3 id : SV_DispatchThreadID)
         outImage.Store(id.xy, 0);
         return;
     }
-    int steps = clamp(int(lengthPx * 0.25), 8, 48);
+    // (many rays are averaged where the cone is wide: a third fewer steps find the same light there, a hundredth of it apart)
+    const float most = lerp(fx.params1.w, max(fx.params1.w * 0.667, min(fx.params1.w, 24.0)), saturate((alpha - 0.03) / 0.07));
+    int steps = clamp(int(lengthPx * 0.25), 8, int(most + 0.5));
     float tStart = min(1.5 / lengthPx, 0.5);  // past the pixel itself
     float jitter = fxNoise(float2(id.xy) + fx.params1.x * 5.588238);  // (another one every frame: an upscaler keeps what stays)
     float thickness = fx.params0.y;
@@ -510,7 +521,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
         }
     }
     // Right beside another thing the picture has a mixture of the two (anti-aliasing, and last frame's jitter): next to a neon tube the road is
-    // red. There it is read a little further into what the ray hit. (Not where the prepass does not say how smooth the surface is: Forward.)
+    // red. There it is read a little further into what the ray hit. (Not where nothing says how smooth the surface is.)
     if (smoothness > 0.0 && !byItself)
     {
         const float tolerance = 0.1 + 0.05 * prev.w;

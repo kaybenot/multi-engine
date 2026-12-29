@@ -122,6 +122,20 @@ void testSettings() {
     CHECK(withQualityOverrides(read.qualityLevels[1]).surfaceCacheRays == 0 && withQualityOverrides(read.qualityLevels[1]).surfaceCacheResolution == 8);
     shadowOverrides() = {};
 
+    // the player's quality of screen-space reflections: 0 turns them off, a level turns them on
+    QualityLevel mirrors = level();
+    mirrors.screenSpaceReflections = true;
+    mirrors.ssrQuality = 4;
+    CHECK(withQualityOverrides(mirrors).ssrQuality == 4);
+    shadowOverrides().ssrQuality = 0;
+    CHECK(!withQualityOverrides(mirrors).screenSpaceReflections);
+    shadowOverrides().ssrQuality = 1;
+    mirrors.screenSpaceReflections = false;
+    CHECK(withQualityOverrides(mirrors).screenSpaceReflections && withQualityOverrides(mirrors).ssrQuality == 1);
+    shadowOverrides().ssrQuality = 99;
+    CHECK(withQualityOverrides(mirrors).ssrQuality == 4);
+    shadowOverrides() = {};
+
     // Projects saved with the four levels of 0.10 look as before.
     const auto saved = [](const char* text) {
         QualityLevel q;

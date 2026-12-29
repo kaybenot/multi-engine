@@ -12,7 +12,7 @@ The path tracer (roughness 0.7, the demo's place) gives the wall 0.000025 of ref
 
 ## 2. What changed
 
-In the Deferred path the G-buffer says how rough a surface is before its reflections are looked up, so there:
+In the Deferred path the G-buffer says how rough a surface is before its reflections are looked up, so there (and since section 8 in Forward too):
 
 1. **Rays spread over the cone.** Each texel sends its ray into another part of it in every frame (the visible normals of GGX, Heitz 2018, with directions that other facets block taken more rarely). The last tenth of the cone is left out: few rays find it and it would only be noise. Smooth surfaces get the mirror's ray (section 6).
 2. **A ray that leaves a surface through its front from behind stops there.** Where the depth jumps at that place, the ray passed an edge, and it goes on.
@@ -25,7 +25,7 @@ The confidence is kept in the state texture, not only in the light's alpha: ther
 
 ## 3. Forward
 
-The depth prepass does not know the roughness, so the rays stay those of a mirror, and materials fade them out on rough surfaces (smoothness 0.5 to 0.3), which take probes and the sky instead. Drawing the smoothness in the prepass would need the materials' whole surface code there.
+The depth prepass does not know the roughness. Drawing the smoothness in it would need the materials' whole surface code there. So the rays stayed those of a mirror, and materials faded them out on rough surfaces (smoothness 0.5 to 0.3), which took probes and the sky instead. Section 8 replaces that: Forward uses the smoothness of its last frame. The old way is left for surfaces whose shader does not say how smooth it is, and for the first frame.
 
 ## 4. Measured
 
@@ -68,13 +68,81 @@ The averaging (section 2, point 4) grows with the roughness: at smoothness 0.88,
 
 The clean picture showed another fault. The road beside a neon tube, as the camera sees it, took the tube's light where the picture was blurred, or where anti-aliasing had mixed the two: a dashed red line through every window that mirrored the road. The picture's alpha is its view depth, so the blur now ends where the blurred depth is not that of the hit (`rpBlurred`), and `csSSR` reads the picture right beside an edge 1.5 pixels further into the thing the ray hit. That is also where the added light in the table comes from: the edges of the posts no longer take the dark behind them. A tube 40 times brighter than white in a floor of glass leaves 0.022 on the mirrored wall behind it instead of 0.12, with 0.99 in its place.
 
-Forward blurs in its materials without this check (`meReflectionsResolve`); it was not looked at here.
+Forward blurred in its materials without this check (`meReflectionsResolve`); since section 8 it has it too.
 
 The fine grey noise on the same windows was not a reflection but film grain: it was added to linear light before the sRGB encoding, where a step of the same size shows seven times more on a dark window than on a grey wall. It is now added to the encoded picture (`post.slang`, `testFilmGrain`); a grey surface keeps the grain it had.
 
-## 7. Open
+## 7. Open (before section 8)
 
 - The time on a graphics card was not measured. The new pass runs at half resolution with 9 rays, their depth and normals, and 4 texels of history per texel.
 - Light that changes at once stays in rough reflections for up to about 40 frames.
 - Together with reflections found with rays (Live Light) it was not looked at.
 - Where a rough and a smooth surface meet, the smooth one's reflection is weaker for a pixel: they share a texel of half the resolution.
+
+## 8. A wet road at night
+
+The Road at night, in front of a bar with neon signs (2026-12-29). In Forward the wet asphalt (smoothness 0.5 to 0.7) showed a patch of the sign with hard edges and black pieces in it. In Deferred the reflection was soft, but it pulsed, and where it was weak it fell apart into single dots.
+
+**Why.** The signs are about 16 times brighter than white in a scene that is nearly black, and small.
+
+- Forward sent one mirror ray per texel (section 3) and blurred the picture where it hit. Whether a ray hits the sign or passes it is yes or no, so the edge between the two was the sign's, however rough the road.
+- Deferred averaged 9 rays and up to 16 frames, all within 1.5 texels. At the edge of the reflection one ray in some hundred finds the sign. A place where one did was bright for the next 16 frames, and the one beside it was not.
+
+**What changed.**
+
+1. **Forward knows the smoothness from its last frame.** Opaque surfaces write `2 + smoothness` into the alpha of the HDR color (`meOpaqueAlpha`; nothing else reads it), the pass *Surface Smoothness* keeps it at half the resolution with its depth, and *Normals and Smoothness* finds each pixel's again in the next frame (motion vectors, compared by depth) and puts it beside the prepass's normal, where the G-buffer has it. From there on both paths are one: rays spread over the cone, *Reflected Light*, the same result. This runs only while the reflections are on.
+2. **The average is as wide as what is reflected.** Its size follows the hit's distance times the roughness, instead of a fixed one: up to 12 texels, and small where a thing touches the surface. It is an ellipse along the normal's direction on the screen, because roughness draws a lamp in a wet road out into a streak.
+3. **A second average for the materials** (*Reflected Light Filter*, up to 20 texels). It does not go into the history, or the light would spread from frame to frame.
+4. **Rays of neighbours differ evenly**, not by chance (the sequence SSGI uses, `meScreenSequence`).
+5. Each ray reads the picture blurred by a quarter of the cone instead of an eighth.
+6. Where nothing asks for a reflection (the sky, surfaces rougher than *Min Smoothness*) both averages are skipped, not only the rays.
+7. A step of a ray gets the view depth with one dot product instead of going to the world and back, the averages do the same for the texels around, and the filter reads the depth kept with the light. Rough surfaces take a third fewer steps: many rays are averaged there, and the light is 1 % less.
+
+8. **Rings of rain in a puddle** are finer than a texel some way off. Deferred has them in its normals, so single rays of the mirror-like water found a neon tube from anywhere in the puddle: dots that came and went. So a ray of a smooth surface takes the mean of the normals around its texel (`fxTexelNormal`), and where they differ the surface is averaged like a slightly rougher one (`rpRoughness`). Still water stays a mirror. Averaging alone, with each ray on its own slope, made the tubes wide and ragged. In the test 25 pixels a frame stood alone, now 3, as many as in still water. (Forward's prepass does not know such normals: its puddles mirror as if they lay still.)
+
+**Quality levels** (`QualityLevel::ssrQuality`, `GraphicsSettings.ScreenSpaceReflections`):
+
+| | Resolution of each axis | Steps of a ray, up to | Texels averaged, first and second |
+|---|---:|---:|---:|
+| Low | 1/4 | 24 | 5, 8 |
+| Medium | 1/2 | 24 | 8, 8 |
+| High (default) | 1/2 | 48, rough surfaces 32 | 8, 12 |
+| Ultra | 1 | 64, rough surfaces 43 | 8, 12 |
+
+The presets Low, Medium and Ultra take the level of their name.
+
+**Measured** in the cloud (llvmpipe), 960 × 540, TAA, asphalt of smoothness 0.62, `testReflectionsOnWetRoad` (`render_tests --gpu <prefix> --wet-road-only`). Grain: how far single pixels stand out from those around them where little is reflected. Pulse: how much the light of places 11 pixels wide comes and goes within 16 frames where much is.
+
+| | Grain | Pulse | Off Deferred's picture |
+|---|---:|---:|---:|
+| Forward, before | 38 % | 0.8 % | 231 % |
+| Deferred, before | 22 % | 5.3 % | |
+| Forward, High | 12 % | 1.3 % | 1 % |
+| Deferred, High | 11 % | 1.3 % | |
+| Forward, Low | 11 % | 3.4 % | 7 % |
+
+It also holds with the camera moving at 8 m/s, without anti-aliasing and with MSAA 4x (looked at, not part of the test).
+
+**On a graphics card**: The Road in a test copy, 2560 × 1440, RTX 3070, 2026-12-29. Milliseconds of all passes of the reflections, at High:
+
+| | Before | Now |
+|---|---:|---:|
+| Forward, wet road at night in front of the bar | 0.37 | 1.03 |
+| Forward, wet street at night | 0.42 | 0.95 |
+| Forward, dry street by day | 0.42 | 0.76 |
+| Deferred, wet road at night in front of the bar | 0.73 | 0.84 |
+| Deferred, wet street at night | 0.74 | 0.91 |
+| Deferred, dry street by day | 0.64 | 0.70 |
+
+Forward pays for what it did not do before: the smoothness of the last frame (0.17) and the two averages (0.43 at the bar). Of the 1.03 the rays are 0.42. Without point 6 it was about 1.45, without point 7 about 1.2.
+
+The levels in front of the bar, Forward, measured before point 7: Low 0.7, Medium 1.0, High 1.2, Ultra 3.7. In one of three rounds with point 7 the rays took 0.67 instead of 0.42, the first time those shaders ran on that computer; two later rounds gave 0.42 and 0.43. The cause is not known.
+
+**Reflection probes** fill in what is not on screen, as before: a hit's confidence says how much of the cone the rays found, and probes give the rest. A probe in front of the test's bar brings back the sign above the edge of the screen and the lanterns, with no seam on the asphalt. In a puddle, a mirror, a neon tube shows a second time, faintly and a little beside the first: the probe's box is not the wall the tube hangs on.
+
+**Open.**
+
+- Ultra costs three times as much as High: every pixel sends a ray.
+- A light found by very few rays still leaves a faint, slowly changing spot at the far edge of its reflection.
+- Surfaces with clear coat and shaders that write their own alpha keep the mirror's ray in Forward.
+- A surface that comes into view has no smoothness in Forward for one frame.

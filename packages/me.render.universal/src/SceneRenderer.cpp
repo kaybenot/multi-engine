@@ -945,7 +945,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     extensionFrame.leaves = std::ranges::any_of(materials_, [&](const GpuMaterial& m) {
         return m.alive && m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.surface == SurfaceType::Leaves;
     });
-    extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
+    extensionFrame.reflections = quality_.screenSpaceReflections && quality_.ssrQuality > 0 && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     extensionFrame.frameSet = &build_.frameSet;
     extensionFrame.frameOffset = &build_.frameOffset;
     auto extensionData = [&](const ExtensionSlot& s) {  // what collect() stored for it
@@ -1562,8 +1562,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         const bool traceReflections = rays.frame && traced.reflections, reflecting = wantSSR || traceReflections;
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
+        // How smooth a surface is decides what it reflects. The G-buffer says it; for what is drawn without one, the last frame's picture does
+        build_.keepSmoothness = reflecting && (!deferred || forwardBegin < opaqueCount || terrainVisible);
+        const RGTexture known = build_.keepSmoothness ? effects_->knownNormals(graph_, current_, frameIndex, fxCamera, build_.depth, normals, build_.motion, cameraCut) : RGTexture{};
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
-                                    reflecting ? normals : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal, deferred, build_.motion, cameraCut);
+                                    reflecting ? (known ? known : normals) : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal,
+                                    deferred || known, build_.motion, cameraCut, quality_.ssrQuality);
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);
@@ -1682,6 +1686,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     RGTexture opaquePicture;
     if ((wantSSR || wantSSGI || wantTraced) && build_.colorStarted)
         opaquePicture = effects_->recordColorHistory(graph_, current_, frameIndex, build_.color, preExposure_);  // (with mips: SSGI, SSR on rough surfaces)
+    if (build_.keepSmoothness && build_.colorStarted) effects_->recordSmoothness(graph_, current_, frameIndex, build_.color);
     for (ExtensionSlot& s : extensions_)
         if (s.active) s.extension->recordAfterSky(graph_, build_.color, build_.depth);
     graph_.endGroup();  // Opaque
@@ -2155,6 +2160,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.extensionLights[0] = 1.0f;
             fd.extensionLights[1] = static_cast<float>(extensionLights.binStride - 1);
         }
+        if (build_.keepSmoothness) fd.extensionLights[2] = 1.0f;
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = effects_->shadowsTraced() ? 2.0f : 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
             std::memcpy(fd.ssgi, ssgi_->frameData(), sizeof(fd.ssgi));

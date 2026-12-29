@@ -473,7 +473,7 @@ float4 psTerrain(TerrainVaryings v) : SV_Target
         color = lerp(color, float3(0.0, 0.0, 0.0), edge * 0.8);
     }
     color = lerp(color, float3(1.0, 0.65, 0.05), terrain.material1.w * 0.25);
-    return float4(color, 1.0);
+    return float4(color, meOpaqueAlpha(px.surface.smoothness));
 }
 
 // Depth + normals prepass (prepass.slang's output: the world normal).

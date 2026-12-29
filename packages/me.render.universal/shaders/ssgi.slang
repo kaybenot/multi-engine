@@ -80,32 +80,6 @@ static const float SSGI_WATCH_FRAMES = 6.0;
 static const float SSGI_STEADY_FRAMES = 32.0;
 static const float SSGI_STEADY = 0.02;
 
-// Two numbers per pixel and frame that spread evenly over neighbors and frames together: Roberts' R2 sequence along a
-// Hilbert curve (as in XeGTAO).
-float2 ssgiSequence(uint2 pixel, uint frame)
-{
-    uint x = pixel.x & 63u, y = pixel.y & 63u, along = 0;
-    for (uint side = 32u; side > 0u; side >>= 1u)
-    {
-        const uint right = (x & side) != 0 ? 1u : 0u, up = (y & side) != 0 ? 1u : 0u;
-        along += side * side * ((3u * right) ^ up);
-        if (up == 0)
-        {
-            if (right == 1)
-            {
-                x = 63u - x;
-                y = 63u - y;
-            }
-            const uint t = x;
-            x = y;
-            y = t;
-        }
-    }
-    const uint n = along + 288u * (frame & 1023u);
-    // in whole numbers: a float has too few digits left for the fraction of a large one
-    return float2(uint2(3242174889u, 2447445414u) * n) * (1.0 / 4294967296.0);
-}
-
 // The full-resolution pixel a low-resolution one stands for (the top-left of its block).
 int2 ssgiFullPixel(uint2 id) { return int2(id) * int(sp.light.z); }
 
@@ -311,7 +285,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     // lit, at full resolution): directions nothing moving covers add nothing
     float fallbackScale = complete ? 0.0 : sp.light.y;
     float baked = complete ? 1.0 : place.probes.weight;  // how far the base light knows what is off the screen
-    float2 noise = ssgiSequence(id.xy, uint(sp.trace2.y));
+    float2 noise = meScreenSequence(id.xy, uint(sp.trace2.y));
     MEMemorySample memory = meMemoryNone();
 #if !ME_TIER_COMPAT
     if (sp.memory.shift.w > 0.5 && !complete && baked < 0.99)

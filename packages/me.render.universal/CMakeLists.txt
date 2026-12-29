@@ -84,7 +84,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     clouds:csClouds:compute clouds:csCloudShadows:compute clouds:csCloudAmbient:compute clouds:vsClouds:vertex clouds:psClouds:fragment
     lens:csShaftMask:compute lens:csShaftBlur:compute lens:psShafts:fragment
     lens:csFlareVisibility:compute lens:vsFlare:vertex lens:psFlare:fragment lens:psFlareApply:fragment
-    prepass:psPrepass:fragment surfacelight:psSurfaceLight:fragment surfacelight:csLightSources:compute screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute reflections:csReflections:compute
+    prepass:psPrepass:fragment surfacelight:psSurfaceLight:fragment surfacelight:csLightSources:compute screenfx:csGTAO:compute screenfx:csAOBlur:compute screenfx:csSSR:compute reflections:csReflections:compute reflections:csReflectionsFilter:compute smoothness:csKnownNormals:compute smoothness:csSmoothness:compute
     motionblur:csBlurVelocity:compute motionblur:csBlurSpread:compute motionblurapply:psMotionBlur:fragment
     dof:csDofPrepare:compute dof:csDofSpread:compute dof:csDofBokeh:compute dof:csDofGaussian:compute dofapply:psDepthOfField:fragment doffocus:csDofFocus:compute
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute

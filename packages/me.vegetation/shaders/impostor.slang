@@ -160,7 +160,7 @@ float4 psImpostor(ImpostorVaryings v) : SV_Target
     surface.emission = 0;
     surface.alpha = 1;
     surface.light = meNoBaseLight();
-    return float4(meShadeLit(surface, v.positionWS, meViewDirection(v.positionWS)), 1.0);
+    return float4(meShadeLit(surface, v.positionWS, meViewDirection(v.positionWS)), meOpaqueAlpha(surface.smoothness));
 }
 
 [shader("fragment")]

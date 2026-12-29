@@ -640,7 +640,17 @@ public:
                     }
                 }
                 check("Ambient occlusion", l.ambientOcclusion);
-                check("Screen space reflections", l.screenSpaceReflections);
+                {
+                    uint32_t reflections = l.screenSpaceReflections ? std::min(l.ssrQuality, 4u) : 0;
+                    const uint32_t before = reflections;
+                    combo("Screen space reflections", reflections, kSsgi, 5,
+                          "Smooth surfaces reflect what is on screen (when the map turns it on): Low at a quarter of the resolution, Medium at half of it with "
+                          "half the steps per ray, High with all of them, Ultra at the full resolution (about four times the time of High).");
+                    if (reflections != before) {
+                        l.screenSpaceReflections = reflections > 0;
+                        if (reflections > 0) l.ssrQuality = reflections;
+                    }
+                }
                 {
                     // (any power of two in the settings file; the list has the usual ones)
                     static const char* kProbe[] = {"Off", "32", "64", "128", "256", "512", "1024", "2048"};

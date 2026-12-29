@@ -75,7 +75,8 @@ struct MEFrame
                          // w = 1 the main light is in the base light of surfaces already (LightMode::Baked)
     float4 ssr;          // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = history exposure ratio, w = its last mip
     // lights of renderer extensions, e.g. particle lights (me_lighting.slang)
-    float4 extensionLights; // x = 1 lights of renderer extensions in the cluster bins (bindings 18, 19), y = lights per cluster
+    float4 extensionLights; // x = 1 lights of renderer extensions in the cluster bins (bindings 18, 19), y = lights per cluster;
+                            // z = 1 opaque surfaces write their smoothness into the color's alpha (meOpaqueAlpha)
     // camera-relative rendering: positions here (positionWS, cameraPos, lights, ...) are relative to a
     // render origin near the camera; the world position is position + origin (meAbsoluteWorld)
     float4 origin;       // xyz = the render origin in the world
@@ -106,6 +107,10 @@ struct MEFrame
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;
+
+// The alpha an opaque surface writes: 2 + its smoothness for the reflections of the next frame (smoothness.slang), else 1. (Without a G-buffer
+// nothing knows it before the surface is drawn. Every alpha from 1 on is opaque to what comes later.)
+float meOpaqueAlpha(float smoothness) { return meFrame.extensionLights.z > 0.5 ? 2.0 + saturate(smoothness) : 1.0; }
 
 // Data of materials and objects, one after another: the values of every material drawn this frame, entities' own values
 // (component MaterialValues, meProperty in generated shaders) and the objects' light records (me_baselight.slang).
