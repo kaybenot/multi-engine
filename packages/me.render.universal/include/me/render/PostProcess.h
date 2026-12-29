@@ -150,6 +150,7 @@ private:
         uint32_t glowIndex = 0;                            // the one written last
         uint32_t glowAge = 0;                              // resolves since then (0 = never written)
         float glowExposure = 0.0f;
+        RGTexture glowOf;                                  // the resolved picture it was made for (this frame's graph)
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;

@@ -113,45 +113,43 @@ uint framesUnchanged(uint pixel, float brightness, float spread, bool known)
     return count;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void csTaa(uint3 id : SV_DispatchThreadID)
+// What the 3x3 pixels around one show: the sums that say how alike they are, and which of them is nearest.
+struct TaaAround
 {
-    if (any(id.xy >= uint2(taa.output.xy)))
-        return;
-    float2 uv = (float2(id.xy) + 0.5) * taa.output.zw;
-    float2 texel = taa.input.zw;
-    // this frame without the jitter: the content of uv is where the jitter moved it
-    float2 curUv = uv + taa.jitter.xy;
-
-    float3 m1 = 0, m2 = 0;
-    float3 center = 0;
-    float3 blur = 0;
-    float closest = ME_DEPTH_FAR;
-    float2 closestUv = uv;
-    [unroll]
-    for (int y = -1; y <= 1; ++y)
+    float3 m1, m2, blur, center;
+    float closest;
+    int2 at;
+    __init()
     {
-        [unroll]
-        for (int x = -1; x <= 1; ++x)
+        m1 = m2 = blur = center = 0;
+        closest = ME_DEPTH_FAR;
+        at = 0;
+    }
+    // c: compressed
+    [mutating]
+    void add(int x, int y, float3 c, float d)
+    {
+        const float3 ycocg = toYCoCg(c);
+        m1 += ycocg;
+        m2 += ycocg * ycocg;
+        blur += c * ((x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0));
+        if (x == 0 && y == 0)
+            center = c;
+        if (meDepthInFront(d, closest))  // nearest surface in the neighborhood: its motion (sharp edges of moving objects)
         {
-            float2 o = float2(x, y) * texel;
-            float3 c = compress(max(tex0.SampleLevel(curUv + o, 0).rgb, 0));
-            float3 ycocg = toYCoCg(c);
-            m1 += ycocg;
-            m2 += ycocg * ycocg;
-            blur += c * ((x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0));
-            if (x == 0 && y == 0)
-                center = c;
-            float d = tex3.SampleLevel(uv + o, 0).r;
-            if (meDepthInFront(d, closest))  // nearest surface in the neighborhood: its motion (sharp edges of moving objects)
-            {
-                closest = d;
-                closestUv = uv + o;
-            }
+            closest = d;
+            at = int2(x, y);
         }
     }
-    blur /= 16.0;
+};
+float3 taaColor(float2 uv) { return compress(max(tex0.SampleLevel(uv + taa.jitter.xy, 0).rgb, 0)); }
+
+void resolvePixel(uint3 id, TaaAround around)
+{
+    const float2 uv = (float2(id.xy) + 0.5) * taa.output.zw;
+    const float3 m1 = around.m1, m2 = around.m2, center = around.center;
+    const float2 closestUv = uv + float2(around.at) * taa.input.zw;
+    const float3 blur = around.blur / 16.0;
     float2 motion = tex2.SampleLevel(closestUv, 0).xy;
     float2 prevUv = uv - motion;
 
@@ -188,6 +186,55 @@ void csTaa(uint3 id : SV_DispatchThreadID)
         result = (current * wc + history * wh) / (wc + wh);
     }
     outImage.Store(id.xy, float4(uncompress(min(result, 0.999)), 1));
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csTaa(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(taa.output.xy)))
+        return;
+    // this frame without the jitter: the content of uv is where the jitter moved it (taaColor)
+    const float2 uv = (float2(id.xy) + 0.5) * taa.output.zw;
+    TaaAround around;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            const float2 at = uv + float2(x, y) * taa.input.zw;
+            around.add(x, y, taaColor(at), tex3.SampleLevel(at, 0).r);
+        }
+    resolvePixel(id, around);
+}
+
+// The same for a frame as large as the output (no upscaling): there the places that neighbors read are the same ones, so a group reads the
+// 10 x 10 that its pixels need once: 3 reads a pixel, not 18.
+#define ME_TAA_SIDE 10
+groupshared float4 taaNear[ME_TAA_SIDE * ME_TAA_SIDE];  // rgb = the color (compressed), a = the depth
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csTaaShared(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 own : SV_GroupThreadID, uint index : SV_GroupIndex)
+{
+    for (int i = int(index); i < ME_TAA_SIDE * ME_TAA_SIDE; i += 64)
+    {
+        const float2 at = (float2(int2(group.xy) * 8 + int2(i % ME_TAA_SIDE, i / ME_TAA_SIDE) - 1) + 0.5) * taa.output.zw;
+        taaNear[i] = float4(taaColor(at), tex3.SampleLevel(at, 0).r);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(id.xy >= uint2(taa.output.xy)))
+        return;
+    TaaAround around;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            const float4 near = taaNear[(int(own.y) + 1 + y) * ME_TAA_SIDE + int(own.x) + 1 + x];
+            around.add(x, y, near.rgb, near.a);
+        }
+    resolvePixel(id, around);
 }
 
 // ------------------------------------------------------------------------------ what bloom gets of thin bright things

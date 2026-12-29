@@ -1149,11 +1149,20 @@ void csSsgiStabilize(uint3 id : SV_DispatchThreadID)
 // texels further along know for that side (meSsgiAlong)? Surfaces read it here (meSsgiSample): with the search in their own shader all pixels
 // of a group waited for the few on a ledge, 0.2 to 0.4 ms of a frame.
 // tex0 = depth pyramid, tex1 = the prepass normals; the light itself through the frame set. outA: meSsgiLedges.
+#define ME_LEDGE_SIDE 9
+groupshared float4 ledgeNear[ME_LEDGE_SIDE * ME_LEDGE_SIDE];  // the texels a group's texels lie between: xyz = the way they face, w = depth
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csSsgiLedges(uint3 id : SV_DispatchThreadID)
+void csSsgiLedges(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 own : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
     const int2 size = int2(sp.low.xy), at = int2(id.xy);
+    for (int k = int(index); k < ME_LEDGE_SIDE * ME_LEDGE_SIDE; k += 64)
+    {
+        const int2 q = clamp(int2(group.xy) * 8 + int2(k % ME_LEDGE_SIDE, k / ME_LEDGE_SIDE), int2(0, 0), size - 1);
+        ledgeNear[k] = float4(meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy), meSsgiChroma.Load(int3(q, 0)).w);
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(at >= size))
         return;
     const int divisor = int(sp.light.z);
@@ -1161,9 +1170,10 @@ void csSsgiLedges(uint3 id : SV_DispatchThreadID)
     float depths[4];
     for (int i = 0; i < 4; ++i)
     {
-        const int2 q = clamp(at + ME_SCREEN_TAP[i], int2(0, 0), size - 1);
-        normals[i] = meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy);
-        depths[i] = meSsgiChroma.Load(int3(q, 0)).w;
+        const int2 q = int2(own.xy) + ME_SCREEN_TAP[i];
+        const float4 near = ledgeNear[q.y * ME_LEDGE_SIDE + q.x];
+        normals[i] = near.xyz;
+        depths[i] = near.w;
     }
     // the side most of the pixels face that need it (Boyer and Moore's vote, and the mean of those who voted for it)
     float votes = 0.0, count = 0.0, depth = 0.0;

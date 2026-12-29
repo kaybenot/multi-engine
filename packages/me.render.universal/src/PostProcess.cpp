@@ -289,7 +289,7 @@ void PostProcess::prewarm(AntiAliasing aa, rhi::Format output, rhi::Format hdr) 
         graphicsPipeline("post.psSmaaWeights", rhi::Format::RGBA8Unorm);
         graphicsPipeline("post.psSmaaBlend", output);
     }
-    for (const char* e : {"taa.csCameraMotion", "taa.csTaa", "taa.csTaaGlow", "sky.csTransmittance", "sky.csMultiScattering", "sky.csSkyView", "skycube.csSkyFaces",
+    for (const char* e : {"taa.csCameraMotion", "taa.csTaa", "taa.csTaaShared", "taa.csTaaGlow", "sky.csTransmittance", "sky.csMultiScattering", "sky.csSkyView", "skycube.csSkyFaces",
                           "skycube.csSkyPrefilter", "skycube.csSkyHarmonics", "skycube.csAerialPerspective"})
         computePipeline(e);
 }
@@ -686,7 +686,9 @@ bool PostProcess::record(const Inputs& in) {
             PostPush push{};
             set4(push.a, 1.0f / static_cast<float>(sd.width), 1.0f / static_cast<float>(sd.height), hq || i > 0 ? 1.0f : 0.0f, i == 0 ? 1.0f : 0.0f);
             const RGTexture glow = i == 0 ? in.glow : RGTexture{};
-            set4(push.b, glow ? 1.0f : 0.0f);
+            // (nothing between the resolve and here changed the picture: no depth of field, motion blur or lens flares)
+            const bool average = glow && t.glowOf == src;
+            set4(push.b, average ? 2.0f : glow ? 1.0f : 0.0f);
             g.addPass(i == 0 ? "Bloom Prefilter" : "Bloom Down", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.read(src);
                 if (glow) b.read(glow);
@@ -913,7 +915,9 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     RenderGraph& g = *in.graph;
     RGGroup group(g, "TAA");
     beginFrame(in.frameIndex);
-    const rhi::Pipeline pipeline = computePipeline("taa.csTaa");
+    const RGTextureDesc cd = g.desc(in.color);
+    // (a frame of the output's size: neighbors read the same places, so a group reads them once)
+    const rhi::Pipeline pipeline = computePipeline(cd.width == in.outputWidth && cd.height == in.outputHeight ? "taa.csTaaShared" : "taa.csTaa");
     if (!pipeline) return {};
     TargetState& t = targets_[in.target];
     if (t.historyWidth != in.outputWidth || t.historyHeight != in.outputHeight || !t.history[0].image || !t.cycle.buffer) {
@@ -932,7 +936,6 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     }
     const bool valid = t.historyValid && !in.reset;
     const uint32_t readIndex = t.historyIndex, writeIndex = 1 - t.historyIndex;
-    const RGTextureDesc cd = g.desc(in.color);
     TaaParams p{};
     set4(p.input, static_cast<float>(cd.width), static_cast<float>(cd.height), 1.0f / static_cast<float>(cd.width), 1.0f / static_cast<float>(cd.height));
     set4(p.output, static_cast<float>(in.outputWidth), static_cast<float>(in.outputHeight), 1.0f / static_cast<float>(in.outputWidth),
@@ -1016,6 +1019,7 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
 }
 
 RGTexture PostProcess::recordTemporalGlow(const TemporalInputs& in, RGTexture resolved, const EnvironmentSettings& env, const QualityLevel& quality) {
+    targets_[in.target].glowOf = {};
     if (!ready_ || !resolved || !wantsBloom(env, quality)) return {};
     const rhi::Pipeline pipeline = computePipeline("taa.csTaaGlow");
     if (!pipeline) return {};
@@ -1090,6 +1094,7 @@ RGTexture PostProcess::recordTemporalGlow(const TemporalInputs& in, RGTexture re
     });
     t.glowIndex = writeIndex;
     t.glowAge = 1;
+    t.glowOf = resolved;
     t.glowExposure = in.preExposure;
     return glow;
 }

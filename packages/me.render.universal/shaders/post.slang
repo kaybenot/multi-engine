@@ -207,7 +207,8 @@ float3 prefilter(float3 c)
 }
 
 // pass.a: xy = texel size of the source, z = 1: 13-tap filter (else 4 taps), w = 1: first (prefilter)
-// pass.b: x = 1: tex1 holds the light that thin bright things lost (or won) in temporal anti-aliasing (taa.slang, csTaaGlow)
+// pass.b: x = 1: tex1 holds the light that thin bright things lost (or won) in temporal anti-aliasing (taa.slang, csTaaGlow); 2: the source is
+// the picture that average was made for, so what comes out has the average's brightness anyway: the average itself, one read instead of 14
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csBloomDown(uint3 id : SV_DispatchThreadID)
@@ -218,8 +219,13 @@ void csBloomDown(uint3 id : SV_DispatchThreadID)
         return;
     float2 uv = (float2(id.xy) + 0.5) / float2(w, h);
     float2 texel = pass.a.xy;
-    float3 c = pass.a.z > 0.5 ? downsample13(tex0, uv, texel) : downsample4(tex0, uv, texel);
-    if (pass.b.x > 0.5)
+    float3 c;
+    [branch]
+    if (pass.b.x > 1.5)
+        c = max(tex1.SampleLevel(uv, 0).rgb, 0.0);
+    else
+        c = pass.a.z > 0.5 ? downsample13(tex0, uv, texel) : downsample4(tex0, uv, texel);
+    if (pass.b.x > 0.5 && pass.b.x < 1.5)
     {
         float4 glow = tex1.SampleLevel(uv, 0);
         c = max(c + glow.rgb * glow.a, 0.0);
