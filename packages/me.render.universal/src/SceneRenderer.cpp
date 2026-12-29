@@ -1896,6 +1896,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         temporalFrame.worldToView = view.view;
         temporalFrame.projection = cameraProjection;
         temporalFrame.previousViewProjection = prevViewProj;
+        RGTexture glow;  // what the resolve takes from thin bright things, for bloom
         if (upscaler && build_.motion) {
             const RGTexture color = build_.color;
             graph_.addPass("Upscale", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
@@ -1933,7 +1934,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             t.preExposure = preExposure_;
             t.sharpness = quality_.taaSharpness;
             t.reset = cameraCut;
-            if (const RGTexture resolved = post_->recordTemporal(t)) build_.color = resolved;
+            if (const RGTexture resolved = post_->recordTemporal(t)) {
+                glow = post_->recordTemporalGlow(t, resolved, view.environment, quality_);
+                build_.color = resolved;
+            }
         }
         // lens effects on the HDR image
         if (effects_) {
@@ -1950,6 +1954,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         in.target = current_;
         in.frameIndex = frameIndex;
         in.hdr = build_.color;
+        in.glow = glow;
         in.destination = post;
         in.encodeSRGB = !featuresAfter;
         in.hdrHeadroom = target.hdrPicture ? target.hdr.headroom() : 0.0f;

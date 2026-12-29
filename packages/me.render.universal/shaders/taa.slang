@@ -6,6 +6,7 @@
 // (docs/design/taa.md): the offsets repeat every 8 frames, so there the picture before the resolve does too.
 #include "me_tier.slang"
 #include "me_depth.slang"
+#include "me_bloomdown.slang"
 struct TaaParams
 {
     float4 invViewProj[4];  // this frame, jittered (what drew the depth)
@@ -187,4 +188,64 @@ void csTaa(uint3 id : SV_DispatchThreadID)
         result = (current * wc + history * wh) / (wc + wh);
     }
     outImage.Store(id.xy, float4(uncompress(min(result, 0.999)), 1));
+}
+
+// ------------------------------------------------------------------------------ what bloom gets of thin bright things
+// The resolve averages bounded values, sharpens them, and cuts the history to its surroundings while anything moves: a mark thinner
+// than a pixel and many times brighter than white loses most of its light then, and gets it back, or more than it had, once nothing
+// moves. In the picture that hardly shows (it is white either way), but bloom would pulse with every movement. So bloom has an average
+// of its own, in linear light and at the size it starts with. rgb = that average, a = how much of it the resolved picture lacks
+// (below 0: has too much): csBloomDown adds it.
+// tex0 = the color before the resolve, tex1 = last frame's average, tex2 = motion, tex3 = the resolved color.
+// output = the size of the average; settings: xy = a texel of the resolved picture, z, w = weight of the new frame where nothing moves
+// and in motion; cycle: x = 1: bloom starts with the 13-tap filter. Both pictures go through the filter that bloom uses, so
+// that what it adds to its own first step takes away exactly what the resolved picture put there.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csTaaGlow(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= uint2(taa.output.xy)))
+        return;
+    float2 uv = (float2(id.xy) + 0.5) * taa.output.zw;
+    float2 texel = taa.settings.xy;
+    bool wide = taa.cycle.x > 0.5;
+    float3 current = wide ? downsample13(tex0, uv + taa.jitter.xy, texel) : downsample4(tex0, uv + taa.jitter.xy, texel);
+    float3 resolved = wide ? downsample13(tex3, uv, texel) : downsample4(tex3, uv, texel);
+    current = clamp(current, 0.0, 60000.0);
+    resolved = clamp(resolved, 0.0, 60000.0);
+    // the brightest place around: what shines is what must stay together, and the history may not be brighter
+    float2 motion = 0;
+    float brightest = -1, nearby = 0;
+    int reach = wide ? 2 : 3;
+    for (int y = -reach; y < reach; ++y)
+        for (int x = -reach; x < reach; ++x)
+        {
+            float2 at = uv + (float2(x, y) * 2.0 + 1.0) * texel;
+            float light = luma(tex0.SampleLevel(at + taa.jitter.xy, 0).rgb);
+            nearby = max(nearby, light);
+            if (max(abs(x + 0.5), abs(y + 0.5)) < 1.0 && light > brightest)
+            {
+                brightest = light;
+                motion = tex2.SampleLevel(at, 0).xy;
+            }
+        }
+    float shown = luma(resolved);
+    float3 average = current;
+    float2 before = uv - motion;
+    if (taa.jitter.z > 0.5 && all(before >= 0) && all(before <= 1))
+    {
+        float3 history = historyCatmullRom(before) * taa.jitter.w;  // (a bilinear one spreads what moves until it is too dim to bloom)
+        // light that is nowhere around in this frame is gone, or was never here (the way back leads to what stood in front)
+        float known = max(luma(history), 1e-6);
+        history *= min(1.0, nearby / known);
+        known = min(known, max(nearby, 1e-6));
+        // moving things meet the pixels at ever new places, and what is behind them changes: less history
+        float weight = lerp(taa.settings.z, taa.settings.w, saturate(4.0 * length(motion * taa.output.xy)));
+        // light many times that of the average, in this frame and in the resolved picture, is new: a flash does not wait
+        float there = min(luma(current), shown);
+        float fresh = smoothstep(4.0, 8.0, there / known);
+        average = lerp(lerp(history, current, weight), current * (there / max(luma(current), 1e-6)), fresh);
+    }
+    float light = max(luma(average), 1e-6);
+    outImage.Store(id.xy, float4(average, clamp((light - shown) / light, -1000.0, 1.0)));
 }

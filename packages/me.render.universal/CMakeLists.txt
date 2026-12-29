@@ -72,7 +72,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     post:csHistogram:compute post:csExposure:compute post:csBloomDown:compute post:csBloomUp:compute
     post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment
     post:psFxaa:fragment post:psSmaaEdges:fragment post:psSmaaWeights:fragment post:psSmaaBlend:fragment
-    taa:csCameraMotion:compute taa:csTaa:compute motion:vsMotion:vertex motion:vsShapeMotion:vertex motion:psMotion:fragment
+    taa:csCameraMotion:compute taa:csTaa:compute taa:csTaaGlow:compute motion:vsMotion:vertex motion:vsShapeMotion:vertex motion:psMotion:fragment
     sky:csTransmittance:compute sky:csMultiScattering:compute sky:csSkyView:compute
     sky:vsSky:vertex sky:psSky:fragment sky:psAerialPerspective:fragment
     skycube:csSkyFaces:compute skycube:csSkyPrefilter:compute skycube:csSkyHarmonics:compute
