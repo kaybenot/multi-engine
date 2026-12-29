@@ -120,8 +120,6 @@ struct FogPlace
     float3 direction;
     float2 along;      // the piece of the ray in the cell (distances)
     float sun;         // how much of the sun gets into the cell past its shadow map (0..1)
-    bool hidden;       // no part of it is in front of what the camera sees
-    bool deep;         // far behind what the camera sees there and next to it: nothing on the screen is blended with it
 };
 
 // The place of a hidden cell: no part of it is in front of what the camera sees there. It is not seen itself, but the cells of the grid
@@ -129,7 +127,7 @@ struct FogPlace
 FogPlace fogHiddenPlace(uint2 cell, float slice, float2 at, float seen)
 {
     const float start = meFogDistanceOf(slice), end = meFogDistanceOf(slice + 1.0);
-    FogPlace place = (FogPlace)0;
+    FogPlace place;
     float2 column = float2(cell) + at;
     place.along = float2(start, end);
     // Next to it the camera may see as far (the edge of a post, a wall running away from it): the air there is what it is blended with.
@@ -152,11 +150,10 @@ FogPlace fogHiddenPlace(uint2 cell, float slice, float2 at, float seen)
     const float before = meFogDistanceOf(max(slice - 1.0, 0.0));
     if (farthest <= start && seen > before)
         place.along = float2(before, seen);
-    place.hidden = true;
-    place.deep = farthest <= start && seen <= before;
     place.direction = fogRay(column, place.origin);
     place.position = place.origin + place.direction * lerp(place.along.x, place.along.y, fog.grid.w + 0.5);
     place.front = place.origin + place.direction * place.along.x;
+    place.sun = fogSunShadow(place.position);
     return place;
 }
 
@@ -423,24 +420,12 @@ void csInject(uint3 id : SV_DispatchThreadID)
 {
     if (any(id >= uint3(fog.grid.xyz)))
         return;
-    FogPlace place = fogPlace(id.xy, float(id.z));
+    const FogPlace place = fogPlace(id.xy, float(id.z));
+    float3 p = place.position;
     float3 origin;
     const float3 direction = fogRay(float2(id.xy) + 0.5, origin);
     const float middleDistance = meFogDistanceOf(float(id.z) + 0.5);
     const float3 middle = origin + direction * middleDistance;
-
-    // Most of the grid lies behind walls and under the ground (at least half of it, inside a car more). There a cell is worked out in every
-    // other frame, whole groups of 8 x 8 at a time (a group is as slow as its slowest cell); in between it keeps what it had.
-    float4 kept;
-    const bool resting = fog.jitter.w > 0.0 && place.deep;
-    if (resting && ((id.x / 8u + id.y / 8u + id.z + uint(fog.jitter.w)) & 1u) != 0u && fogHistory(middle, kept))
-    {
-        outVolume.Store(id, kept);
-        return;
-    }
-    if (place.hidden)
-        place.sun = fogSunShadow(place.position);
-    const float3 p = place.position;
 
     // density: height fog (with noise), local volumes
     float extinction = meFogDensity(p.y);
@@ -500,7 +485,7 @@ void csInject(uint3 id : SV_DispatchThreadID)
             }
             h.rgb = min(h.rgb, most * h.a);
         }
-        result = lerp(result, h, (resting ? fog.mult.w * fog.mult.w : fog.mult.w) * weight);  // (at rest every other frame: twice as much new)
+        result = lerp(result, h, fog.mult.w * weight);
     }
     outVolume.Store(id, result);
 }

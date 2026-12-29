@@ -92,21 +92,6 @@ Test: also `--lanterns-only` (`driving_fog_test.inl`): the driver's view parked 
 | Inside the car (0.0007 parked) at 2 / 8 / 17 / 40 m/s | 0.016 / 0.091 / 0.116 / 0.137 | 0.0000 at all of them |
 | The glow outside (0.38 parked) at 2 / 8 / 17 / 40 m/s | 0.039 / 0.079 / 0.119 / 0.175 | 0.008 / 0.001 / 0.009 / 0.001 |
 
-## Cells nobody sees
-
-The dearest pass of the volumetric fog is the one that lights its grid (`csInject`): at High and 1440p 320 x 180 x 64 cells, each with its lamps, their shadows and the light of its place. On an RTX 3070 that is 1.5 to 1.7 ms of a frame of 8 to 9 ms in a game's night (2026-12-29), more than its reflections, ambient occlusion and anti-aliasing each. Yet at least half of the cells lie behind walls and under the ground; from a driver's seat nearly all of them do.
-
-They cannot be left out: when the camera moves they come into view, and without a history they would show the noise of a single frame. But they need not be new in every frame. A cell is **deep** when it begins behind everything the camera sees in its column and in the four beside it, and the cell before it is hidden there too, so that no pixel's fog is blended with it. Deep cells are worked out in every other frame, in between they keep their history, looked up at the same place in the world as always. The frame's own share is then twice as large (0.9 squared of the history stays), so they settle as fast as before.
-
-- **Whole groups take turns**, 8 x 8 cells of a slice in a checkerboard: a group waits for its slowest cell, single cells would save little.
-- **The turns swap every 16 frames**, because the places in a cell repeat after 16 (Halton): each cell gets every one of them.
-- Without a depth of this frame (cameras for render textures without a prepass) or without a history every cell is worked out.
-- A hidden cell's shadow of the sun is looked up after that choice, not before.
-
-What is seen is computed as before, in every frame.
-
-Considered: a longer rest (every fourth frame: what comes out from behind a corner would be up to four frames old, and its history has to be thrown away at each change of light), a list of cells to work out with an indirect dispatch (the light clusters are the same for a whole group, and the groups that rest cost next to nothing already), and half the slices (visible in beams of light).
-
 ## Limits
 
 - The shadows of things that move still leave some of their last frames in the fog.
@@ -115,3 +100,7 @@ Considered: a longer rest (every fourth frame: what comes out from behind a corn
 - The grid knows what is on the screen. The air of a room whose walls are out of the picture falls back to the sky.
 - Lightmaps alone do not light the air: bake light probes with them.
 - The simple fog does not get brighter than the sky's: lamps show in the volumetric fog only.
+
+## Tried and dropped: cells nobody sees in every other frame
+
+At least half of the grid lies behind walls and under the ground, and lighting the grid is the dearest effect of a night at High (1.5 to 1.7 ms at 1440p on an RTX 3070, 2026-12-29). Working those cells out in every other frame, a group of 8 x 8 at a time, gave the same picture, but only 0.1 ms: hidden cells are cheap already, the time goes into the ones in sight.

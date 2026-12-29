@@ -415,7 +415,6 @@ bool Fog::record(const Inputs& in) {
     p.jitter[0] = halton(jitterIndex, 3);
     p.jitter[1] = halton(jitterIndex, 5);
     p.jitter[2] = lightsBefore_.empty() ? 0.0f : 1.0f;
-    p.jitter[3] = history && in.depth ? static_cast<float>(1 + (frameNumber + frameNumber / 16) % 2) : 0.0f;  // (the jitter repeats after 16: each cell gets all of it)
     for (int c = 0; c < 3; ++c) p.scatter[c] = std::clamp(f.albedo[static_cast<size_t>(c)], 0.0f, 1.0f);
     p.scatter[3] = std::clamp(f.anisotropy, -0.95f, 0.95f);
     p.mult[0] = std::max(f.sunIntensity * in.sunFogIntensity, 0.0f);
