@@ -110,6 +110,28 @@ float4 rpRay(float4 hit, float alpha)
     return float4(min(light * rp.params1.x, 60000.0) * hit.w, hit.w);
 }
 
+// How rough a surface looks at the size of a texel: a smooth one whose normals differ from texel to texel (rings of rain in a puddle, the grain of
+// a lacquer) sends its few rays anywhere, and one that found a neon tube was a dot beside its picture. Together they are the cone of a rougher
+// surface. A still puddle stays a mirror. (Normals much farther apart are an edge, not the grain of one surface.)
+float rpRoughness(int2 texel, float4 normal, float3 n, float alpha)
+{
+    if (alpha > 0.1)
+        return alpha;
+    float apart = 0.0, count = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        const int2 t = clamp(texel + int2(i < 2 ? i * 2 - 1 : 0, i < 2 ? 0 : i * 2 - 5), int2(0, 0), int2(rp.target.xy) - 1);
+        const float4 m = normals.Load(int3(rpPixel(t), 0));
+        const float3 off = normalize(m.xyz * 2.0 - 1.0) - n;
+        const float d = dot(off, off);
+        if (abs(m.a - normal.a) > 0.15 || d > 0.2)
+            continue;
+        apart += d;
+        count += 1.0;
+    }
+    return sqrt(alpha * alpha + min(apart / max(count, 1.0), 0.04));
+}
+
 // Where around a texel other rays of the same surface say something about its reflection: an ellipse, as long as a share of the cone is wide in the
 // picture. A mirror's picture is drawn out by roughness along the surface's normal on the screen, and seen at a shallow angle far less across it
 // (a lamp in a wet road: a streak). So a wide reflection is averaged over many rays, and one that touches the surface stays sharp.
@@ -160,12 +182,14 @@ void csReflections(uint3 id : SV_DispatchThreadID)
     const float3 n = normalize(normal.xyz * 2.0 - 1.0), p = rpWorld(pixel, depth);
     const float viewDepth = mul(rpColumns(rp.viewProj), float4(p, 1.0)).w;
 
+    const float seenAlpha = rpRoughness(texel, normal, n, alpha);
+
     // the rays of the surface around this place: it reflects nearly the same cone there
     const float4 center = rpRay(own, alpha);
     float weights = rpWeight(center);
     float4 sum = center * weights;
     float footprint = own.w > 0.0 ? own.z * own.w : 0.0, footprints = max(own.w, 0.0);
-    if (alpha > 0.026)
+    if (seenAlpha > 0.026)
     {
         // how far away what it reflects is: as the last frame saw it, or this texel's ray
         float seen = own.w > 0.0 ? own.z : 0.0;
@@ -177,7 +201,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
             const float kept = all(last >= 0.0) && all(last < 1.0) ? lastState.Load(int3(int2(last * rp.target.xy), 0)).w : 0.0;
             seen = kept > 0.0 ? kept : seen;
         }
-        const RpKernel k = rpKernel(pixel, p, n, viewDepth, alpha, seen, 0.35, 1.5, 12.0);
+        const RpKernel k = rpKernel(pixel, p, n, viewDepth, seenAlpha, seen, 0.35, 1.5, 12.0);
         const float turn = rpTurn(texel, rp.params.x), tolerance = 0.006 * viewDepth + 0.01;
         const RpPlane plane = rpPlane(p, n);
         const int count = int(rp.params1.y);
@@ -206,7 +230,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
 
     // the frames before: a smooth surface's picture stands behind it like a mirror's, a rough one's light stays on it
     float frames = 0.0, far = footprints > 0.0 ? footprint / footprints : 0.0;
-    const float most = 1.0 + 15.0 * saturate((alpha - 0.01) / 0.12);
+    const float most = 1.0 + 15.0 * saturate((seenAlpha - 0.01) / 0.12);
     if (rp.params.z > 0.0 && most > 1.0)
     {
         const float2 uv = (float2(pixel) + 0.5) * rp.source.zw;
@@ -229,7 +253,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
             float unused;
             const float2 still = meScreenPrevUv(p, rpColumns(rp.prevViewProj), unused);
             const float2 mirrored = meScreenPrevUv(p + normalize(p - rp.camera.xyz) * min(away, 500.0), rpColumns(rp.prevViewProj), unused);
-            last += (mirrored - still) * ((1.0 - smoothstep(0.02, 0.2, alpha)) * (1.0 - moves));
+            last += (mirrored - still) * ((1.0 - smoothstep(0.02, 0.2, seenAlpha)) * (1.0 - moves));
         }
         int2 from;
         float4 bilinear;
@@ -280,13 +304,15 @@ void csReflectionsFilter(uint3 id : SV_DispatchThreadID)
     const float4 own = rays.Load(int3(texel, 0)), state = motion.Load(int3(texel, 0));
     const float4 normal = normals.Load(int3(pixel, 0));
     const float perceptual = saturate(2.0 - normal.a), alpha = perceptual * perceptual;
-    if (own.w > -1.5 || alpha <= 0.026)
+    const float3 n = normalize(normal.xyz * 2.0 - 1.0);
+    const float seenAlpha = own.w > -1.5 ? 0.0 : rpRoughness(texel, normal, n, alpha);
+    if (seenAlpha <= 0.026)
     {
         outLight.Store(id.xy, own);
         return;
     }
-    const float3 n = normalize(normal.xyz * 2.0 - 1.0), p = rpWorld(pixel, depthTexture.Load(int3(pixel, 0)).r);
-    const RpKernel k = rpKernel(pixel, p, n, state.y, alpha, state.w, 0.5, 1.0, 20.0);
+    const float3 p = rpWorld(pixel, depthTexture.Load(int3(pixel, 0)).r);
+    const RpKernel k = rpKernel(pixel, p, n, state.y, seenAlpha, state.w, 0.5, 1.0, 20.0);
     const float turn = rpTurn(texel, 0.0), tolerance = 0.006 * state.y + 0.01;
     const RpPlane plane = rpPlane(p, n);
     float weights = 1.0;

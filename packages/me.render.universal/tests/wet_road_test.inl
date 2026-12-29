@@ -6,7 +6,7 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
     std::printf("reflections on a wet road at night\n");
     using namespace me::shadergraph;
     std::vector<std::pair<ShaderHandle, MaterialHandle>> made;
-    auto material = [&](const char* name, float smoothness, Vec3 glow) -> MaterialHandle {
+    auto material = [&](const char* name, float smoothness, Vec3 glow, bool rain = false) -> MaterialHandle {
         Graph graph = makeDefaultGraph(MaterialModel::Lit);
         graph.find(graph.master(false))->values[3] = {smoothness, 0, 0, 0};
         const NodeId light = graph.add("input.vector3", 0, 0);
@@ -14,6 +14,18 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
         graph.find(light)->values[1] = {glow.y, 0, 0, 0};
         graph.find(light)->values[2] = {glow.z, 0, 0, 0};
         CHECK(graph.connect(light, 0, graph.master(false), 4));
+        if (rain) {  // rings around falling drops, each a few centimetres wide: finer than the pixels of a puddle some way off
+            const NodeId rings = graph.add("util.custom", 0, 0), position = graph.add("input.position", 0, 0), time = graph.add("input.time", 0, 0);
+            graph.find(position)->choices["Space"] = 4;  // Absolute World
+            Node& n = *graph.find(rings);
+            n.texts["Name"] = "Rings";
+            n.texts["Inputs"] = "float3 P, float Time";
+            n.texts["Outputs"] = "float3 Out";
+            n.texts["Body"] = "float2 slope = 0.0;\nfor (int i = 0; i < 2; ++i)\n{\n    float2 at = P.xz * 3.0 + i * 0.5, cell = floor(at), from = (frac(at) - 0.5) / 3.0;\n"
+                              "    float t = frac(Time * 1.3 + frac(sin(dot(cell, float2(12.99, 78.23)) + i) * 43758.5)), away = length(from) + 1e-4, wave = away - 0.42 * t;\n"
+                              "    slope += from / away * sin(wave * 55.0) * exp(-wave * wave * 420.0) * (1.0 - t);\n}\nOut = normalize(float3(slope * 0.3, 1.0));";
+            CHECK(graph.connect(position, 0, rings, 0) && graph.connect(time, 0, rings, 1) && graph.connect(rings, 0, graph.master(false), 1));
+        }
         const ShaderHandle shader = scene.createShader(compileGraph(app.device().caps(), graph, std::string("wet_road_") + name));
         const MaterialHandle m = shader ? scene.createMaterial(shader, MaterialFile{}) : 0;
         CHECK(m != 0);
@@ -21,7 +33,8 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
         return m;
     };
     const MaterialHandle asphalt = material("asphalt", 0.62f, {}), water = material("water", 0.95f, {}), plaster = material("plaster", 0.18f, {}),
-                         amber = material("amber", 0.18f, {60, 42, 18}), neon = material("neon", 0.18f, {60, 1.2f, 2.2f}), white = material("white", 0.18f, {60, 60, 60});
+                         amber = material("amber", 0.18f, {60, 42, 18}), neon = material("neon", 0.18f, {60, 1.2f, 2.2f}), white = material("white", 0.18f, {60, 60, 60}),
+                         rain = material("rain", 0.95f, {}, true);
     std::vector<DrawItem> items;
     auto add = [&](Vec3 at, Vec3 size, Vec3 color, MaterialHandle m) {  // at: the middle of it
         DrawItem item = box({at.x, at.y - size.y * 0.5f, at.z}, size, color.x, color.y, color.z);
@@ -98,15 +111,16 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
         Light mean;           // over the last frames
         float grain = 0.0f;   // how much single pixels stand out from those around them where little light is reflected, as a share of it
         float pulse = 0.0f;   // how much the light of larger places comes and goes where much is
+        float dots = 0.0f;    // pixels a frame that shine alone, brighter than all those a little way off
     };
-    auto look = [&](RenderPath path, uint32_t level) {
+    auto look = [&](RenderPath path, uint32_t level, const char* more = "") {
         QualityLevel quality = qualityBefore;
         quality.antiAliasing = AntiAliasing::TAA;
         quality.screenSpaceReflections = true;
         quality.ssrQuality = level;
         scene.setQuality(quality);
         scene.setRenderPath(path);
-        const std::string name = std::string(path == RenderPath::Deferred ? "deferred" : "forward") + "_" + std::to_string(level);
+        const std::string name = std::string(path == RenderPath::Deferred ? "deferred" : "forward") + "_" + std::to_string(level) + more;
         std::vector<Light> frames;
         Light own;
         for (const bool reflections : {false, true}) {
@@ -154,7 +168,18 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
             }
         }
         seen.grain = static_cast<float>(grain / std::max(faint, 1e-6)), seen.pulse = static_cast<float>(pulse / std::max(bright, 1e-6));
-        std::printf("  %s: grain %.3f, pulse %.3f\n", name.c_str(), seen.grain, seen.pulse);
+        for (const Light& f : frames)
+            for (int y = top + 5; y < static_cast<int>(H) - 5; ++y)
+                for (int x = 5; x < static_cast<int>(W) - 5; ++x) {
+                    const size_t i = static_cast<size_t>(y) * W + static_cast<size_t>(x);
+                    float around5 = 0.0f;
+                    for (int k = 0; k < 16; ++k) {
+                        const float angle = 0.3926991f * static_cast<float>(k);
+                        around5 = std::max(around5, f[i + static_cast<size_t>(static_cast<ptrdiff_t>(std::lround(5.0f * std::sin(angle))) * static_cast<ptrdiff_t>(W) + std::lround(5.0f * std::cos(angle)))]);
+                    }
+                    if (f[i] > around5 + 0.15f) seen.dots += 1.0f / static_cast<float>(frames.size());
+                }
+        std::printf("  %s: grain %.3f, pulse %.3f, %.1f pixels in dots\n", name.c_str(), seen.grain, seen.pulse, seen.dots);
         return seen;
     };
     // Few rays find a sign many times brighter than white. The road around it is an even blur, not dots that come and go, and Forward, which
@@ -172,6 +197,12 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
     CHECK(apartLow < 0.15 * all);
     for (const Seen* s : {&forward, &deferred, &low}) CHECK(s->grain < 0.17f);
     CHECK(forward.pulse < 0.025f && deferred.pulse < 0.025f && low.pulse < 0.06f);
+    // Rain draws rings into the puddles. Only Deferred knows their normals before the reflections: single rays then find a neon tube from
+    // anywhere in the puddle, and stood in it as dots.
+    for (DrawItem& item : items)
+        if (item.material == water) item.material = rain;
+    const Seen rings = look(RenderPath::Deferred, 3, "_rain");
+    CHECK(rings.dots < 8.0f);  // (3; 25 without rpRoughness, 2 in puddles that lie still)
     scene.setRenderPath(pathBefore);
     scene.setQuality(qualityBefore);
     for (const auto& [shader, m] : made) {

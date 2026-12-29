@@ -98,6 +98,8 @@ The Road at night, in front of a bar with neon signs (2026-12-29). In Forward th
 6. Where nothing asks for a reflection (the sky, surfaces rougher than *Min Smoothness*) both averages are skipped, not only the rays.
 7. A step of a ray gets the view depth with one dot product instead of going to the world and back, the averages do the same for the texels around, and the filter reads the depth kept with the light. Rough surfaces take a third fewer steps: many rays are averaged there, and the light is 1 % less.
 
+8. **Rings of rain in a puddle** are finer than a texel some way off. Deferred has them in its normals, so single rays of the mirror-like water found a neon tube from anywhere in the puddle: dots that came and went. Where the normals of a smooth surface differ from texel to texel, it is averaged like a rougher one, as rough as they are apart (`rpRoughness`). Still water stays a mirror. In the test 25 pixels a frame stood alone, now 3, as many as in still water. (Forward's prepass does not know such normals: its puddles mirror as if they lay still.)
+
 **Quality levels** (`QualityLevel::ssrQuality`, `GraphicsSettings.ScreenSpaceReflections`):
 
 | | Resolution of each axis | Steps of a ray, up to | Texels averaged, first and second |
