@@ -1039,7 +1039,7 @@ RGTexture PostProcess::recordTemporalGlow(const TemporalInputs& in, RGTexture re
     set4(p.output, static_cast<float>(w), static_cast<float>(h), 1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h));
     set4(p.jitter, in.jitterX, in.jitterY, valid ? 1.0f : 0.0f, valid && t.glowExposure > 0.0f ? in.preExposure / t.glowExposure : 1.0f);
     // the offsets repeat every 8 frames: at rest the average covers a few rounds of them
-    set4(p.settings, 1.0f / static_cast<float>(in.outputWidth), 1.0f / static_cast<float>(in.outputHeight), 0.05f, 0.25f);
+    set4(p.settings, 1.0f / static_cast<float>(in.outputWidth), 1.0f / static_cast<float>(in.outputHeight), 0.05f, 0.5f);
     set4(p.cycle, quality.highQualityBloom ? 1.0f : 0.0f);
     rhi::Buffer uniform = {};
     uint64_t uniformOffset = 0;

@@ -57,8 +57,8 @@ In a dark car the glow around the thin lit marks of a dashboard came and went wi
 
 **What changed.** The resolve stays as it is. Bloom gets an average of its own (`csTaaGlow` in `shaders/taa.slang`, `PostProcess::recordTemporalGlow`): the picture before the resolve, in linear light, at the size bloom starts with (a quarter or half of the picture) and through the same filter, reprojected with the motion of the brightest of the pixels. Bloom's first step adds the difference between that average and the resolved picture, with its sign. The difference, not the average itself, because depth of field and motion blur work on the resolved picture in between.
 
-- The new frame counts for 5 % at rest and up to 25 % in motion. The history is read with the Catmull-Rom filter: a bilinear one spread moving marks until they were below bloom's threshold.
-- Where neither the new frame nor the resolved picture has a sixteenth of what the average shows, the thing is gone: the new frame counts for 25 % there too, and the glow of a lamp switched off is gone after about 4 frames.
+- The new frame counts for 5 % at rest and up to 50 % in motion. The history is read with the Catmull-Rom filter: a bilinear one spread moving marks until they were below bloom's threshold.
+- The average may not be brighter than the brightest place around it in the new frame (12 x 12 pixels, 8 x 8 with high quality bloom). That takes away what is switched off, and what the motion vectors bring from a wrong place: without it a shaking dashboard left streaks of light below its dials.
 - What is new does not wait: light over 4 to 8 times that of the average, in the new frame and in the resolved picture, is taken at once. So a muzzle flash blooms in its first frame.
 
 It runs only with the engine's TAA and bloom on. Memory at 1440p: 4 MB, 15 MB with high quality bloom.
@@ -68,19 +68,19 @@ It runs only with the engine's TAA and bloom on. Memory at 1440p: 4 MB, 15 MB wi
 **Tried and dropped.**
 
 - Taking whatever is brighter in the new frame than in the average: the glow at rest rose and fell by a sixth, once in the 8 frames.
-- Cutting the average to 16 times the resolved picture, and the new frame to 8 times what was there (against sparkles): both took half of the light of a shaking dashboard, because single places miss a thin mark for a frame.
-- The new frame alone once something moves: a little stronger, but less even (9.9 to 16.5 in the test at a render scale of 0.67, now 10.0 to 12.4).
+- Cutting the average to 16 times the resolved picture at the same place, and the new frame to 8 times what was there (against sparkles): both took about half of the light of a shaking dashboard, because single places miss a thin mark for a frame.
+- The new frame alone once something moves: a little stronger, but less even.
 
 **Measured** with `render_tests --gpu <prefix> --taa-only`: 24 marks of a fifth of a pixel to a whole one, 14 times white, in front of a dark wall. Light of the wall around them (linear, thousandths), lowest and highest frame, bloom from a quarter of the picture:
 
 | | before | after |
 |---|---|---|
 | without TAA, camera moving | 10.7 to 13.7 | the same |
-| still | 390 to 743 | 12.1 to 12.4 |
-| 0.3 pixels a frame | 26 to 425 | 10.4 to 12.3 |
-| 1.2 pixels a frame | 24 to 90 | 9.2 to 11.4 |
-| the 24 frames after a stop | 22 to 394 | 9.2 to 10.1 |
+| still | 390 to 743 | 12.2 to 12.5 |
+| 0.3 pixels a frame | 26 to 425 | 10.9 to 12.8 |
+| 1.2 pixels a frame | 24 to 90 | 9.5 to 12.7 |
+| the 24 frames after a stop | 22 to 394 | 9.5 to 10.3 |
 
-In a game, a car's dashboard at night (1280 x 720, software driver at a few frames a second, so with more movement from frame to frame than on a card), the glow between the marks in sRGB, 0 to 255: standing 35 before, 36 after; driving 6 to 9 before, 27 to 31 after; without anti-aliasing 33.
+In a game, a car's dashboard at night (1280 x 720, software driver at a few frames a second, so with more movement from frame to frame than on a card), the glow between the marks in sRGB, 0 to 255: standing 35 before, 36 after; driving 6 to 9 before, 25 to 31 after; without anti-aliasing 33. The time the pass takes on a card is not measured.
 
 Limits: the marks themselves are still drawn dimmer in motion than at rest, as before. An upscaler of a card maker takes the place of the resolve, and bloom then reads its picture as it did.
