@@ -94,6 +94,7 @@ private:
         DistantLight of;                     // what it is lit by, along its grid's axes
         std::shared_ptr<Lighting> lighting;
         DistantLight next;
+        uint64_t since = 0;                  // the frame its light was last asked for
         float scale() const { return relit ? light.scale : tile->scale; }
     };
     struct Grid {  // a volume's grid: its directory of tiles in the table
@@ -140,7 +141,8 @@ private:
     Grid* gridOf(const ProbeVolume& volume);
     Tile* tileOf(const std::shared_ptr<const ProbeTile>& tile, const ProbeGrid& grid, uint64_t id);
     void gather(Grid& g, const ProbeVolume& volume, Vec3 camera, float range, const DistantLight* day);
-    bool follow(const std::shared_ptr<const ProbeGrid>& grid, Tile& t, const DistantLight& day, bool now);
+    bool follow(const std::shared_ptr<const ProbeGrid>& grid, Tile& t, const DistantLight& day);
+    void lightNext();
     void takeLight(Tile& t);
     void arrive(Grid& g);
     void dropUnused();
@@ -174,6 +176,12 @@ private:
     ProbeScreen screen_;
     bool saidFull_ = false, followsDay_ = false;
     uint32_t lighting_ = 0;    // tiles that are being lit
+    struct Wanted {
+        Tile* tile;
+        std::shared_ptr<const ProbeGrid> grid;
+        DistantLight day;
+    };
+    std::vector<Wanted> wanted_;  // that want new light, while a frame is prepared
 };
 
 }  // namespace me::render
