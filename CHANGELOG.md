@@ -6,23 +6,42 @@ section from the titles of the pull requests merged since the previous release; 
 
 ## [0.11.0] - 2026-12-29
 
-- Surface cache: cheaper, five levels, and no black sides while the camera turns (#262)
-- Live light: cheaper rays in detailed buildings, still objects share structures (#215)
-- Steam and Discord: a game's status, Join buttons and co-op over Steam (#258)
-- Games have their own icon: one picture for every build (#266)
-- Clean reflections in glass and even film grain in the dark (#267)
-- Fix a crash when a game with masked UI closes (#264)
-- Editors that AI assistants forget in the background close themselves (#265)
-- Fix dark dots, black lines and streaks at edges in global illumination (#271)
-- Keep bloom steady with temporal anti-aliasing (#269)
-- Fix reflections on wet roads at night, add quality levels for screen-space reflections (#270)
-- Smoother frames while a game builds its world: uploads no longer wait for the graphics card (#272)
-- Prefabs with baked light can move: they take turns, and their parts are where they are drawn (#268)
-- Light probes: asked once for the screen, faster in both rendering paths (#273)
-- Keep light probes in step with a day that passes quickly (#274)
-- No hitch when ground appears under a car or a character (#275)
-- Fix white smears over boxes with rounded borders on Windows (#276)
-- Cheaper light on ledges and bloom with temporal anti-aliasing (#277)
+Cheaper global illumination, smoother frames in worlds that are built while you play, cleaner pictures at night, and Steam and Discord.
+
+**Light**
+
+- Surface cache: five quality levels, about 0.8 ms cheaper for the same picture (RTX 3070, 1440p), and two new levels below. Shaded sides of pillars no longer turn black while the camera turns (#262)
+- Ray traced light is cheaper in detailed buildings: still objects share structures (#215)
+- Light probes are asked once for the whole screen: faster with Deferred and Clustered Forward (#273)
+- Prefabs with baked light can move, and light probes keep in step with a day that passes quickly. Lighting of moving prefabs is still being improved: with many of them, new light can arrive late (#268, #274)
+- No dark dots, black lines and streaks at edges and behind headlights, with every live method of global illumination (#271)
+
+**Picture**
+
+- Reflections on wet roads at night are soft and steady with both render paths. Screen-space reflections have quality levels, also for players (#270)
+- Clean reflections in glass, and film grain that is even in the dark (#267)
+- Bloom stays steady with temporal anti-aliasing (#269, #277)
+- No white smears over lists and checkboxes with a border and slightly rounded corners in Windows builds on big screens (#276)
+
+**Smoothness**
+
+- Meshes and textures made while playing no longer wait for the graphics card (#272)
+- New ground under a car or a character no longer holds up the tick (#275)
+
+**Games and tools**
+
+- Steam and Discord: a game's status, Join buttons, and co-op over Steam's network without open ports, in three packages that are off by default. Tested with stand-ins for both platforms so far, not yet with the real ones (#258)
+- A game's own icon: one picture for every build (#266)
+- Editors that AI assistants forget in the background close themselves and keep unsaved changes (#265)
+- Fixed a crash when a game with masked UI closes (#264)
+
+**When you update a project**
+
+- Packages with C++ code must be built again (package ABI 133).
+- Projects keep the look of their surface cache: the old Very Low is now called Medium, Low is High, High is Very High. In C#, `SurfaceCacheQuality.VeryLow` and `Low` are now cheaper levels; use `Medium` for the old Very Low, also for a choice your game saved for its players.
+- Scenes with bloom and temporal anti-aliasing look different: bright signs and lamps get about the glow they have without anti-aliasing. Check the strength of your bloom. The steady glow costs about 0.25 ms (RTX 3070, 1440p).
+- With Clustered Forward, screen-space reflections show on rough surfaces again and cost about 0.3 to 0.7 ms more on High (RTX 3070, 1440p). Low is cheaper.
+- Steam sign-in (`me.auth.steam`) now switches on the package `me.steam`. Its old settings keep working.
 
 ## [0.10.1] - 2026-12-28
 
