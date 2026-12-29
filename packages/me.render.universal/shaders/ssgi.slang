@@ -1186,7 +1186,8 @@ void csSsgiLedges(uint3 id : SV_DispatchThreadID)
             const float d = tex0.Load(int3(x, y, 0)).r;
             const float4 near = bilinear * exp(-abs(d - float4(depths[0], depths[1], depths[2], depths[3])) / max(d, 1e-3) * 40.0);
             const float weights = dot(near, 1.0);
-            if (weights <= 1e-3 || dot(near, smoothstep(0.7, 0.95, facing)) >= 0.3 * weights)
+            const float need = weights > 1e-3 ? 1.0 - smoothstep(0.05, 0.3, dot(near, smoothstep(0.7, 0.95, facing)) / weights) : 0.0;
+            if (need <= 0.0)
                 continue;
             if (votes <= 0.0)
             {
@@ -1197,14 +1198,14 @@ void csSsgiLedges(uint3 id : SV_DispatchThreadID)
             }
             if (dot(n, side) < 0.9)
             {
-                votes -= 1.0;
+                votes -= need;
                 continue;
             }
-            votes += 1.0;
-            count += 1.0;
-            sum += n;
-            depth += d;
-            inside += f;
+            votes += need;
+            count += need;
+            sum += n * need;
+            depth += d * need;
+            inside += f * need;
         }
     float4 sh = 0.0, chroma = 0.0, normal = 0.0;
     if (count > 0.0)
@@ -1215,7 +1216,8 @@ void csSsgiLedges(uint3 id : SV_DispatchThreadID)
         const bool complete = meSsgiIsComplete(meSsgiChroma.Load(int3(at, 0)).z);
         float3 cocgVis;
         const float along = meSsgiAlong(at, inside, depth, normal.xyz, complete, sh, cocgVis);
-        normal.w = smoothstep(0.0, 0.01, along);
+        // (where hardly a pixel needs it any more it fades out, before it is gone: pixels around the texel read it, too)
+        normal.w = smoothstep(0.0, 0.01, along) * saturate(count);
         sh /= max(along, 1e-6);
         cocgVis /= max(along, 1e-6);
         chroma = float4(cocgVis + float3(0.0, 0.0, complete ? ME_SSGI_COMPLETE : 0.0), depth);
