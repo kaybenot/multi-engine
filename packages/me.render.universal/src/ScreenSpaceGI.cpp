@@ -129,6 +129,8 @@ bool ScreenSpaceGI::init(rhi::Device& context, ScreenEffects* effects, rhi::Reso
     }
     // (without it transparent surfaces take the light they take without GI)
     if (ctx_->caps().tier == rhi::Tier::Full) {
+        ledges_ = pipeline("csSsgiLedges");
+        if (!ledges_) logWarn("global illumination without the light of ledges narrower than its texels (ssgi.csSsgiLedges)");
         volumeTiles_ = pipeline("csSsgiVolumeTiles", "ssgivolume");
         volumeReduce_ = pipeline("csSsgiVolumeReduce", "ssgivolume");
         volume_ = pipeline("csSsgiVolume", "ssgivolume");
@@ -164,6 +166,7 @@ void ScreenSpaceGI::destroyTarget(TargetState& t) {
         destroy(t.finalA[i]);
         destroy(t.finalB[i]);
     }
+    destroy(t.ledges);
     destroy(t.surfaces);
     destroy(t.volume);
     for (Image& tiles : t.volumeTiles) destroy(tiles);
@@ -182,7 +185,7 @@ void ScreenSpaceGI::shutdown() {
     if (!ctx_) return;
     for (auto& [id, t] : targets_) destroyTarget(t);
     targets_.clear();
-    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &stabilize_, &volumeTiles_, &volumeReduce_, &volume_, &forget_})
+    for (rhi::Pipeline* p : {&surfaces_, &trace_, &temporal_, &filter_, &stabilize_, &ledges_, &volumeTiles_, &volumeReduce_, &volume_, &forget_})
         if (*p) {
             ctx_->destroyPipeline(*p);
             *p = {};
@@ -258,6 +261,11 @@ rhi::TextureView ScreenSpaceGI::normalView(uint32_t target) const {
     return it != targets_.end() && it->second.active ? it->second.historyC[it->second.current].view : black_.view;
 }
 
+rhi::TextureView ScreenSpaceGI::ledgeView(uint32_t target) const {
+    auto it = targets_.find(target);
+    return frameLedges_ && it != targets_.end() ? it->second.ledges.view : black_.view;
+}
+
 rhi::TextureView ScreenSpaceGI::volumeView(uint32_t target) const {
     auto it = targets_.find(target);
     return frameVolume_ && it != targets_.end() ? it->second.volume.view : noVolume_.view;
@@ -275,7 +283,7 @@ rhi::TextureView ScreenSpaceGI::memoryView(uint32_t target) const {
 
 void ScreenSpaceGI::beginView() {
     std::memset(memoryData_, 0, sizeof(memoryData_));
-    frameLight_ = frameChroma_ = frameNormal_ = frameVolume_ = frameMemory_ = frameDistances_ = {};
+    frameLight_ = frameChroma_ = frameNormal_ = frameLedges_ = frameVolume_ = frameMemory_ = frameDistances_ = {};
     std::memset(frameData_, 0, sizeof(frameData_));
 }
 
@@ -572,6 +580,28 @@ bool ScreenSpaceGI::record(const Inputs& in) {
             dispatch(c, stabilizePipe, sb, lw, lh);
         };
     });
+    // --- the light of what is narrower than a texel (the pass reads the result through the frame set)
+    if (ledges_ && q.divisor > 1 && ensure(t.ledges, "SSGI Ledges", lw * 3, lh, kHdr, rhi::VisualizeHint::None)) {
+        const RGTexture ledges = import(g, "SSGI Ledges", t.ledges, false);
+        const rhi::Pipeline ledgesPipe = ledges_;
+        g.addPass("SSGI Ledges", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            if (reads) reads(b);
+            b.read(pyramid);
+            b.read(normals);
+            b.read(outA);
+            b.read(outB);
+            b.read(accC);
+            b.write(ledges, RGUsage::StorageWrite);
+            return [=](RGContext& c) {
+                ScreenEffects::ScreenBindings sb = traceParams;
+                sb.textures[0] = c.view(pyramid);
+                sb.textures[1] = c.view(normals);
+                sb.storage[0] = c.view(ledges);
+                dispatch(c, ledgesPipe, sb, lw, lh);
+            };
+        });
+        frameLedges_ = ledges;
+    }
     for (Image* img : {&t.historyA[cur], &t.historyB[cur], &t.historyC[cur], &t.finalA[cur], &t.finalB[cur]}) img->valid = true;
     t.current = cur;
     t.active = true;

@@ -1614,6 +1614,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             b.read(ssgi_->lightTexture());
             b.read(ssgi_->chromaTexture());
             b.read(ssgi_->normalTexture());
+            if (ssgi_->ledgeTexture()) b.read(ssgi_->ledgeTexture());
             if (ssgi_->memoryTexture()) {
                 b.read(ssgi_->memoryTexture());
                 b.read(ssgi_->memoryDistances());
@@ -2425,7 +2426,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             using rhi::ResourceType;
             const TargetHandle surroundings = capture_.active && !capture_.ownSky ? capture_.view : current_;
             const Sky::Bindings sb = sky_->bindings(surroundings);
-            const rhi::ResourceWrite writes[33] = {
+            const rhi::ResourceWrite writes[34] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -2448,6 +2449,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(21, ResourceType::SampledTexture, probes_->screen().texture() ? probes_->screen().view(current_) : ssgi_->lightView(current_)),
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
+                rhi::textureWrite(41, ResourceType::SampledTexture, ssgi_->ledgeView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::textureWrite(38, ResourceType::SampledTexture, ssgi_->volumeView(current_)),
                 rhi::textureWrite(39, ResourceType::SampledTexture, ssgi_->memoryView(current_)),

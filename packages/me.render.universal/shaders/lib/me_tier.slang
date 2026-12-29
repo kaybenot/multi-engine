@@ -114,6 +114,9 @@ float meLoadLevel(int4 c) { return float(c.w); }
 #define ME_LIGHTMAP_DATA 1
 #endif
 
+// Light on ledges narrower than a texel of the GI: asked in a pass of its own, else by the pixels themselves.
+#define ME_SSGI_LEDGES (ME_SSGI_NORMALS && !ME_TIER_COMPAT)
+
 #if ME_TIER_COMPAT && !ME_BACKEND_WEBGPU
 // Screen-space derivatives as the SPIR-V 1.0 instructions: Slang's own ddx / ddy / fwidth raise a
 // fragment shader's SPIR-V version to 1.4, which a Vulkan 1.1 device cannot load.
