@@ -1098,6 +1098,28 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
             CHECK(draw() != first);
         }
         const auto lit = draw();
+        // the picture compared below is that of probes asked once for the screen; screen-space GI asks them in passes of its own
+        const auto asksOnce = [&](bool ssgi) {
+            render::SceneView seen = view;
+            seen.environment.ssgi.enabled = ssgi ? 1 : 0;
+            const auto target = renderer.createTarget();
+            renderer.setTarget(target);
+            renderer.ensureTarget(W, H);
+            for (int f = 0; f < 3; ++f) {  // (real frames: the graph tells about the last complete one)
+                app.pollEvents({});
+                app.beginUi();
+                app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) { renderer.render(cmd, frame, seen, items); });
+            }
+            const auto graphs = renderer.graph().lastFrame();
+            const bool asked =
+                !graphs.empty() && std::ranges::any_of(graphs.back().passes, [](const auto& pass) { return pass.name == "Light Probes" && !pass.culled; });
+            app.device().waitIdle();
+            renderer.setTarget(0);
+            renderer.destroyTarget(target);
+            return asked;
+        };
+        CHECK(asksOnce(false) == (app.device().caps().tier == rhi::Tier::Full));
+        CHECK(!asksOnce(true));
         if (c.levels) {
             // no farther than told
             view.lighting.probes[0].range = 8.0f;
@@ -1279,7 +1301,7 @@ void testDrawn(render::AppWindow& app, const Tracing& t, const std::string& pict
         std::printf("  %-18s %u pixels, off by %.4f on average, %.2f %% by more than 0.04; light 1 is %.3f of a white sky\n", c.name, checked, difference / checked / 3,
                     100.0 * off / checked, ofProbes / ofSky);
         CHECK(std::abs(ofProbes / ofSky - 1.0) < 0.01);
-        CHECK(checked > W * H / 3 && difference / checked / 3 < 0.006 && off < checked / 100);
+        CHECK(checked > W * H / 3 && difference / checked / 3 < 0.007 && off < checked / 200);
         if (!picture.empty() && c.yaw == 0.0f && c.path == RenderPath::ClusteredForward) {
             auto job = t.tracer.createJob(scene, receivers, {.samples = 64, .bounces = 6, .portionMs = 100}, &error);
             job->finish();

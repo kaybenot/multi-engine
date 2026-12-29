@@ -41,6 +41,7 @@ me_add_package(
         src/DepthOfField.cpp
         src/MotionBlur.cpp
         src/ScreenSpaceGI.cpp
+        src/ProbeScreen.cpp
         src/RendererExtension.cpp
         src/LightingPath.cpp
         src/TexturePreview.cpp
@@ -92,7 +93,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
     ssgi:csSsgiSurfaces:compute ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute ssgi:csSsgiStabilize:compute
     ssgivolume:csSsgiVolumeTiles:compute:full ssgivolume:csSsgiVolumeReduce:compute:full ssgivolume:csSsgiVolume:compute:full
-    ssgimemory:csSsgiMemoryForget:compute:full
+    ssgimemory:csSsgiMemoryForget:compute:full probescreen:csProbeScreen:compute:full
     msaa:psResolvePrepass:fragment msaa:psResolveLights:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
     uitexture:vsUi:vertex uitexture:psUi:fragment uimask:vsUiMask:vertex uimask:psUiMask:fragment
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)

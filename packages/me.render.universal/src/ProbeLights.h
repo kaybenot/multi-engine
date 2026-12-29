@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ProbeScreen.h"
 #include "me/render/ProbeGrid.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
@@ -38,6 +39,7 @@ public:
     Stats stats() const;
     // MEFrame.probes (16 floats; zeros: no probes) of the last prepare().
     const float* frameData() const { return frameData_; }
+    ProbeScreen& screen() { return screen_; }  // what they say about the surfaces in view
 
     rhi::TextureView table() const { return table_.view; }
     rhi::TextureView light() const { return light_.view; }
@@ -169,6 +171,7 @@ private:
     std::vector<uint8_t> staging_;
     std::vector<Upload> uploads_;
     float frameData_[16] = {};
+    ProbeScreen screen_;
     bool saidFull_ = false, followsDay_ = false;
     uint32_t lighting_ = 0;    // tiles that are being lit
 };

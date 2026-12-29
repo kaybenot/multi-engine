@@ -158,7 +158,10 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (sky_) sky_->dropTarget(target);
     if (fog_) fog_->dropTarget(target);
     if (clouds_) clouds_->dropTarget(target);
-    if (probes_) probes_->dropTarget(target);
+    if (probes_) {
+        probes_->dropTarget(target);
+        probes_->screen().dropTarget(target);
+    }
     if (effects_) effects_->dropTarget(target);
     if (ssgi_) ssgi_->dropTarget(target);
     if (shadowPlanner_) shadowPlanner_->dropTarget(target);

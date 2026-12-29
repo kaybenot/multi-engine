@@ -269,6 +269,7 @@ float3 meReflection(float3 r, float perceptualRoughness)
 #include "me_atmosphere.slang"
 // Where a surface's light from its surroundings comes from: its own record, probes, the sky above.
 #include "me_baselight.slang"
+#include "me_probescreen.slang"
 
 // The air between the camera and a point (physically based sky): color x transmittance +
 // in-scattered light. Unchanged without an aerial perspective.
@@ -978,6 +979,29 @@ float3 mePlaceNormal(float3 facet, float3 n, float3 v)
     return normalize(facet + bend * (min(side / max(up, 1e-3), 0.2) / max(side, 1e-6)));
 }
 
+// What a surface's place knows (meBasePlace), the light probes' answer from the screen where it is there (me_probescreen.slang).
+// ME_PROBE_SCREEN 0: not for shaders whose places are not on the screen.
+#ifndef ME_PROBE_SCREEN
+#define ME_PROBE_SCREEN (!(defined(ME_TRANSPARENT) && ME_TRANSPARENT) && !ME_TIER_COMPAT)
+#endif
+MEBasePlace meSeenPlace(MEBaseLight light, float3 positionWS, float3 placeNormal)
+{
+#if ME_PROBE_SCREEN
+    if (meProbesOnScreen())
+    {
+#if ME_OBJECT_LIGHT
+        if (!meHasLightRecord(light))
+#endif
+        {
+            MEBasePlace place = meUnknownPlace(light);
+            if (meProbesFromScreen(meSsgiLight, positionWS, placeNormal, place.probes))
+                return place;
+        }
+    }
+#endif
+    return meBasePlace(light, positionWS, placeNormal);
+}
+
 // The diffuse light from the surroundings of a point (what diffuseColor is multiplied by: irradiance
 // / pi). One entry point for every lit material: screen-space GI evaluated for this normal (normal maps
 // included) when the map has it and the surface is opaque, else the surface's base light (me_baselight.slang)
@@ -998,7 +1022,7 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
         visibility = saturate(cocgVis.z);
         float3 indirect = meSsgiIrradiance(sh, cocgVis.xy, normalWS, surface) * meFrame.ssgi.y;
         if (complete || !found)  // (complete: the map holds only what moving objects add)
-            indirect += meBaseIrradiance(meBasePlace(light, positionWS, placeNormal), normalWS) * visibility;
+            indirect += meBaseIrradiance(meSeenPlace(light, positionWS, placeNormal), normalWS) * visibility;
 #if ME_LEAF_LIGHT
         const MELeafLight leaf = meLeafLight(meBasePlace(light, positionWS, placeNormal), positionWS, normalWS);
         indirect = lerp(indirect, leaf.diffuse, leaf.known);
@@ -1007,7 +1031,7 @@ float3 meIndirectDiffuseVisibility(MEBaseLight light, float3 positionWS, float3 
         return indirect;
     }
 #endif
-    MEBasePlace place = meBasePlace(light, positionWS, placeNormal);
+    MEBasePlace place = meSeenPlace(light, positionWS, placeNormal);
     meAddGiVolume(place, positionWS);
     return meBaseIrradiance(place, normalWS);
 }
@@ -1210,7 +1234,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 #endif
     float occlusion = saturate(s.occlusion);
     const float3 placeNormal = mePlaceNormal(facet, b.n, b.v);
-    MEBasePlace place = meBasePlace(s.light, positionWS, placeNormal);
+    MEBasePlace place = meSeenPlace(s.light, positionWS, placeNormal);
     meAddGiVolume(place, positionWS);
     float3 indirect;
     float visibility = -1.0;  // the screen-space GI's (-1: none, GTAO and the base light)
