@@ -20,6 +20,7 @@
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/LongWork.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/WorldView.h"
@@ -167,6 +168,7 @@ public:
 
     // ================================================================ baking
     void update(float) override {
+        work_.running(!jobs_.empty());
         if (jobs_.empty()) return;
         const Job job = jobs_.front();
         World& world = context_->editWorld();
@@ -279,6 +281,7 @@ private:
         EntityId entity = kInvalidEntity;
     };
     std::deque<Job> jobs_;
+    LongWork work_{"Baking reflection probes"};
     std::chrono::steady_clock::time_point waitingSince_{};
     bool refreshFiles_ = false;
     std::set<std::string> written_;

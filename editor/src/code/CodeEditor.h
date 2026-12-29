@@ -62,6 +62,10 @@ public:
 
     bool hasUnsaved() const;
     bool saveAll();
+    // For the recovery copies (DocumentRecovery.h): the unsaved files, what one says now, and putting that back as an unsaved step.
+    std::vector<std::filesystem::path> unsavedFiles() const;
+    std::string textOf(const std::filesystem::path& file) const;
+    bool restoreText(const std::filesystem::path& file, const std::string& text);
     // Unsaved scripts? Ask (Save all / Don't save / Cancel), then run `action`.
     void runOrAskToSave(std::function<void()> action);
     void drawModals();  // the "unsaved scripts" question (call inside the frame)

@@ -283,6 +283,16 @@ std::vector<McpServer::SessionInfo> McpServer::sessions() const {
     return out;
 }
 
+bool McpServer::everyoneLeft() const {
+    std::lock_guard lock(mutex_);
+    bool left = someoneLeft_;
+    for (const auto& [id, s] : sessions_) {
+        if (s.streaming || !s.streamed) return false;
+        left = true;
+    }
+    return left;
+}
+
 std::string McpServer::clientName(const std::string& sessionId) const {
     std::lock_guard lock(mutex_);
     auto it = sessions_.find(sessionId);
@@ -342,7 +352,7 @@ void McpServer::handleHttp(const HttpRequest& req, HttpConnection& conn) {
     if (req.method == "DELETE") {
         {
             std::lock_guard lock(mutex_);
-            sessions_.erase(sessionId);
+            if (sessions_.erase(sessionId)) someoneLeft_ = true;
         }
         conn.respond({.status = 200, .contentType = "text/plain", .body = {}, .headers = headers});
         return;
@@ -376,7 +386,12 @@ void McpServer::stream(const HttpRequest&, HttpConnection& conn, const std::stri
     if (!conn.beginStream("text/event-stream", headers)) return;
     auto setStreaming = [&](bool on) {
         std::lock_guard lock(mutex_);
-        if (auto it = sessions_.find(sessionId); it != sessions_.end()) it->second.streaming = on;
+        if (auto it = sessions_.find(sessionId); it != sessions_.end()) {
+            SessionInfo& s = it->second;
+            s.streams += on ? 1 : -1;
+            s.streaming = s.streams > 0;
+            s.streamed = true;
+        }
     };
     setStreaming(true);
     uint64_t sent = listVersion_.load();
@@ -423,6 +438,8 @@ json McpServer::handleOne(const json& message, const std::string& sessionId, std
     const std::string method = message["method"].get<std::string>();
     const json params = message.contains("params") && message["params"].is_object() ? message["params"] : json::object();
     if (!hasId) return json();  // notifications (initialized, cancelled, ...): nothing to answer
+
+    if (method == "initialize" || method == "tools/call" || method == "resources/read" || method == "prompts/get") ++requests_;
 
     try {
         if (method == "initialize") {

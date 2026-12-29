@@ -68,7 +68,17 @@ internal sealed class StdioBridge
         }
         await Task.WhenAll(pending);
         _stream?.Cancel();
+        await SayGoodbyeAsync();
         return 0;
+    }
+
+    // The client is done: the editor hears it at once (one in the background closes itself when nobody is left).
+    private async Task SayGoodbyeAsync()
+    {
+        string? session;
+        lock (_lock) session = _session;
+        if (session is null || EditorUrl() is not { } url) return;
+        await EditorInstances.EndSessionAsync(_http, url, session);
     }
 
     private async Task HandleAsync(string line)
@@ -118,7 +128,8 @@ internal sealed class StdioBridge
             "resources/list" => new JsonObject { ["resources"] = new JsonArray() },
             "prompts/list" => new JsonObject { ["prompts"] = new JsonArray() },
             "ping" => new JsonObject(),
-            "tools/call" => ToolError("The Multi Engine editor is not running: start it with editor_start (the project folder)."),
+            "tools/call" => ToolError("The Multi Engine editor is not running: start it with editor_start (the project folder)."
+                                      + " An editor in the background closes itself after a while without use; its unsaved changes are kept and are back when it starts again."),
             _ => null!,
         };
         if (result is null) await WriteAsync(Error(id, -32601, "The Multi Engine editor is not running"));
@@ -138,7 +149,9 @@ internal sealed class StdioBridge
             + "tool works there (screenshots, play mode, editor_state / editor_ui_tree / editor_ui_action for the UI). It "
             + "keeps its own settings and window layout, the user's are untouched. An editor that already has the project "
             + "open (the user's, or one started before) is used as it is: one editor per project. Takes 10-60 s (C# is "
-            + "loaded, scripts may build). Close it with editor_quit.",
+            + "loaded, scripts may build). Close it with editor_quit when you are done (not the user's own editor: alreadyRunning = true "
+            + "and background = false). Without tool calls for a while (10 min unless the user changed it) an editor in the "
+            + "background closes itself; its unsaved changes are kept and are back at the next editor_start.",
         ["inputSchema"] = new JsonObject
         {
             ["type"] = "object",

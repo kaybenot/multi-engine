@@ -30,6 +30,9 @@ struct EditorOptions {
     bool background = false;
     int backgroundWidth = 1920, backgroundHeight = 1080;
     int activeFps = 0, idleFps = 0;
+    // --background-quit IDLE[:DISCONNECTED]: minutes without use after which the background's editor closes itself, and
+    // after which it does when every assistant has disconnected (UnusedEditor.h; 0 = never). Below 0: from Preferences.
+    double quitIdleMinutes = -1.0, quitDisconnectedMinutes = -1.0;
     bool eco = false;  // --eco: EcoQoS on top of the lower priority
 };
 

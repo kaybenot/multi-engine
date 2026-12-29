@@ -45,6 +45,8 @@ public:
         std::chrono::system_clock::time_point started, lastSeen;
         int calls = 0;
         bool streaming = false;  // has an open notification stream
+        int streams = 0;         // how many (a client that connects again: the old one is noticed later)
+        bool streamed = false;   // had one at some time: that it has none now means the client is gone
     };
 
     // A ready-made request the client offers to the user (Claude Code shows them as slash
@@ -92,6 +94,12 @@ public:
 
     std::vector<SessionInfo> sessions() const;
 
+    // How many requests clients made that use the editor (tool calls, documents, a new connection; not pings or lists).
+    uint64_t requests() const { return requests_.load(); }
+    // Clients were connected and all of them have gone: they said goodbye (DELETE) or their notification stream ended. A
+    // client that never opened a stream counts as still there: nothing tells when it goes.
+    bool everyoneLeft() const;
+
     // The JSON-RPC part, without HTTP (tests): one message or a batch in, the answer out
     // (null when there is nothing to answer, e.g. only notifications).
     nlohmann::json handleMessage(const nlohmann::json& message, const std::string& sessionId, std::string* createdSession);
@@ -115,6 +123,8 @@ private:
     mutable std::mutex mutex_;
     Options options_;
     std::map<std::string, SessionInfo> sessions_;
+    bool someoneLeft_ = false;  // a client ended its session
+    std::atomic<uint64_t> requests_{0};
     std::vector<Prompt> prompts_;
     std::atomic<uint64_t> listVersion_{0};  // tools_.version() + options changes, as last announced
     uint64_t optionsVersion_ = 0;

@@ -800,7 +800,7 @@ When loading, the engine checks the package's ABI version (`kPackageAbiVersion`)
 
 ## AI assistants (MCP)
 
-The editor has a built-in **MCP** (Model Context Protocol) server at `http://127.0.0.1:47100/mcp`, for this computer only. An AI assistant (Claude Code, Claude Desktop, Cursor, VS Code) connected to the editor uses its tools. It can browse and change the scene and components (every change is an undo step), write C# scripts and compile them with a list of errors, start play mode, play as the player (`play_input`, an `inputs` sequence in `play_run`) and inspect the server's world, take screenshots of the Scene and Game windows, build the game and read the documentation and the C# API. The server runs from the moment the editor starts, also with no project open.
+The editor has a built-in **MCP** (Model Context Protocol) server at `http://127.0.0.1:47100/mcp`, for this computer only. An AI assistant (Claude Code, Claude Desktop, Cursor, VS Code) connected to the editor uses its tools. It can browse and change the scene and components (every change is an undo step), write C# scripts and compile them with a list of errors, start play mode, play as the player (`play_input`, an `inputs` sequence in `play_run`) and inspect the server's world, take screenshots of the Scene and Game windows, build the game and read the documentation and the C# API. The server runs from the moment the editor starts, also with no project open. An editor that an assistant started in the background and forgot closes itself and keeps its unsaved changes ([working in the background](manual/en/14-ai-in-background.md)).
 
 ```text
 claude mcp add --transport http multi-engine http://127.0.0.1:47100/mcp     (Claude Code)

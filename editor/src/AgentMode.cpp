@@ -6,6 +6,7 @@
 // call needs frames from (a screenshot) draws offscreen for that time.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include <SDL3/SDL_video.h>
 #include <imgui.h>
@@ -15,15 +16,19 @@
 #include "EditorApp.h"
 #include "LogBuffer.h"
 #include "me/core/Log.h"
+#include "me/editor/LongWork.h"
+#include "mcp/McpServer.h"
 
 namespace me::editor {
 
 using nlohmann::json;
+namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
 
 void EditorApp::initAgentMode() {
     agent_.configure(options_.background, options_.activeFps, options_.idleFps, mcpSettings(settings_));
+    readQuitLimits();
     // a tool call queued for the main thread ends the frame limiter's wait at once
     tools_.setWake([this] { agent_.wake(); });
     if (!options_.background) return;
@@ -31,6 +36,73 @@ void EditorApp::initAgentMode() {
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;  // never touch the user's cursor
     logInfo("background mode: offscreen {}x{}, {} / {} fps (active / idle), sound {}", options_.backgroundWidth, options_.backgroundHeight,
             agent_.activeFps, agent_.idleFps, agent_.muted ? "off" : "on");
+}
+
+// ---- an editor nobody uses any more (UnusedEditor.h)
+
+// The command line wins, then the user's own preferences: also when this editor has a settings folder of its own (its copy
+// of them is from its first start). They are read again when they change.
+void EditorApp::readQuitLimits() {
+    UnusedEditor::Limits limits;
+    EditorSettings user;
+    const fs::path folder = options_.sharedUserDir.empty() ? options_.userDir : options_.sharedUserDir;
+    if (user.load(folder / "settings.json")) {
+        const json& s = mcpSettings(user);
+        limits.idle = std::max(0.0, s.value("backgroundQuitMinutes", limits.idle));
+        limits.disconnected = std::max(0.0, s.value("backgroundQuitDisconnectedMinutes", limits.disconnected));
+    }
+    if (options_.quitIdleMinutes >= 0) limits.idle = options_.quitIdleMinutes;
+    if (options_.quitDisconnectedMinutes >= 0) limits.disconnected = options_.quitDisconnectedMinutes;
+    agent_.quitLimits = limits;
+    quitLimitsRead_ = Clock::now();
+}
+
+bool EditorApp::usersEditor() const { return !options_.background || (app_ && !app_->hidden()); }
+
+void EditorApp::updateUnused() {
+    if (!options_.background || agentTest_ || quit_ || quitAfter_ > 0.0f) return;
+    const auto now = Clock::now();
+    const double seconds = unusedChecked_ == Clock::time_point{} ? 0.0 : std::chrono::duration<double>(now - unusedChecked_).count();
+    unusedChecked_ = now;
+    if (now - quitLimitsRead_ > std::chrono::seconds(10)) readQuitLimits();
+    // Its window on screen: the user looks at it, so it is theirs.
+    const bool busy = usersEditor() || loadTask_ || build_.anyRunning() || projectSettings_.warmup() || packageManager_.installing() ||
+                      tools_.pendingCalls() > 0 || !LongWork::all().empty();
+    mcp::McpServer* server = aiAssistants_.server();
+    const UnusedEditor::Close why = agent_.unused.update(seconds, agent_.quitLimits, busy, server ? server->requests() : 0, server && server->everyoneLeft());
+    if (why != UnusedEditor::Close::No && !closeUnused(why)) agent_.unused.restart();
+}
+
+bool EditorApp::closeUnused(UnusedEditor::Close why) {
+    if (projectOpen_) {
+        if (play_.running()) stopPlay();
+        const bool scene = scenes_.writeRecoveryCopy(true), rest = recovery_.writeCopies(true);
+        if (!scene || !rest) {
+            logWarn("{}", tr("No AI assistant uses this editor any more, but it stays open: its unsaved changes could not be kept."));
+            return false;
+        }
+        keepRecovery_ = true;
+    }
+    logInfo("{}", why == UnusedEditor::Close::Disconnected
+                      ? trf("Every AI assistant disconnected {:g} min ago: the editor in the background closes.", agent_.quitLimits.disconnected)
+                      : trf("No AI assistant used this editor for {:g} min: the editor in the background closes.", agent_.quitLimits.idle));
+    quit_ = true;
+    return true;
+}
+
+// After a project was opened: what an editor that ended without being closed by anyone left unsaved. An assistant's editor
+// goes on where the one that closed itself stopped; everything else is a question.
+void EditorApp::checkRecovery() {
+    takenBack_ = json::array();
+    if (scenes_.checkRecovery(options_.background))
+        takenBack_.push_back(edit_.file().empty() ? std::string("a scene without a file") : relativePath(edit_.file()));
+    if (recovery_.check().empty()) return;
+    if (!options_.background || !recovery_.leftUnused() || !recovery_.filesAreOlder()) {
+        openModal(Modal::Recovery);  // one question about the scene and the windows
+        return;
+    }
+    for (const DocumentRecovery::Copy& c : recovery_.found()) takenBack_.push_back(relativePath(c.file));
+    recovery_.restore();
 }
 
 bool EditorApp::nativeDialogsAllowed() const {
@@ -145,6 +217,9 @@ json EditorApp::windowStatus() const {
     if (app_->offscreen()) out["offscreenSize"] = {app_->offscreenWidth(), app_->offscreenHeight()};
     if (options_.background) {
         out["fps"] = {{"active", agent_.activeFps}, {"idle", agent_.idleFps}, {"now", agentBusy() ? "active" : "idle"}};
+        out["closesItself"] = {{"afterMinutesWithoutUse", agent_.quitLimits.idle},
+                               {"afterMinutesDisconnected", agent_.quitLimits.disconnected},
+                               {"secondsWithoutUse", std::round(agent_.unused.idleSeconds())}};
     } else if (agent_.unfocusedFps > 0) {
         out["fps"] = {{"unfocused", agent_.unfocusedFps}};
     }

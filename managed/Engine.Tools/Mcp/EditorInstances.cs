@@ -127,7 +127,7 @@ internal static class EditorInstances
     /// An editor that already has the project open is returned as it is.
     /// </summary>
     public static async Task<StartResult> StartAsync(string engineDir, string project, bool background, string? userDir, TimeSpan timeout,
-                                                     CancellationToken cancel = default, string? config = null)
+                                                     CancellationToken cancel = default, string? config = null, string? quitAfter = null)
     {
         project = Path.GetFullPath(project);
         if (!Directory.Exists(project)) return new StartResult(null, $"The project folder does not exist: {project}", 0, 0);
@@ -149,6 +149,11 @@ internal static class EditorInstances
         start.ArgumentList.Add("--project");
         start.ArgumentList.Add(project);
         if (background) start.ArgumentList.Add("--background");
+        if (background && !string.IsNullOrEmpty(quitAfter))
+        {
+            start.ArgumentList.Add("--background-quit");
+            start.ArgumentList.Add(quitAfter);
+        }
         if (!string.IsNullOrEmpty(userDir))
         {
             start.ArgumentList.Add("--user-dir");
@@ -221,7 +226,7 @@ internal static class EditorInstances
                 }
                 bool background = args.Contains("--background") || !args.Contains("--visible");
                 var result = await StartAsync(engineDir, project, background, option("--user-dir"), TimeSpan.FromSeconds(double.TryParse(option("--timeout"), out double t) ? t : 180),
-                                              config: option("--config"));
+                                              config: option("--config"), quitAfter: option("--quit-after"));
                 if (result.Instance is null)
                 {
                     Console.Error.WriteLine(result.Error);
@@ -253,7 +258,7 @@ internal static class EditorInstances
                     return 1;
                 }
                 var (ok, text) = await CallToolAsync(target.Url, verb == "show" ? "editor_window" : "editor_quit",
-                    verb == "show" ? new JsonObject { ["action"] = "show", ["activate"] = true } : new JsonObject { ["unsaved"] = args.Contains("--discard") ? "discard" : "save" });
+                    verb == "show" ? new JsonObject { ["action"] = "show", ["activate"] = true } : new JsonObject { ["unsaved"] = args.Contains("--discard") ? "discard" : "save", ["userAsked"] = args.Contains("--user-asked") });
                 Console.WriteLine(text);
                 return ok ? 0 : 1;
             }
@@ -290,12 +295,26 @@ internal static class EditorInstances
             var result = answer?["result"];
             string content = string.Join("\n", (result?["content"] as JsonArray ?? new JsonArray()).Select(c => c?["text"]?.GetValue<string>() ?? ""));
             bool error = result?["isError"]?.GetValue<bool>() ?? answer?["error"] is not null;
+            if (session is not null) await EndSessionAsync(http, url, session);
             return (!error, content.Length > 0 ? content : text);
         }
         catch (Exception e)
         {
             return (false, $"The editor at {url} did not answer: {e.Message}");
         }
+    }
+
+    /// <summary>Tells an editor that a client is done with it. Never fails: the editor may be gone, or closing.</summary>
+    public static async Task EndSessionAsync(HttpClient http, string url, string session)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var request = new HttpRequestMessage(HttpMethod.Delete, url);
+            request.Headers.TryAddWithoutValidation("Mcp-Session-Id", session);
+            using var answer = await http.SendAsync(request, limit.Token);
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException) { }
     }
 
     // keeps EngineLocator referenced for the default engine folder of the bridge

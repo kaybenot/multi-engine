@@ -14,10 +14,10 @@ From the command line:
 dotnet <engine>/bin/tools/Engine.Tools.dll editor start --project D:\Games\MyGame   editor in the background, prints its PID and MCP address
 dotnet <engine>/bin/tools/Engine.Tools.dll editor list                             the running editors
 dotnet <engine>/bin/tools/Engine.Tools.dll editor show --project D:\Games\MyGame    the editor's window on screen, in front
-dotnet <engine>/bin/tools/Engine.Tools.dll editor quit --project D:\Games\MyGame    closes it (--discard: without saving)
+dotnet <engine>/bin/tools/Engine.Tools.dll editor quit --project D:\Games\MyGame    closes it (--discard: without saving; --user-asked: also one on your screen)
 ```
 
-or directly: `editor.exe --project <folder> --background [--background-size 1920x1080] [--background-fps 30:8] [--eco] [--gpu=integrated]`.
+or directly: `editor.exe --project <folder> --background [--background-size 1920x1080] [--background-fps 30:8] [--background-quit 10:3] [--eco] [--gpu=integrated]`.
 
 The bridge picks the editor by project (`Engine.Tools mcp --project <folder>`, or the project of `editor_start`); without a project it talks to your editor, and when there is none, to the newest running one.
 
@@ -36,6 +36,21 @@ The bridge picks the editor by project (`Engine.Tools mcp --project <folder>`, o
 | Settings | a settings and window-layout folder of its own per project (`%APPDATA%\MultiEngine\Editor\agent\...`); your layout and preferences stay untouched |
 
 **One editor per project**: an open project is locked (`Library/editor.lock`). A second editor is told who has it open (process id, whether it runs in the background, its MCP address) — two editors never write to the same project at once.
+
+## When the assistant forgets it
+
+An editor in the background closes itself when nobody uses it any more:
+
+- after **10 minutes** without a tool call from an assistant, or
+- **3 minutes** after the last assistant disconnected (its program was closed, or its session ended).
+
+Change both times in your own editor under **Window → AI Assistants → Background mode**; 0 means never. For one editor: `--background-quit 60:5` (`editor start --quit-after 60:5`).
+
+- **Play mode does not keep it open**: a game that was left running is what costs the most. A running tool call, a build, a bake (lightmaps, light probes, reflection probes, navigation, acoustics) and the installation of a package do.
+- **Unsaved changes are kept**, not saved: the files stay as they are. The next editor in the background that opens the project has the changes back, still unsaved, and tells the assistant (`restoredUnsaved` in `project_info`). When you open the project yourself, or a file changed meanwhile, the editor asks. An editor whose changes cannot be kept (a new graph without a file yet) stays open.
+- **Your own editor never closes itself**, and neither does an assistant's editor while its window is on screen. An assistant can work in the editor you have open, but it can close it only when it states that you asked for it.
+
+The engine cannot tell an editor that an assistant started as an ordinary window from yours: such an editor stays open.
 
 ## What the assistant can do
 

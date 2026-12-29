@@ -35,14 +35,19 @@
 #include "ProjectScan.h"
 #include "ProjectTools.h"
 #include "ScenePalette.h"
+#include "SceneService.h"
+#include "SelectionService.h"
 #include "StandardLitGraph.h"
 #include "ToolRegistryImpl.h"
+#include "UnusedEditor.h"
+#include "code/CodeEditor.h"
 #include "code/LspClient.h"
 #include "mcp/McpServer.h"
 #include "me/editor/AssetDocument.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorTask.h"
+#include "me/editor/LongWork.h"
 #include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/NodeCanvas.h"
@@ -307,8 +312,15 @@ void testMcpProtocol() {
         if (t["name"] == "math_add") annotated = t["annotations"]["readOnlyHint"] == true && t["inputSchema"]["required"].size() == 2;
     CHECK(annotated);
 
+    // what counts as use of the editor (UnusedEditor.h): lists and pings, which clients send by themselves, do not
+    const uint64_t before = server.requests();
+    send({{"jsonrpc", "2.0"}, {"id", 4}, {"method", "ping"}}, session);
+    CHECK(server.requests() == before);
+    CHECK(!server.everyoneLeft());  // connected, without a stream that would tell when it goes
+
     json call = send({{"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/call"}, {"params", {{"name", "math_add"}, {"arguments", {{"a", 1}, {"b", 2}}}}}}, session);
     CHECK(call["id"] == 5);
+    CHECK(server.requests() == before + 1);
     CHECK(call["result"]["isError"] == false);
     CHECK(call["result"]["content"][0]["type"] == "text");
     CHECK(call["result"]["content"][0]["text"].get<std::string>().find("3") != std::string::npos);
@@ -1641,6 +1653,173 @@ static void testDocumentRecovery() {
     fs::remove_all(root);
 }
 
+// The code editor's scripts are kept too, and what an editor that closed itself for want of use leaves behind.
+static void testRecoveryUnused() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_recovery_unused";
+    fs::remove_all(root);
+    fs::create_directories(root / "Scripts");
+    const fs::path script = root / "Scripts" / "Door.cs", other = root / "Scripts" / "Wall.cs";
+    const fs::path copies = root / "Library" / "Recovery" / "documents.recovery.json";
+    std::ofstream(script) << "class Door {}\n";
+    std::ofstream(other) << "class Wall {}\n";
+    const auto host = [&](CodeEditor& code) {
+        return DocumentRecovery::Host{.projectFolder = [&] { return root; },
+                                      .autosaveSeconds = [] { return 60; },
+                                      .openFile = [](const fs::path&) {},
+                                      .unsavedScripts = [&code] { return code.unsavedFiles(); },
+                                      .scriptText = [&code](const fs::path& f) { return code.textOf(f); },
+                                      .restoreScript = [&code](const fs::path& f, const std::string& text) { return code.restoreText(f, text); }};
+    };
+    const std::string changed = "class Door { int open; }\n// zażółć\n";
+    {
+        CodeEditor code;
+        DocumentRecovery recovery;
+        recovery.setHost(host(code));
+        CHECK(recovery.writeCopies(true) && !fs::exists(copies));  // nothing unsaved: nothing to keep, and that is fine
+        CHECK(code.restoreText(script, changed) && code.hasUnsaved());
+        recovery.update(61);
+        CHECK(fs::exists(copies));  // now and then, as for the windows
+        CHECK(code.saveAll());
+        recovery.update(0.1f);
+        CHECK(!fs::exists(copies));
+        std::ofstream(script) << "class Door {}\n";
+        CHECK(code.restoreText(script, changed + "// more\n"));
+        CHECK(recovery.writeCopies(true) && fs::exists(copies));
+    }
+    {
+        CodeEditor code;
+        DocumentRecovery recovery;
+        recovery.setHost(host(code));
+        CHECK(recovery.check().size() == 1 && recovery.leftUnused() && recovery.filesAreOlder());
+        fs::last_write_time(script, fs::last_write_time(copies) + std::chrono::seconds(5));
+        CHECK(!recovery.filesAreOlder());  // the file changed since: a question, not an answer
+        // nobody answers, another script is changed, and this editor closes itself too: both are asked about next time
+        CHECK(code.restoreText(other, "class Wall { int height; }\n"));
+        CHECK(!recovery.writeCopies());  // (a crash meanwhile keeps the copies of the question)
+        CHECK(recovery.writeCopies(true));
+        CHECK(fs::exists(copies.parent_path() / "documents.unanswered.json"));
+    }
+    {
+        CodeEditor code;
+        DocumentRecovery recovery;
+        recovery.setHost(host(code));
+        CHECK(recovery.check().size() == 2);
+        recovery.restore();
+        CHECK(code.unsavedFiles().size() == 2 && code.textOf(script) == changed + "// more\n" && code.textOf(other) == "class Wall { int height; }\n");
+        std::ifstream in(script);
+        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "class Door {}\n");  // the file is untouched
+    }
+
+    // ---- the scene: a file, and the open cells of a streaming map
+    Project project;
+    project.name = "Test";
+    project.root = root;
+    int asked = 0;
+    const auto setUp = [&](SceneService& scenes) {
+        scenes.setHost({.project = [&]() -> const Project* { return &project; }, .playing = [] { return false; }, .autosaveSeconds = [] { return 60; },
+                        .opened = {}, .saved = {}, .ask = [&](SceneService::Prompt) { ++asked; }});
+    };
+    const fs::path sceneFile = root / "Assets" / "Main.scene", cells = root / "Assets" / "World.cells";
+    fs::create_directories(root / "Assets");
+    SelectionService selection;
+    {
+        SceneService scenes(selection);
+        setUp(scenes);
+        scenes.scene().createEntity("Saved");
+        CHECK(scenes.scene().saveFile(sceneFile));
+        CHECK(scenes.writeRecoveryCopy(true) && !fs::exists(scenes.recoveryFile()));
+        scenes.scene().createEntity("Unsaved");
+        CHECK(scenes.writeRecoveryCopy(true) && fs::exists(scenes.recoveryFile()));
+    }
+    {
+        SceneService scenes(selection);
+        setUp(scenes);
+        CHECK(scenes.open(sceneFile) && scenes.checkRecovery(true) && asked == 0);  // back at once, unsaved
+        CHECK(scenes.scene().world().entityCount() == 2 && scenes.scene().dirty() && scenes.scene().file() == sceneFile);
+        scenes.scene().createEntity("More");
+        CHECK(scenes.writeRecoveryCopy(true));
+    }
+    {
+        SceneService scenes(selection);
+        setUp(scenes);
+        fs::last_write_time(sceneFile, fs::last_write_time(scenes.recoveryFile()) + std::chrono::seconds(5));
+        CHECK(scenes.open(sceneFile) && !scenes.checkRecovery(true) && asked == 1 && scenes.recoveryLeftUnused());  // the file is newer
+        CHECK(scenes.scene().world().entityCount() == 1);
+        // nobody answers, and the scene is changed and saved: the copy the question is about is still there
+        scenes.scene().createEntity("Other");
+        CHECK(scenes.writeRecoveryCopy() && scenes.save());
+        CHECK(!fs::exists(scenes.recoveryFile()) && fs::exists(scenes.recoveryCandidate()));
+    }
+    {
+        SceneService scenes(selection);
+        setUp(scenes);
+        CHECK(scenes.open(sceneFile) && !scenes.checkRecovery(true) && asked == 2);
+        CHECK(scenes.scene().world().entityCount() == 2);
+        CHECK(scenes.restoreRecovery() && scenes.scene().world().entityCount() == 3 && scenes.save());
+        CHECK(!fs::exists(scenes.recoveryFile()) && !scenes.checkRecovery(true) && asked == 2);
+    }
+    {
+        SceneService scenes(selection);
+        setUp(scenes);
+        const CellRegion region{{0, 0}, {1, 1}};
+        CHECK(scenes.scene().loadCells(cells, 100.0f, &region));
+        scenes.scene().createEntity("In a cell");
+        CHECK(scenes.writeRecoveryCopy(true));
+    }
+    {
+        SceneService scenes(selection);
+        setUp(scenes);
+        CHECK(scenes.checkRecovery(true) && scenes.scene().editingCells() && scenes.scene().cellSize() == 100.0f);
+        CHECK(scenes.scene().cellRegion() && scenes.scene().cellRegion()->max == (CellCoord{1, 1}));
+        CHECK(scenes.scene().world().entityCount() == 1 && scenes.scene().dirty());
+        CHECK(scenes.save() && !fs::is_empty(cells));  // back into the map's files
+    }
+    fs::remove_all(root);
+}
+
+static void testUnusedEditor() {
+    using Close = UnusedEditor::Close;
+    const UnusedEditor::Limits limits;
+    CHECK(limits.idle == 10.0 && limits.disconnected == 3.0);
+    // Seconds of frames until it closes (0: not within an hour)
+    const auto run = [](UnusedEditor& e, const UnusedEditor::Limits& l, bool busy, uint64_t requests, bool left, Close expected) {
+        for (int s = 1; s <= 3600; ++s)
+            if (const Close c = e.update(1.0, l, busy, requests, left); c != Close::No) return c == expected ? s : -1;
+        return 0;
+    };
+    UnusedEditor e;
+    CHECK(run(e, limits, false, 0, false, Close::Idle) == 600);
+    e = {};
+    CHECK(run(e, limits, false, 0, true, Close::Disconnected) == 180);
+    e = {};
+    CHECK(run(e, limits, true, 0, true, Close::Idle) == 0);  // a build or a bake runs
+    CHECK(run(e, limits, false, 0, false, Close::Idle) == 600);  // counted from its end
+    e = {};
+    for (int s = 0; s < 599; ++s) e.update(1.0, limits, false, 7, false);
+    CHECK(e.update(1.0, limits, false, 8, false) == Close::No && e.idleSeconds() == 0);  // a request
+    for (int s = 0; s < 179; ++s) e.update(1.0, limits, false, 8, true);
+    CHECK(e.update(1.0, limits, false, 8, false) == Close::No);  // an assistant connected again
+    CHECK(run(e, limits, false, 8, true, Close::Disconnected) == 180);
+    e = {};
+    CHECK(e.update(8 * 3600.0, limits, false, 0, true) == Close::No && e.idleSeconds() <= 2.0);  // the computer slept
+    e = {};
+    CHECK(run(e, {.idle = 0, .disconnected = 0}, false, 0, true, Close::Idle) == 0);  // never
+    CHECK(run(e, {.idle = 0, .disconnected = 1}, false, 0, true, Close::Disconnected) > 0);
+
+    CHECK(LongWork::all().empty());
+    {
+        LongWork bake("Baking"), second("Baking more");
+        bake.running(true);
+        bake.running(true);
+        second.running(true);
+        CHECK(LongWork::all() == (std::vector<std::string>{"Baking", "Baking more"}));
+        bake.running(false);
+        CHECK(LongWork::all().size() == 1);
+    }
+    CHECK(LongWork::all().empty());  // the package went away with it
+}
+
 static void testComponentTree() {
     struct Weapon {
         int damage;
@@ -2399,6 +2578,8 @@ int main() {
                           {"undo stacks", testUndoStacks},
                           {"undo of clicks, unsaved documents", testClicksInDocuments},
                           {"recovery copies of the windows that edit a file", testDocumentRecovery},
+                          {"recovery of what an unused editor left: scripts, scene, cells", testRecoveryUnused},
+                          {"an editor in the background closes for want of use", testUnusedEditor},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},

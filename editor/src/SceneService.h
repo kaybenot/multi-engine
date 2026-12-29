@@ -64,10 +64,15 @@ public:
     // ---- the recovery copy
     std::filesystem::path recoveryFile() const;
     void autosave(float dt);              // every frame
-    void writeRecoveryCopy() noexcept;    // also from the crash handler
+    // Also from the crash handler. unused: the editor closes itself because nobody uses it (an AI assistant's, in the
+    // background), which the copy says. False: there are unsaved changes and they could not be written.
+    bool writeRecoveryCopy(bool unused = false) noexcept;
     void removeRecoveryCopy();
     // After a project was opened: offers a copy left by an editor that did not close normally (Prompt::Recovery).
-    void checkRecovery();
+    // takeBack: one that an unused editor left is put back at once, without a question, unless the scene's file changed
+    // after it. True: that happened.
+    bool checkRecovery(bool takeBack = false);
+    bool recoveryLeftUnused() const { return recoveryUnused_; }  // the candidate is from such an editor (else: a crash)
     const std::filesystem::path& recoveryCandidate() const { return recoveryCandidate_; }
     bool restoreRecovery();  // the copy becomes the edited scene, unsaved
     void discardRecovery();
@@ -81,7 +86,9 @@ private:
     EditScene edit_;
     float autosaveTimer_ = 0;
     std::function<void()> afterSave_;  // what waits for the unsaved-changes dialog
+    void setRecoveryAside();
     std::filesystem::path recoveryCandidate_;
+    bool recoveryUnused_ = false;
 };
 
 }  // namespace me::editor

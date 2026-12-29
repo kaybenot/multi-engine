@@ -129,6 +129,9 @@ EditorApp::EditorApp() {
         .projectFolder = [this] { return projectOpen_ ? project_.root : fs::path(); },
         .autosaveSeconds = [this] { return settings_.autosaveSeconds; },
         .openFile = [this](const fs::path& file) { openFile(file); },
+        .unsavedScripts = [this] { return codeEditor_.unsavedFiles(); },
+        .scriptText = [this](const fs::path& file) { return codeEditor_.textOf(file); },
+        .restoreScript = [this](const fs::path& file, const std::string& text) { return codeEditor_.restoreText(file, text); },
     });
     scenes_.setHost({
         .project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; },
@@ -286,11 +289,11 @@ void EditorApp::shutdown() {
     stopPlay();
     inspector_.releasePrefabWorld();
     build_.game.job.wait();
-    recovery_.removeCopies();  // what is unsaved now was given up (quitting asks)
+    if (!keepRecovery_) recovery_.removeCopies();  // what is unsaved now was given up (quitting asks)
     unloadPackages();
     git_.close();
     std::error_code ec;
-    if (!edit_.dirty()) scenes_.removeRecoveryCopy();  // a clean exit needs no recovery
+    if (!edit_.dirty() && !keepRecovery_) scenes_.removeRecoveryCopy();  // a clean exit needs no recovery
     saveSettings();
     setActiveAssets(nullptr);
     managedModule_.reset();
@@ -370,6 +373,10 @@ void EditorApp::writeEngineProps() {
 }
 
 void EditorApp::requestQuit() {
+    if (agent_.actionRunning() && usersEditor()) {  // an assistant's click on File > Exit
+        blockedAction("closing the user's editor: only when the user asked for it, with editor_quit");
+        return;
+    }
     runOrAskToSaveAll([this] { quit_ = true; });
 }
 
@@ -1338,6 +1345,7 @@ void EditorApp::update(float dt) {
     packageManager_.updateRevokedKeys();
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
+    updateUnused();
     if (mcp::McpServer* server = aiAssistants_.server()) server->update();  // tells clients when the tool list changed
     if (const auto built = build_.scripts.job.takeResult()) onScriptBuildFinished(*built);
     if (const auto built = build_.packages.job.takeResult()) onPackageBuildFinished(*built);
@@ -1844,7 +1852,9 @@ void EditorApp::drawModals() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("Recover unsaved changes")) + " " + ids[9]).c_str(), nullptr, flags)) {
         std::error_code ec;
-        ImGui::TextUnformatted(tr("The editor did not close normally last time."));
+        const bool unused = scenes_.recoveryCandidate().empty() ? recovery_.leftUnused() : scenes_.recoveryLeftUnused();
+        ImGui::TextUnformatted(unused ? tr("An AI assistant's editor closed itself because nobody used it any more.")
+                                      : tr("The editor did not close normally last time."));
         if (!scenes_.recoveryCandidate().empty())
             ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", scenes_.displayName(),
                                        formatFileTime(fs::last_write_time(scenes_.recoveryCandidate(), ec)))

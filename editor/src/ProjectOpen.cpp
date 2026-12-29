@@ -407,8 +407,7 @@ void EditorApp::pumpProjectLoad() {
         logInfo("{}", trf("Project opened: {} ({})", project_.name, pathToUtf8(project_.root)));
         loadTask_.reset();
         aiAssistants_.updateDiscovery();  // assistants find this editor by its project
-        scenes_.checkRecovery();
-        if (!recovery_.check().empty()) openModal(Modal::Recovery);  // one question about the scene and the windows
+        checkRecovery();
         if (then) then(true);
         return;
     }

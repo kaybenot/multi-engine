@@ -4,6 +4,7 @@
 //
 // Settings are per user (editor settings, "mcp"): enabled, port, read-only mode, switched-off tools.
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cfloat>
 #include <chrono>
@@ -66,7 +67,9 @@ const char* kInstructions =
     "(file_write, file_edit, file_move, file_delete) are undo steps of the Project window (scene_undo with history 'files').\n"
     "- Check your work: play_run, view_screenshot (the Scene view; view='game' for what the player sees), console_read.\n"
     "- The user may be doing something else (even playing a full-screen game): work without their screen, mouse or keyboard. "
-    "editor_start (Engine.Tools mcp) runs an editor in the background - no window, no focus, no sound. Read the editor as data "
+    "editor_start (Engine.Tools mcp) runs an editor in the background - no window, no focus, no sound. When you are done with an editor "
+    "you started, stop play mode and close it with editor_quit; a forgotten one closes itself after a while without tool calls (unsaved "
+    "changes are kept: project_info restoredUnsaved), then editor_start starts it again. Never close the user's own editor without being asked. Read the editor as data "
     "first: editor_state (windows, dialogs with their buttons, tasks, new errors), editor_ui_tree (the widgets of a window, with "
     "paths), then act with editor_ui_action (click, setValue, select, key ... by path); wait with editor_wait instead of polling. "
     "Screenshots (editor_screenshot, view_screenshot) only to judge how something looks. In play mode: play_run with inputs, "
@@ -246,6 +249,23 @@ void AiAssistantsPanel::draw() {
             s["unfocusedFps"] = unfocused, changed = true;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("A normal editor too: fewer frames while you work in another program (0 = as many as the display shows)."));
+        // the user's own preferences count (EditorApp::readQuitLimits), so an assistant's editor only shows them
+        ImGui::BeginDisabled(context_.options.background);
+        float quitIdle = context_.options.background ? static_cast<float>(context_.agent.quitLimits.idle) : s.value("backgroundQuitMinutes", 10.0f);
+        float quitGone = context_.options.background ? static_cast<float>(context_.agent.quitLimits.disconnected) : s.value("backgroundQuitDisconnectedMinutes", 3.0f);
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderFloat(tr("Close after minutes without use"), &quitIdle, 0, 60, quitIdle <= 0 ? tr("never") : "%.0f min"))
+            s["backgroundQuitMinutes"] = std::max(0.0f, std::round(quitIdle)), changed = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("An assistant's editor in the background closes itself when the assistant has not called a tool for this long. Play mode "
+                                       "does not keep it open, builds and bakes do. Unsaved changes are kept and come back when the project is opened again. "
+                                       "Your own editor, or one whose window is on screen, never closes itself. Ctrl+click: a longer time."));
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::SliderFloat(tr("Close after minutes without a connected assistant"), &quitGone, 0, 60, quitGone <= 0 ? tr("never") : "%.0f min"))
+            s["backgroundQuitDisconnectedMinutes"] = std::max(0.0f, std::round(quitGone)), changed = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("When every assistant that used the background's editor has disconnected."));
+        ImGui::EndDisabled();
         if (changed) {
             context_.editor.saveEditorSettings();
             context_.agent.settingsChanged(context_.options.background, context_.options.activeFps, context_.options.idleFps, s);

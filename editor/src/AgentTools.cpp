@@ -11,6 +11,7 @@
 
 #include "EditorApp.h"
 #include "LogBuffer.h"
+#include "me/editor/LongWork.h"
 #include "me/editor/AssetDocument.h"
 #include "me/core/Log.h"
 #include "me/net/HttpServer.h"
@@ -80,6 +81,7 @@ json EditorApp::tasksState() const {
     if (ctx_ && ctx_->pendingPipelines() > 0) tasks.push_back({{"task", "Compiling shaders (pipelines)"}, {"pending", ctx_->pendingPipelines()}});
     if (packageManager_.loadingRegistry()) tasks.push_back({{"task", "Loading the package registry"}});
     if (packageManager_.installing()) tasks.push_back({{"task", "Installing a package from the registry"}, {"package", packageManager_.installingId()}});
+    for (const std::string& name : LongWork::all()) tasks.push_back({{"task", name}});  // bakes of packages
     return tasks;
 }
 
@@ -359,7 +361,8 @@ void EditorApp::registerAgentTools() {
             "stays in front) - only do it when the user asked to see the editor; activate = true also brings it to the "
             "front. 'hide' takes it off the screen again, 'restore' un-minimizes it, 'minimize' minimizes it. activeFps / "
             "idleFps change the background's frame limits for this session (active: play mode, tasks, tool calls; idle: "
-            "nothing happens), muted turns the sound of play mode off or on.",
+            "nothing happens), muted turns the sound of play mode off or on. closesItself: an editor in the background that is not "
+            "used closes after that many minutes without a tool call (0: never); close it with editor_quit when you are done.",
         .input = ToolSchema()
                      .choice("action", "What to do (default status)", {"status", "show", "hide", "restore", "minimize"})
                      .boolean("activate", "show / restore: also take the focus and come to the front (default false)")
@@ -504,7 +507,7 @@ void EditorApp::registerAgentTools() {
         .title = "Wait in the editor",
         .description =
             "Waits on the editor's side until something happens, instead of calling editor_state again and again: "
-            "until = 'tasksDone' (no build, project opening, shader compile or warm-up runs), 'popupOpen' / 'popupClosed' "
+            "until = 'tasksDone' (no build, bake, project opening, shader compile or warm-up runs), 'popupOpen' / 'popupClosed' "
             "(a popup, menu or dialog whose title contains 'text' - any when text is empty), 'log' (a console line "
             "containing 'text' after this call), 'windowShown' (a window whose id or title contains 'text' is drawn on "
             "top), 'frames' (this many frames were drawn). Answers with met = true, or met = false and timedOut after "

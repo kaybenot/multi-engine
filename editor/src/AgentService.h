@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "UiRecorder.h"
+#include "UnusedEditor.h"
 #include "me/editor/EditorTools.h"
 
 namespace me::render {
@@ -37,6 +38,8 @@ public:
     // ---- settings (Preferences > AI Assistants; --active-fps / --idle-fps; the tool editor_window)
     bool muted = false;  // play mode and previews are silent (the background: on unless a tool turned it off)
     int activeFps = 30, idleFps = 8;
+    UnusedEditor::Limits quitLimits;  // the background: when it closes itself for want of use (EditorApp::updateUnused)
+    UnusedEditor unused;
     int unfocusedFps = 0;  // normal mode, opt-in: a limit while the window has no focus; 0 = none
     // At start: the command line's rates win over the preferences (`mcpSettings`); 0 = not given.
     void configure(bool background, int activeFpsFlag, int idleFpsFlag, const nlohmann::json& mcpSettings);
