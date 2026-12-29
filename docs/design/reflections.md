@@ -61,10 +61,14 @@ The averaging (section 2, point 4) grows with the roughness: at smoothness 0.88,
 
 | Smoothness | Before | Now | Reflected light |
 |---:|---:|---:|---:|
-| 0.95 | 5.2 % | 0.0 % | +0 % |
-| 0.88 | 12.3 % | 0.0 % | -3 % |
-| 0.80 | 5.1 % | 1.8 % | -4 % |
-| 0.70 | 2.6 % | 2.6 % | 0 % |
+| 0.95 | 5.2 % | 0.0 % | +6 % |
+| 0.88 | 12.3 % | 0.0 % | +5 % |
+| 0.80 | 5.1 % | 2.0 % | +6 % |
+| 0.70 | 2.6 % | 2.5 % | +5 % |
+
+The clean picture showed another fault. The road beside a neon tube, as the camera sees it, took the tube's light where the picture was blurred, or where anti-aliasing had mixed the two: a dashed red line through every window that mirrored the road. The picture's alpha is its view depth, so the blur now ends where the blurred depth is not that of the hit (`rpBlurred`), and `csSSR` reads the picture right beside an edge 1.5 pixels further into the thing the ray hit. That is also where the added light in the table comes from: the edges of the posts no longer take the dark behind them. A tube 40 times brighter than white in a floor of glass leaves 0.022 on the mirrored wall behind it instead of 0.12, with 0.99 in its place.
+
+Forward blurs in its materials without this check (`meReflectionsResolve`); it was not looked at here.
 
 The fine grey noise on the same windows was not a reflection but film grain: it was added to linear light before the sRGB encoding, where a step of the same size shows seven times more on a dark window than on a grey wall. It is now added to the encoded picture (`post.slang`, `testFilmGrain`); a grey surface keeps the grain it had.
 

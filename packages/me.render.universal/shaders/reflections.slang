@@ -52,6 +52,21 @@ float rpLuminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 // it would flicker. Everything else counts in full, so that a wall is as bright in the floor as it should be.
 float rpWeight(float4 found) { return 1.0 / (1.0 + max(rpLuminance(found.rgb) - 4.0, 0.0) * 0.25); }
 
+// The picture where a ray hit, blurred by the cone of a smooth surface. Beside the thing it hit the picture shows others, nearer or farther: a
+// neon tube in front of the road. Blurred over the edge between them the road beside the tube took its light, a red line through every
+// window that mirrored the road. The picture's alpha is its view depth: where the blurred depth is not the hit's, the blur took something else.
+float3 rpBlurred(float2 uv, float mip)
+{
+    const float depth = picture.Load(int3(int2(clamp(uv, 0.0, 0.9999) * rp.source.xy), 0)).a, tolerance = 0.02 + 0.01 * depth;
+    float4 found = picture.SampleLevel(linearSampler, uv, mip);
+    for (int i = 0; i < 6 && mip > 0.0 && abs(found.a - depth) > tolerance; ++i)
+    {
+        mip = max(mip - 1.0, 0.0);
+        found = picture.SampleLevel(linearSampler, uv, mip);
+    }
+    return found.rgb;
+}
+
 // What one ray found: rgb = its light times its confidence, a = the confidence.
 float4 rpRay(float4 hit, float alpha)
 {
@@ -63,8 +78,10 @@ float4 rpRay(float4 hit, float alpha)
     if (hit.w <= 0.0)
         return 0.0;
     // (as far as the rays are spread over the cone themselves the picture is blurred only by what lies between them, else by the cone)
-    const float mip = clamp(log2(max(hit.z * alpha * lerp(1.0, 0.12, meReflectionSpread(alpha)), 1.0)), 0.0, rp.params.w);
-    return float4(min(picture.SampleLevel(linearSampler, hit.xy, mip).rgb * rp.params1.x, 60000.0) * hit.w, hit.w);
+    const float spread = meReflectionSpread(alpha);
+    const float mip = clamp(log2(max(hit.z * alpha * lerp(1.0, 0.12, spread), 1.0)), 0.0, rp.params.w);
+    const float3 light = spread < 1.0 ? rpBlurred(hit.xy, mip) : picture.SampleLevel(linearSampler, hit.xy, mip).rgb;
+    return float4(min(light * rp.params1.x, 60000.0) * hit.w, hit.w);
 }
 
 [shader("compute")]

@@ -487,10 +487,11 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     const float4 prev = mul(fxColumns(fx.prevViewProj), float4(hit, 1.0));
     float2 puv = prev.xy / max(prev.w, 1e-5) * 0.5 + 0.5;
     float seen = 1.0;
+    bool byItself = false;
     if (fx.params1.z > 0.5)
     {
         const float2 moved = hs.xy - ME_LOAD(tex2, int3(int2(clamp(hs.xy, 0.0, 0.9999) * fx.source.xy), 0)).xy;
-        const bool byItself = length((moved - puv) * fx.source.xy) > 1.5;  // (more than the jitter)
+        byItself = length((moved - puv) * fx.source.xy) > 1.5;  // (more than the jitter)
         puv = moved;
         if (byItself)
         {
@@ -507,6 +508,19 @@ void csSSR(uint3 id : SV_DispatchThreadID)
                 puv = hs.xy;
             }
         }
+    }
+    // Right beside another thing the picture has a mixture of the two (anti-aliasing, and last frame's jitter): next to a neon tube the road is
+    // red. There it is read a little further into what the ray hit. (Not where the prepass does not say how smooth the surface is: Forward.)
+    if (smoothness > 0.0 && !byItself)
+    {
+        const float tolerance = 0.1 + 0.05 * prev.w;
+        float2 inside = 0.0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const float2 way = float2(i < 2 ? i * 2 - 1 : 0, i < 2 ? 0 : i * 2 - 5);
+            inside += abs(fxLastDepth(puv + way * 2.0 * fx.source.zw) - prev.w) < tolerance ? way : float2(0.0, 0.0);
+        }
+        puv += inside * 1.5 * fx.source.zw;
     }
     if (any(puv < 0.0) || any(puv > 1.0) || backFace * seen <= 0.0)
     {
