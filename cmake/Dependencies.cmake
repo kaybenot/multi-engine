@@ -53,6 +53,20 @@ me_fetch_sources(vma https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAll
 # ImGui context. The SDL3 / Vulkan backends are compiled into me.graphics (they use its Vulkan
 # functions), see packages/me.graphics.
 me_fetch_sources(imgui https://github.com/ocornut/imgui/archive/refs/tags/v1.93.0-docking.tar.gz)
+# AddRect of a thick border with slightly rounded corners: MSVC 19.44 and newer (/O2, x64) reads the vertex counter before the
+# loop that advances it, so the corners' triangles join the wrong vertices and smear over the whole box. The index is worked
+# out instead, as ImGui does since 1.93.2 (github.com/ocornut/imgui/issues/9651): goes away with that version.
+set(_tiny ${imgui_SOURCE_DIR}/imgui_draw.cpp)
+file(READ "${_tiny}" _tiny_code)
+set(_tiny_fix "const int stem_idx = arc_idx + (is_rounded ? arc_point_count : 1);")
+string(FIND "${_tiny_code}" "${_tiny_fix}" _tiny_done)
+if(_tiny_done EQUAL -1)
+    string(REPLACE "const int stem_idx = (int)_VtxCurrentIdx;" "${_tiny_fix}" _tiny_fixed "${_tiny_code}")
+    if(_tiny_fixed STREQUAL _tiny_code)
+        message(FATAL_ERROR "imgui_draw.cpp changed: check whether the fix of _AddRectTinyRounding is still needed")
+    endif()
+    file(WRITE "${_tiny}" "${_tiny_fixed}")
+endif()
 me_fetch_sources(imguizmo https://github.com/CedricGuillemet/ImGuizmo/archive/105e4fde45e4e74aae8973d98750820ef7aca7e2.tar.gz)
 add_library(me_imgui SHARED
     ${imgui_SOURCE_DIR}/imgui.cpp
