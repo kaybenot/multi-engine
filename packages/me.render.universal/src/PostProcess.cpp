@@ -49,6 +49,10 @@ void set4(float out[4], float x, float y = 0, float z = 0, float w = 0) {
     out[3] = w;
 }
 
+bool wantsBloom(const EnvironmentSettings& env, const QualityLevel& quality) { return quality.postProcessing && env.bloom.intensity > 0.0f; }
+// The picture's size over that of the first downsample.
+uint32_t bloomDivisor(const QualityLevel& quality) { return quality.highQualityBloom ? 2u : 4u; }
+
 std::vector<uint32_t> readSpirv(const std::string& path) {
     auto file = vfs::open(path);  // loose, or in a game build's shader package
     if (!file) return {};
@@ -231,6 +235,7 @@ void PostProcess::shutdown() {
         destroyImage(t.lut);
         for (Image& h : t.history) destroyImage(h);
         destroyBuffer(t.cycle);
+        for (Image& glow : t.glow) destroyImage(glow);
     }
     targets_.clear();
     for (FrameResources& f : frames_) {
@@ -269,6 +274,7 @@ void PostProcess::dropTarget(uint32_t target) {
     destroyImage(it->second.lut);
     for (Image& h : it->second.history) destroyImage(h);
     destroyBuffer(it->second.cycle);
+    for (Image& glow : it->second.glow) destroyImage(glow);
     targets_.erase(it);
 }
 
@@ -283,7 +289,7 @@ void PostProcess::prewarm(AntiAliasing aa, rhi::Format output, rhi::Format hdr) 
         graphicsPipeline("post.psSmaaWeights", rhi::Format::RGBA8Unorm);
         graphicsPipeline("post.psSmaaBlend", output);
     }
-    for (const char* e : {"taa.csCameraMotion", "taa.csTaa", "sky.csTransmittance", "sky.csMultiScattering", "sky.csSkyView", "skycube.csSkyFaces",
+    for (const char* e : {"taa.csCameraMotion", "taa.csTaa", "taa.csTaaGlow", "sky.csTransmittance", "sky.csMultiScattering", "sky.csSkyView", "skycube.csSkyFaces",
                           "skycube.csSkyPrefilter", "skycube.csSkyHarmonics", "skycube.csAerialPerspective"})
         computePipeline(e);
 }
@@ -505,7 +511,7 @@ bool PostProcess::record(const Inputs& in) {
     set4(p.histogram, histLo, static_cast<float>(kBins) / (histHi - histLo), static_cast<float>(kBins), static_cast<float>(stride));
 
     const BloomSettings& bl = env.bloom;
-    const bool bloom = fullPost && bl.intensity > 0.0f;
+    const bool bloom = wantsBloom(env, quality);
     set4(p.bloomA, std::max(bl.threshold, 0.0f), std::clamp(bl.knee, 0.0f, 1.0f), std::max(bl.clamp, 1.0f), std::clamp(bl.scatter, 0.0f, 1.0f));
     set4(p.bloomB, bl.tint[0] * bl.intensity, bl.tint[1] * bl.intensity, bl.tint[2] * bl.intensity, bloom ? 1.0f : 0.0f);
     const bool dirt = bloom && in.dirtTexture && bl.dirtIntensity > 0.0f;
@@ -662,7 +668,7 @@ bool PostProcess::record(const Inputs& in) {
     RGTexture bloomResult;
     if (bloom) {
         RGGroup bloomGroup(g, "Bloom");
-        const uint32_t divisor = quality.highQualityBloom ? 2u : 4u;
+        const uint32_t divisor = bloomDivisor(quality);
         std::vector<RGTexture> down, up;
         uint32_t w = std::max(width / divisor, 1u), h = std::max(height / divisor, 1u);
         const uint32_t maxLevels = quality.highQualityBloom ? 8u : 6u;
@@ -679,13 +685,17 @@ bool PostProcess::record(const Inputs& in) {
             const RGTextureDesc sd = g.desc(src), dd = g.desc(dst);
             PostPush push{};
             set4(push.a, 1.0f / static_cast<float>(sd.width), 1.0f / static_cast<float>(sd.height), hq || i > 0 ? 1.0f : 0.0f, i == 0 ? 1.0f : 0.0f);
+            const RGTexture glow = i == 0 ? in.glow : RGTexture{};
+            set4(push.b, glow ? 1.0f : 0.0f);
             g.addPass(i == 0 ? "Bloom Prefilter" : "Bloom Down", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
                 b.read(src);
+                if (glow) b.read(glow);
                 if (i == 0) b.read(exposureBuf, RGUsage::StorageRead);
                 b.write(dst, RGUsage::StorageWrite);
                 return [=, this](RGContext& c) {
                     SetBindings sb;
                     sb.textures[0] = c.view(src);
+                    if (glow) sb.textures[1] = c.view(glow);
                     sb.storage = c.view(dst);
                     sb.exposure = i == 0 ? c.buffer(exposureBuf) : rhi::Buffer{};
                     if (bindCompute(c, bloomDown_, sb, push)) c.cmd.dispatch((dd.width + 7) / 8, (dd.height + 7) / 8, 1);
@@ -1001,7 +1011,87 @@ RGTexture PostProcess::recordTemporal(const TemporalInputs& in) {
     t.historyIndex = writeIndex;
     t.historyValid = true;
     t.historyExposure = in.preExposure;
+    if (t.glowAge) ++t.glowAge;
     return resolved;
+}
+
+RGTexture PostProcess::recordTemporalGlow(const TemporalInputs& in, RGTexture resolved, const EnvironmentSettings& env, const QualityLevel& quality) {
+    if (!ready_ || !resolved || !wantsBloom(env, quality)) return {};
+    const rhi::Pipeline pipeline = computePipeline("taa.csTaaGlow");
+    if (!pipeline) return {};
+    RenderGraph& g = *in.graph;
+    RGGroup group(g, "TAA");
+    TargetState& t = targets_[in.target];
+    const uint32_t w = std::max(in.outputWidth / bloomDivisor(quality), 1u), h = std::max(in.outputHeight / bloomDivisor(quality), 1u);
+    if (t.glowWidth != w || t.glowHeight != h || !t.glow[0].image || !t.glow[1].image) {
+        for (Image& image : t.glow) destroyImage(image);
+        t.glowAge = 0;
+        for (Image& image : t.glow)
+            if (!createImage(image, "TAA Glow", kHdrFormat, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, w, h)) return {};
+        t.glowWidth = w;
+        t.glowHeight = h;
+    }
+    const bool valid = t.glowAge == 2 && !in.reset;  // written in the frame of the last resolve
+    const uint32_t readIndex = t.glowIndex, writeIndex = 1 - t.glowIndex;
+    const RGTextureDesc cd = g.desc(in.color);
+    TaaParams p{};
+    set4(p.input, static_cast<float>(cd.width), static_cast<float>(cd.height), 1.0f / static_cast<float>(cd.width), 1.0f / static_cast<float>(cd.height));
+    set4(p.output, static_cast<float>(w), static_cast<float>(h), 1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h));
+    set4(p.jitter, in.jitterX, in.jitterY, valid ? 1.0f : 0.0f, valid && t.glowExposure > 0.0f ? in.preExposure / t.glowExposure : 1.0f);
+    // the offsets repeat every 8 frames: at rest the average covers a few rounds of them
+    set4(p.settings, 1.0f / static_cast<float>(in.outputWidth), 1.0f / static_cast<float>(in.outputHeight), 0.05f, 0.25f);
+    set4(p.cycle, quality.highQualityBloom ? 1.0f : 0.0f);
+    rhi::Buffer uniform = {};
+    uint64_t uniformOffset = 0;
+    if (!uploadParams(in.frameIndex, &p, sizeof(p), uniform, uniformOffset)) return {};
+
+    RGImportedTexture state;
+    state.stages = rhi::stage::ComputeShader;
+    state.finalStages = rhi::stage::ComputeShader;
+    state.finalAccess = rhi::access::ShaderSampledRead;
+    state.finalLayout = rhi::Layout::ShaderReadOnly;
+    RGTexture last;
+    if (valid) {
+        state.image = t.glow[readIndex].image;
+        state.view = t.glow[readIndex].view;
+        state.layout = rhi::Layout::ShaderReadOnly;
+        last = g.importTexture("TAA Glow History", {w, h, kHdrFormat}, state);
+    }
+    state.image = t.glow[writeIndex].image;
+    state.view = t.glow[writeIndex].view;
+    state.layout = rhi::Layout::Undefined;  // fully rewritten
+    const RGTexture glow = g.importTexture("TAA Glow", {w, h, kHdrFormat}, state);
+    const RGTexture color = in.color, motion = in.motion;
+    const uint32_t frameIndex = in.frameIndex;
+    g.addPass("TAA Glow", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(color);
+        if (last) b.read(last);
+        b.read(motion);
+        b.read(resolved);
+        b.write(glow, RGUsage::StorageWrite);
+        b.sideEffects();  // next frame reads it
+        return [=, this](RGContext& c) {
+            const rhi::ResourceSet set = allocateSet(frameIndex);
+            if (!set) return;
+            SetBindings sb;
+            sb.uniform = uniform;
+            sb.uniformOffset = uniformOffset;
+            sb.uniformSize = sizeof(TaaParams);
+            sb.textures[0] = c.view(color);
+            if (last) sb.textures[1] = c.view(last);
+            sb.textures[2] = c.view(motion);
+            sb.textures[3] = c.view(resolved);
+            sb.storage = c.view(glow);
+            writeSet(set, sb);
+            c.cmd.bindPipeline(rhi::BindPoint::Compute, pipeline);
+            c.cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&set, 1));
+            c.cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        };
+    });
+    t.glowIndex = writeIndex;
+    t.glowAge = 1;
+    t.glowExposure = in.preExposure;
+    return glow;
 }
 
 

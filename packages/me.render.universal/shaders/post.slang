@@ -8,6 +8,7 @@
 // real exposure E of this frame; the uber pass scales by E / P.
 // (no me_core.slang: its frame data would take binding 0 of set 0)
 #include "me_tier.slang"
+#include "me_bloomdown.slang"
 
 float3 meLinearToSRGB(float3 c)
 {
@@ -192,32 +193,6 @@ void csExposure(uint index : SV_GroupIndex)
 }
 
 // ------------------------------------------------------------------------------ bloom
-// 13-tap downsample (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare").
-float3 downsample13(Sampler2D src, float2 uv, float2 texel)
-{
-    float3 a = src.SampleLevel(uv + texel * float2(-2, -2), 0).rgb;
-    float3 b = src.SampleLevel(uv + texel * float2(0, -2), 0).rgb;
-    float3 c = src.SampleLevel(uv + texel * float2(2, -2), 0).rgb;
-    float3 d = src.SampleLevel(uv + texel * float2(-1, -1), 0).rgb;
-    float3 e = src.SampleLevel(uv + texel * float2(1, -1), 0).rgb;
-    float3 f = src.SampleLevel(uv + texel * float2(-2, 0), 0).rgb;
-    float3 g = src.SampleLevel(uv, 0).rgb;
-    float3 h = src.SampleLevel(uv + texel * float2(2, 0), 0).rgb;
-    float3 i = src.SampleLevel(uv + texel * float2(-1, 1), 0).rgb;
-    float3 j = src.SampleLevel(uv + texel * float2(1, 1), 0).rgb;
-    float3 k = src.SampleLevel(uv + texel * float2(-2, 2), 0).rgb;
-    float3 l = src.SampleLevel(uv + texel * float2(0, 2), 0).rgb;
-    float3 m = src.SampleLevel(uv + texel * float2(2, 2), 0).rgb;
-    return (d + e + i + j) * 0.125 + (a + b + f + g) * 0.03125 + (b + c + g + h) * 0.03125 + (f + g + k + l) * 0.03125 +
-           (g + h + l + m) * 0.03125;
-}
-
-float3 downsample4(Sampler2D src, float2 uv, float2 texel)
-{
-    return (src.SampleLevel(uv + texel * float2(-1, -1), 0).rgb + src.SampleLevel(uv + texel * float2(1, -1), 0).rgb +
-            src.SampleLevel(uv + texel * float2(-1, 1), 0).rgb + src.SampleLevel(uv + texel * float2(1, 1), 0).rgb) * 0.25;
-}
-
 // Soft threshold (quadratic knee) and the clamp against fireflies, on exposed colors.
 float3 prefilter(float3 c)
 {
@@ -232,6 +207,7 @@ float3 prefilter(float3 c)
 }
 
 // pass.a: xy = texel size of the source, z = 1: 13-tap filter (else 4 taps), w = 1: first (prefilter)
+// pass.b: x = 1: tex1 holds the light that thin bright things lost (or won) in temporal anti-aliasing (taa.slang, csTaaGlow)
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csBloomDown(uint3 id : SV_DispatchThreadID)
@@ -243,6 +219,11 @@ void csBloomDown(uint3 id : SV_DispatchThreadID)
     float2 uv = (float2(id.xy) + 0.5) / float2(w, h);
     float2 texel = pass.a.xy;
     float3 c = pass.a.z > 0.5 ? downsample13(tex0, uv, texel) : downsample4(tex0, uv, texel);
+    if (pass.b.x > 0.5)
+    {
+        float4 glow = tex1.SampleLevel(uv, 0);
+        c = max(c + glow.rgb * glow.a, 0.0);
+    }
     if (pass.a.w > 0.5)
         c = prefilter(c * exposureRatio());
     outImage.Store(id.xy, float4(c, 1));

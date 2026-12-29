@@ -1,4 +1,6 @@
-# Temporal anti-aliasing with a still camera
+# Temporal anti-aliasing
+
+Sections 1 to 4: flashes with a still camera. Section 5: bloom that pulsed when the camera moved.
 
 In the photorealistic demo small spots flashed with nothing moving, 7 to 8 times a second at 60 frames, with every method of global illumination and also without any. This note says why, what changed in the resolve (`shaders/taa.slang`, `csTaa`) and what was measured.
 
@@ -42,3 +44,43 @@ What is left with screen-space GI is its own light still settling, at places tha
 `render_tests --gpu <prefix> --taa-only`: bars of a third of a pixel to a whole one, still camera: 5032 of 57,600 pixels moved by more than 20 of 255, now 12; with a render scale of 0.67 9845, now 10. A shadow that comes and goes without motion vectors is gone as fast as before, or faster.
 
 Limits: a lamp that blinks with a period of exactly 8 frames counts as still and is shown at its mean. The steps of the first 16 frames after the camera stops are those of before. An upscaler of a card maker (DLSS, FSR, XeSS) takes the place of this resolve and is not touched.
+
+## 5. Bloom of thin, very bright things
+
+In a dark car the glow around the thin lit marks of a dashboard came and went with the car's speed: strong while it stood, almost gone while it drove. Without anti-aliasing, or with SMAA, the glow was steady.
+
+**Why.** Bloom reads the resolved picture, and the resolve does not keep light.
+
+- It blends bounded colors, c / (1 + brightness). A mark 14 times brighter than white that fills a third of a pixel ends far below a third of its light, which nobody sees in the picture itself: it is close to white either way. While something moves, the history is also cut to its surroundings, and those often miss the mark.
+- With nothing moving it can end far above: where the sharpened, bounded color comes close to 1, the way back to linear light makes it up to 1000 times white.
+- So the energy that bloom gets differs by a factor of 20 and more between standing and moving, for the same marks.
+
+**What changed.** The resolve stays as it is. Bloom gets an average of its own (`csTaaGlow` in `shaders/taa.slang`, `PostProcess::recordTemporalGlow`): the picture before the resolve, in linear light, at the size bloom starts with (a quarter or half of the picture) and through the same filter, reprojected with the motion of the brightest of the pixels. Bloom's first step adds the difference between that average and the resolved picture, with its sign. The difference, not the average itself, because depth of field and motion blur work on the resolved picture in between.
+
+- The new frame counts for 5 % at rest and up to 25 % in motion. The history is read with the Catmull-Rom filter: a bilinear one spread moving marks until they were below bloom's threshold.
+- Where neither the new frame nor the resolved picture has a sixteenth of what the average shows, the thing is gone: the new frame counts for 25 % there too, and the glow of a lamp switched off is gone after about 4 frames.
+- What is new does not wait: light over 4 to 8 times that of the average, in the new frame and in the resolved picture, is taken at once. So a muzzle flash blooms in its first frame.
+
+It runs only with the engine's TAA and bloom on. Memory at 1440p: 4 MB, 15 MB with high quality bloom.
+
+**Not done.** Bloom from the picture before the resolve, without an average: the offsets of the 8 frames hit such marks or miss them. The resolve itself in linear light: single bright pixels would win over everything around them, which is what the bounded colors are there against.
+
+**Tried and dropped.**
+
+- Taking whatever is brighter in the new frame than in the average: the glow at rest rose and fell by a sixth, once in the 8 frames.
+- Cutting the average to 16 times the resolved picture, and the new frame to 8 times what was there (against sparkles): both took half of the light of a shaking dashboard, because single places miss a thin mark for a frame.
+- The new frame alone once something moves: a little stronger, but less even (9.9 to 16.5 in the test at a render scale of 0.67, now 10.0 to 12.4).
+
+**Measured** with `render_tests --gpu <prefix> --taa-only`: 24 marks of a fifth of a pixel to a whole one, 14 times white, in front of a dark wall. Light of the wall around them (linear, thousandths), lowest and highest frame, bloom from a quarter of the picture:
+
+| | before | after |
+|---|---|---|
+| without TAA, camera moving | 10.7 to 13.7 | the same |
+| still | 390 to 743 | 12.1 to 12.4 |
+| 0.3 pixels a frame | 26 to 425 | 10.4 to 12.3 |
+| 1.2 pixels a frame | 24 to 90 | 9.2 to 11.4 |
+| the 24 frames after a stop | 22 to 394 | 9.2 to 10.1 |
+
+In a game, a car's dashboard at night (1280 x 720, software driver at a few frames a second, so with more movement from frame to frame than on a card), the glow between the marks in sRGB, 0 to 255: standing 35 before, 36 after; driving 6 to 9 before, 27 to 31 after; without anti-aliasing 33.
+
+Limits: the marks themselves are still drawn dimmer in motion than at rest, as before. An upscaler of a card maker takes the place of the resolve, and bloom then reads its picture as it did.

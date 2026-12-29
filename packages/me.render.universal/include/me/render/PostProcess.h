@@ -53,6 +53,7 @@ public:
         float deltaTime = 0.0f;
         float time = 0.0f;
         rhi::TextureView dirtTexture = {};  // lens dirt (an asset texture, SHADER_READ_ONLY)
+        RGTexture glow;              // recordTemporalGlow's (none without temporal anti-aliasing)
         bool resetExposure = false;  // the picture jumped: automatic exposure takes this frame's target as is
     };
     // Adds the passes. Returns false (and adds nothing) when post-processing is unavailable.
@@ -86,6 +87,9 @@ public:
     // The resolve: this frame + the reprojected history -> a new HDR image of the output size
     // (which is also next frame's history). Returns an invalid handle when unavailable.
     RGTexture recordTemporal(const TemporalInputs& in);
+    // Right after recordTemporal: the light of thin, very bright things that `resolved` lacks, for bloom (Inputs::glow), at the
+    // size bloom starts with. Nothing when this view has no bloom.
+    RGTexture recordTemporalGlow(const TemporalInputs& in, RGTexture resolved, const EnvironmentSettings& env, const QualityLevel& quality);
     // A render target went away: its exposure history and LUT too.
     void dropTarget(uint32_t target);
 
@@ -140,6 +144,12 @@ private:
         float historyExposure = 0.0f;                      // pre-exposure of what it holds
         Buffer cycle;                                      // what every pixel showed in the last kTemporalPhases frames (taa.slang)
         float cycleExposure[kTemporalPhases] = {};         // their pre-exposures
+        // what bloom gets of thin bright things (taa.slang, csTaaGlow): two images, written in turn
+        Image glow[2];
+        uint32_t glowWidth = 0, glowHeight = 0;
+        uint32_t glowIndex = 0;                            // the one written last
+        uint32_t glowAge = 0;                              // resolves since then (0 = never written)
+        float glowExposure = 0.0f;
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
