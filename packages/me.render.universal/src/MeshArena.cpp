@@ -30,10 +30,10 @@ bool MeshArena::reserve(Side& side, uint64_t count, uint32_t stride, const char*
     if (!bigger) return false;
     if (side.buffer) {
         const rhi::Buffer from = side.buffer;
-        device_.immediate([&](rhi::CommandList& cmd) {
+        device_.submitAsync([&](rhi::CommandList& cmd) {
             const rhi::BufferCopy all{0, 0, old * stride};
             cmd.copyBuffer(from, bigger, std::span<const rhi::BufferCopy>(&all, 1));
-            uploadBarrier(cmd);
+            uploadBarrier(cmd, device_.caps().rayQuery);
         });
         device_.destroyBuffer(from);  // (deferred: draws recorded this frame still use it)
         ++grown_;
@@ -43,9 +43,11 @@ bool MeshArena::reserve(Side& side, uint64_t count, uint32_t stride, const char*
     return true;
 }
 
-void MeshArena::uploadBarrier(rhi::CommandList& cmd) {
+void MeshArena::uploadBarrier(rhi::CommandList& cmd, bool rayQuery) {
+    // (ShaderRead is also what builds of ray tracing structures read their triangles with)
     cmd.barrier(rhi::MemoryBarrier{rhi::stage::Copy, rhi::access::TransferWrite,
-                                   rhi::stage::VertexAttributeInput | rhi::stage::IndexInput | rhi::stage::ComputeShader | rhi::stage::Copy,
+                                   rhi::stage::VertexAttributeInput | rhi::stage::IndexInput | rhi::stage::ComputeShader | rhi::stage::Copy |
+                                       (rayQuery ? rhi::stage::AccelerationStructureBuild : rhi::stage::None),
                                    rhi::access::VertexAttributeRead | rhi::access::IndexRead | rhi::access::ShaderRead | rhi::access::TransferRead |
                                        rhi::access::TransferWrite});
 }

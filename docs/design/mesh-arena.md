@@ -37,6 +37,18 @@ nothing, so meshes there have their own buffers.
 in bytes). Ask every frame: a buffer that grows is replaced, and the old one is destroyed after the frames that use it.
 This changed the package ABI (20).
 
+## Uploads do not wait
+
+A game that builds its world while it is played (roads, towns, terrain from C#) hands over new meshes and textures in many frames. Each upload
+used to be a submission of its own that the main thread waited for, and such a wait ends only when the graphics card has finished *everything*
+submitted before it: with a frame or two in the queue one new mesh cost most of a frame, and ten of them were ten round trips.
+
+Uploads (`GpuResources::upload`, `render::createTexture`, the copy when a page grows) now go through `rhi::Device::submitAsync`: the same
+submission, without the wait. The order of submissions and a barrier behind the copy are what the frame that draws the mesh needs; staging
+memory is freed as all other memory, when no frame can use it any more. Builds of ray tracing structures read vertices too and are part of
+the barrier where the card has them. Fences nobody asks about are taken back at the start of each frame, and after 64 lists between two
+frames (a loading map).
+
 ## Approaches considered
 
 - **One buffer per page, never copied** (a new page when the last is full). No copies, but small first pages mean many

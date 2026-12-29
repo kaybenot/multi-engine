@@ -99,7 +99,7 @@ public:
     void trim();
     void shutdown();
     // After copies into the arena: what draws and compute passes read is visible to them.
-    static void uploadBarrier(rhi::CommandList& cmd);
+    static void uploadBarrier(rhi::CommandList& cmd, bool rayQuery);
     rhi::Buffer vertices(uint32_t page) const { return page < pages_->size() ? (*pages_)[page].vertices.buffer : rhi::Buffer{}; }
     rhi::Buffer indices(uint32_t page) const { return page < pages_->size() ? (*pages_)[page].indices.buffer : rhi::Buffer{}; }
     struct Stats {

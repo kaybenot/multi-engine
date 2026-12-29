@@ -70,7 +70,7 @@ rhi::Texture createTexture(rhi::Device& device, const TextureData& data, const c
     }
     for (uint32_t i = 0; i < td.mips; ++i) std::memcpy(mapped + copies[i].bufferOffset, data.mips[i].data(), data.mips[i].size());
     device.flush(staging, 0, total);
-    device.immediate([&](rhi::CommandList& cmd) {
+    device.submitAsync([&](rhi::CommandList& cmd) {  // (what reads the texture is submitted after it)
         rhi::TextureBarrier b;
         b.texture = texture;
         b.srcStages = rhi::stage::None;
