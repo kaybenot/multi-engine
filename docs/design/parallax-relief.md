@@ -70,6 +70,8 @@ real bumps show within one pixel; 32 steps (High).
 | Bricks, wall from 40° / 20° / 10° | 15 / 17 / 19 % | 0.0 mm | 3.8 / 6.7 / 17 mm | 0.16 / 0.44 / 1.4 % |
 | Stones, pillar | 51 % | 0.0 mm | 8.4 mm | 0.5 % |
 | Bricks, pillar | 13 % | 0.0 mm | 6.9 mm | 0.45 % |
+| Stones, pillar from near | 56 % | 0.0 mm | 8.4 mm | 1.8 % (more steps do not help) |
+| Bricks, pillar from near | 16 % | 0.0 mm | 5.3 mm | 0.6 % |
 
 - **Swimming:** while the camera goes from 75° to 12°, the mean shift of the whole surface against the real one stays between 0.0 and 0.2 mm.
 - **Outline:** the whole pillar's is more than a pixel off in 3 to 12 pixels of a 640 x 480 picture (without silhouettes 165 to 1500), from near in 90 to 190 (700 to 4000).
