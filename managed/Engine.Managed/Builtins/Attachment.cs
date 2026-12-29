@@ -9,7 +9,8 @@ namespace MultiEngine;
 /// <remarks>
 /// There is no transform hierarchy: after the simulation the server writes the entity's
 /// <see cref="Transform"/> from its parent's, and clients draw it from the parent's interpolated
-/// transform, so the two never drift apart. Scale is not inherited. Set <see cref="Bone"/> to follow a
+/// transform, so the two never drift apart. What a client made itself gets its Transform from there
+/// too, every frame. Scale is not inherited. Set <see cref="Bone"/> to follow a
 /// bone of the parent's skeleton instead (clients only, with package me.animation; the server uses the
 /// parent's Transform). In the editor, drag an entity onto another one in the Hierarchy to attach it.
 /// A prefab can hold several entities attached to its first one: World.Instantiate creates them all.

@@ -31,7 +31,8 @@ struct Name {
 // Keeps an entity at a fixed place relative to another one (a weapon in a hand, the wheels of a
 // vehicle, the parts of a building) without a transform hierarchy: after the simulation the server
 // writes the entity's Transform from its parent's (updateAttachments), and clients draw it from the
-// parent's interpolated transform, so the two never drift apart. Scale is not inherited. `bone`:
+// parent's interpolated transform, so the two never drift apart (what a client made itself also gets
+// its Transform from there, every frame). Scale is not inherited. `bone`:
 // a bone of the parent's skeleton to follow instead of the parent itself - clients only (package
 // me.animation poses skeletons; the server uses the parent's Transform).
 struct Attachment {

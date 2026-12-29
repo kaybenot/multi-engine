@@ -185,6 +185,19 @@ void ClientHost::sendHello() {
     credential_.clear();
 }
 
+// The Transform of what this client made and attached (a prefab with parts, put into the world by its game code): where it is drawn.
+// The server writes those of its own entities. Without this the parts stay where the prefab was made for everyone who reads the
+// component: the game's code, collisions, light that is worked out while the game runs.
+static void placeOwnAttached(ClientHost& client, ComponentId attachment, ComponentId transform) {
+    if (attachment == kInvalidComponent || transform == kInvalidComponent) return;
+    World& world = client.world();
+    for (const EntityId e : world.entitiesWith(attachment)) {
+        if (e < kFirstLocalEntity) continue;
+        Transform at;
+        if (auto* own = static_cast<Transform*>(world.get(transform, e)); own && client.sampleTransform(e, at)) *own = at;
+    }
+}
+
 void ClientHost::runOffline(float dt) {
     // The game's code without a server: a login screen in the start map's ClientOnly entities.
     updateLoading();
@@ -196,6 +209,7 @@ void ClientHost::runOffline(float dt) {
     }
     systems_.each([&](HostSystem& system) { system.update(world_, dt); });
     if (world_.events().pending()) world_.events().dispatch();
+    placeOwnAttached(*this, attachmentId_, transformId_);
 }
 
 void ClientHost::requestPause(bool pause) {
@@ -455,6 +469,7 @@ void ClientHost::update(float dt) {
         predict(dt);
         if (!predictedEntities_.empty()) decayPredictionOffsets(dt);
     }
+    placeOwnAttached(*this, attachmentId_, transformId_);
     ME_PROFILE_SCOPE("Network: send");
     flush();
 }

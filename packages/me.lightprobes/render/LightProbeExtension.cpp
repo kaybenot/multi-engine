@@ -59,8 +59,10 @@ struct PlacedPrefab {
     DistantLight day;
     std::vector<std::shared_ptr<const ProbeTile>> around;
     std::future<std::shared_ptr<const ProbeGrid>> job;
-    std::chrono::steady_clock::time_point seen{};
+    std::chrono::steady_clock::time_point seen{};  // by the clock of Shown::seen
+    std::chrono::steady_clock::time_point waits{};  // for its turn, since when; none: it does not
 };
+constexpr size_t kPrefabsAtOnce = 2;
 
 std::vector<std::shared_ptr<const ProbeTile>> tilesNear(const std::vector<ProbeVolume>& field, const WorldPosition& center, float radius) {
     std::vector<std::shared_ptr<const ProbeTile>> out;
@@ -85,7 +87,7 @@ public:
         std::unique_ptr<lightprobes::ProbeField> field;
         DistantLight day;
         bool known = false;  // `day` is what the renderer lights with; else what the lights of the world say
-        std::chrono::steady_clock::time_point last{}, seen{};
+        std::chrono::steady_clock::time_point last{}, seen{};  // (seen: by clock_)
         std::map<EntityId, PlacedPrefab> prefabs;
     };
     bool init(SceneRenderer& renderer, const ExtensionInit& in, std::string*) override {
@@ -113,10 +115,14 @@ public:
 
     void update(const World& world, const LightProbeField* wanted, const std::vector<ItemView>& views) {
         const auto now = std::chrono::steady_clock::now();
-        std::erase_if(fields_, [&](const auto& f) { return now - f.second.seen > std::chrono::seconds(3); });
+        // How long something was not asked for counts the time of frames only: a game that stood still for a while (minimized, a map
+        // being loaded) has not lost its light.
+        clock_ += std::min<std::chrono::steady_clock::duration>(now - asked_, std::chrono::milliseconds(100));
+        asked_ = now;
+        std::erase_if(fields_, [&](const auto& f) { return clock_ - f.second.seen > std::chrono::seconds(3); });
         if (!wanted || failed_ || !device_) return;
         Shown& shown = fields_[&world];
-        shown.seen = now;
+        shown.seen = clock_;
         if (!shown.field) {
             std::string error;
             shown.field = lightprobes::ProbeField::create(*device_, shaders_, &error);
@@ -160,6 +166,7 @@ private:
     rhi::Device* device_ = nullptr;
     std::string shaders_;
     std::map<const World*, Shown> fields_;
+    std::chrono::steady_clock::time_point asked_ = std::chrono::steady_clock::now(), clock_{};
     bool failed_ = false;
 };
 
@@ -188,7 +195,7 @@ void items(const World& world, SceneRenderer& renderer, const std::vector<ItemVi
 // The light of a prefab at its place, once it is there; until then the renderer gives it the open sky.
 void lightAtItsPlace(FieldExtension::Shown& shown, EntityId e, const std::vector<ProbeVolume>& field, ProbeVolume& p) {
     PlacedPrefab& k = shown.prefabs[e];
-    k.seen = std::chrono::steady_clock::now();
+    k.seen = shown.seen;
     if (k.job.valid() && k.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         if (auto lit = k.job.get()) k.shown = std::move(lit);
     const Vec3 half = p.grid->size() * 0.5f;
@@ -200,11 +207,20 @@ void lightAtItsPlace(FieldExtension::Shown& shown, EntityId e, const std::vector
         return;
     }
     const bool moved = k.of != p.grid || lengthSq(p.corner - k.corner) > 0.01f || std::abs(p.rotation.x * k.rotation.x + p.rotation.y * k.rotation.y + p.rotation.z * k.rotation.z + p.rotation.w * k.rotation.w) < 0.9999f;
-    if (!k.job.valid() && (moved || !k.shown || !sameDay(k.day, shown.day) || around != k.around)) {
-        // (a few at once: a town of them takes turns)
-        size_t running = 0;
-        for (const auto& [other, prefab] : shown.prefabs) running += prefab.job.valid();
-        if (running < 2) {
+    if (!moved && k.shown && sameDay(k.day, shown.day) && around == k.around) {
+        k.waits = {};
+    } else if (!k.job.valid()) {
+        // A few at once, the one that has waited longest first: a carriage that drives wants a new light in every frame, and would leave
+        // none of the turns to a town that wants one because the day went on.
+        const auto now = std::chrono::steady_clock::now();
+        if (k.waits == std::chrono::steady_clock::time_point{}) k.waits = now;
+        size_t running = 0, before = 0;
+        for (const auto& [other, prefab] : shown.prefabs) {
+            running += prefab.job.valid();
+            before += &prefab != &k && !prefab.job.valid() && prefab.waits != std::chrono::steady_clock::time_point{} && prefab.waits < k.waits && shown.seen - prefab.seen < std::chrono::milliseconds(500);
+        }
+        if (running + before < kPrefabsAtOnce) {
+            k.waits = {};
             if (k.of != p.grid) k.shown = nullptr;
             k.of = p.grid;
             k.corner = p.corner;
@@ -226,7 +242,7 @@ FieldExtension::Shown* collectField(const World& world, SceneLighting& lighting)
         if (FieldExtension::Shown* s = e->shown(world)) {
             if (!s->known) s->day = distantLight(lighting);
             if (s->field) s->field->collect(lighting.probes);
-            std::erase_if(s->prefabs, [&](const auto& p) { return !p.second.job.valid() && s->last - p.second.seen > std::chrono::seconds(3); });
+            std::erase_if(s->prefabs, [&](const auto& p) { return !p.second.job.valid() && s->seen - p.second.seen > std::chrono::seconds(3); });
             return s;
         }
     return nullptr;
