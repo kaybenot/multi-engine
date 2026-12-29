@@ -732,7 +732,7 @@ What is narrower than a texel, like the lower side of a ledge or a window's fram
 
 That alone made ledges dashed on a lit wall (seen on an RTX 3070, not in the tests before): where a texel happens to lie on the ledge it knows the ledge's own light, which was right against the path tracer, and between those the wall's light took over, 0.8 stops darker. So a pixel none of whose four texels faces its way first looks along both directions of the grid, up to four texels, for some that do, near in depth. Only those pixels pay for it. The lower side of such a ledge at the lowest quality of the surface cache, in stops against the path tracer (`livelight_tests --only ledge`; the darkest twentieth, the middle, the brightest twentieth): -0.87, -0.78, -0.68 before all this, evenly too dark; -0.88, -0.16, -0.02 dashed; -0.17, -0.08, 0.01 now. A ledge where no texel within reach lies on it stays as dark as it was, and the side of a window's frame turned away from the lamp gets about twice its light (a third of it before).
 
-On an RTX 3070 at 2560x1440, driving through a town at night, the change without the search along ledges costs 0.0 to 0.2 ms.
+On an RTX 3070 at 2560x1440, driving through a town at night, the change without the search along ledges costs 0.0 to 0.2 ms, and the search 0.1 to 0.2 ms more (the lighting pass 0.90 to 1.02 ms in the street, 1.03 to 1.25 ms from the cabin). Cornices are even there with the surface cache; with ray traced light a dark line under them still has a few brighter gaps.
 
 In stops below the light around them, the darkest places along a kerb at the lowest quality of the surface cache (`livelight_tests --only headlights`): -0.39 to -0.16 at rest, -0.46 to -0.10 while driving.
 
