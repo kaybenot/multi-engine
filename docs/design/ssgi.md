@@ -732,4 +732,6 @@ What is narrower than a texel, like the top of a ledge, may have none that faces
 
 In stops below the light around them, the darkest places along a kerb at the lowest quality of the surface cache (`livelight_tests --only headlights`): -0.39 to -0.16 at rest, -0.46 to -0.10 while driving.
 
+Two leaves in a row can look like an edge, so leaves are a little less calm than before: along the path of leaves of `gi_motion` a tenth of them flicker by more than 9.7 % with SSGI at *Medium* (9.3 before) and 27 % with the surface cache at its lowest quality (24 before), at *Medium* by 7.0 % as before. Cloth did not change.
+
 Two things stay, and are the price of averages, not faults. Walls that a beam has just left go dark over a second or two, and the light an object kept from a wall comes back over some seconds when it has gone: a change that is smaller than the noise of the rays is followed slowly, or every wall would flicker. And what is see-through, like rain, writes neither depth nor motion: TAA takes it for a part of what is behind it and smears it a little.

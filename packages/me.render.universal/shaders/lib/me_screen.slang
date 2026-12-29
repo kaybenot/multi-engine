@@ -225,7 +225,7 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
     // (What is beside the plane faces one way at the edge of a wall, and all ways among leaves. Taken for leaves, every edge had a row of texels
     // that faced halfway between its two sides: dark dots, which a moving camera drew out into streaks.)
     float ragged = 1.0 - smoothstep(0.3, 0.6, onPlane / max(count, 1.0));
-    ragged *= 1.0 - smoothstep(0.8, 0.95, length(beside) / max(others, 1e-3));
+    ragged *= 1.0 - smoothstep(0.92, 0.99, length(beside) / max(others, 1e-3));
     if (ragged <= 0.0 || dot(near, near) < 1e-4)
         return own;
     return normalize(lerp(own, normalize(near), ragged) + own * 1e-3);
