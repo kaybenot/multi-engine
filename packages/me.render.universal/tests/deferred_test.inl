@@ -403,6 +403,51 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
     CHECK(change < 0.05 * reflected);
     CHECK(rows[0] > 5.0 * rows[1]);  // (the wall fills 32 % of the cone there and 3.4 % here: GGX, counted)
 
+    // Smooth floors, darker than what they reflect, in front of a row of posts: a clean picture of them, the same in every frame. (Rays were
+    // spread over the cone of glass but hardly averaged: red grains in a shop window in place of the car in front of it.)
+    std::vector<DrawItem> posts;
+    for (int i = 0; i < 9; ++i) posts.push_back(thing({(static_cast<float>(i) - 4.0f) * 1.2f, 0, -5}, {0.5f, 3, 0.3f}, 0.9f, matte));
+    for (const float smoothness : {0.95f, 0.88f, 0.8f, 0.7f}) {
+        std::vector<DrawItem> smooth = posts;
+        const std::string name = "glass" + std::to_string(static_cast<int>(smoothness * 100.0f + 0.5f));
+        smooth.push_back(thing({0, -0.1f, 0}, {40, 0.1f, 40}, 0.02f, material(name.c_str(), smoothness, false)));
+        const std::vector<float> now = picture(RenderPath::Deferred, true, smooth, name.c_str(), 24), after = picture(RenderPath::Deferred, true, smooth, (name + "_next").c_str(), 25),
+                                 off = picture(RenderPath::Deferred, false, smooth, (name + "_off").c_str());
+        double light = 0, flicker = 0;
+        for (uint32_t y = 200; y < 290; ++y)
+            for (uint32_t x = 160; x < 480; ++x) {
+                const size_t i = size_t{y} * W + x;
+                light += std::abs(now[i] - off[i]);
+                flicker += std::abs(after[i] - now[i]);
+            }
+        std::printf("  a floor of smoothness %.2f: %.4f reflected, its change to the next frame %.1f %%\n", smoothness, light / (90.0 * 320.0), 100.0 * flicker / std::max(light, 1e-9));
+        CHECK(light / (90.0 * 320.0) > 0.01);
+        CHECK(flicker < 0.06 * light);
+    }
+
+    // A glowing tube in front of a dark wall, both mirrored by a floor of glass: the tube shows once, in its place. The mirrored wall, which
+    // the picture shows right beside the tube, takes none of its light. (A red line across every shop window from one neon sign.)
+    {
+        Graph graph = makeDefaultGraph(MaterialModel::Lit);
+        graph.find(graph.master(false))->values[4] = {200000.0f, 200000.0f, 200000.0f, 0};
+        const ShaderHandle shader = scene.createShader(compileGraph(app.device().caps(), graph, "reflecting_neon"));
+        const MaterialHandle neon = shader ? scene.createMaterial(shader, MaterialFile{}) : 0;
+        CHECK(neon != 0);
+        made.push_back({shader, neon});
+        std::vector<DrawItem> dark = {thing({0, -0.1f, 0}, {40, 0.1f, 40}, 0.02f, material("glass_floor", 0.88f, false)), thing({0, 0, -5}, {30, 6, 0.3f}, 0.02f, matte)};
+        const std::vector<float> plain = picture(RenderPath::Deferred, true, dark, "neon_off", 8);
+        dark.push_back(thing({0, 1.97f, 0}, {5, 0.06f, 0.06f}, 0.9f, neon));
+        const std::vector<float> lit = picture(RenderPath::Deferred, true, dark, "neon", 8);
+        double image = 0, spill = 0;
+        for (uint32_t x = 270; x < 370; ++x) {
+            for (uint32_t y = 292; y < 322; ++y) image += std::max(lit[size_t{y} * W + x] - plain[size_t{y} * W + x], 0.0f) / 100.0;
+            for (uint32_t y = 232; y < 264; ++y) spill += std::max(lit[size_t{y} * W + x] - plain[size_t{y} * W + x], 0.0f) / 100.0;
+        }
+        std::printf("  a glowing tube in a floor of glass: %.3f in its place, %.3f on the mirrored wall behind it\n", image, spill);
+        CHECK(image > 0.7);
+        CHECK(spill < 0.05 * image);
+    }
+
     // stripes of matte and polished floor: rays only for the polished ones, which show what a floor polished everywhere shows
     std::vector<DrawItem> stripes = {wall}, plain = {wall};
     for (int i = 0; i < 24; ++i) {

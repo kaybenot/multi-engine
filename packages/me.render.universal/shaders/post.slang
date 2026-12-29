@@ -16,6 +16,12 @@ float3 meLinearToSRGB(float3 c)
     float3 hi = 1.055 * pow(c, float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
     return select(c <= 0.0031308, lo, hi);
 }
+float3 meSRGBToLinear(float3 c)  // (of c >= 0)
+{
+    float3 lo = c / 12.92;
+    float3 hi = pow((c + 0.055) / 1.055, float3(2.4, 2.4, 2.4));
+    return select(c <= 0.04045, lo, hi);
+}
 
 // ------------------------------------------------------------------------------ bindings
 struct PostParams
@@ -570,14 +576,15 @@ float4 psUber(PostVaryings v) : SV_Target
         c *= lerp(post.vignette0.rgb, float3(1, 1, 1), f);
     }
     c = applyLut(c);
-    // film grain (after tonemapping: in display space)
+    // Film grain, added to the picture as it is stored (sRGB), where a step looks the same on dark and on bright surfaces. Added to linear
+    // light it was seven times stronger on a dark window than on a grey wall.
     if (post.grain.x > 0)
     {
         float2 cell = floor(v.position.xy / max(post.grain.z, 0.5));
         float n = hash12(cell + post.grain.w * 61.7) - 0.5;
         float l = luminance(c);
         float amount = post.grain.x * lerp(1.0, 1.0 - sqrt(saturate(l)), post.grain.y);
-        c = max(c + n * amount * 0.5, 0);
+        c = meSRGBToLinear(max(meLinearToSRGB(c) + n * amount * 0.5, 0.0));
     }
     if (post.lens.w > 0.5)
     {

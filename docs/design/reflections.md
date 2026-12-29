@@ -14,7 +14,7 @@ The path tracer (roughness 0.7, the demo's place) gives the wall 0.000025 of ref
 
 In the Deferred path the G-buffer says how rough a surface is before its reflections are looked up, so there:
 
-1. **Rays spread over the cone.** Each texel sends its ray into another part of it in every frame (the visible normals of GGX, Heitz 2018, with directions that other facets block taken more rarely). The last tenth of the cone is left out: few rays find it and it would only be noise. Smoothness above about 0.95 keeps the mirror's ray.
+1. **Rays spread over the cone.** Each texel sends its ray into another part of it in every frame (the visible normals of GGX, Heitz 2018, with directions that other facets block taken more rarely). The last tenth of the cone is left out: few rays find it and it would only be noise. Smooth surfaces get the mirror's ray (section 6).
 2. **A ray that leaves a surface through its front from behind stops there.** Where the depth jumps at that place, the ray passed an edge, and it goes on.
 3. **Doubtful hits of rough surfaces count for less**: after steps behind something, off the ray's direction, or beside an edge with something farther behind it, whose light the filtered picture would mix in. A mirror keeps them, a hole in a mirror looks worse.
 4. **The pass "Reflected Light" averages them**: 8 texels of the same surface around each one, then up to 16 frames, following motion vectors and compared by depth. Rays that found nothing are averaged too: the share that did is the confidence, and the rest is left to the probes and the sky. A mirror's texels are passed on as they are.
@@ -53,7 +53,26 @@ A hit's light is read from last frame's picture, at the place where the thing it
 
 A hit that stands still is not compared by depth: where something else covered it last frame, its colour is one frame wrong.
 
-## 6. Open
+## 6. Glass
+
+The averaging (section 2, point 4) grows with the roughness: at smoothness 0.88, the shop windows of The Road, it was no neighbours and one and a half frames, because the reflection in a pane has to follow at once what moves in it. The rays were spread over the cone all the same, from smoothness 0.95 down. So every texel showed one random ray, and a red car in front of a dark window became a cloud of red grains (2026-12-29).
+
+`meReflectionSpread` (me_screen.slang) now says how much of the cone the rays cover: none of it above smoothness 0.88, all of it below 0.72. The rest of the cone blurs the picture where the ray hits, as in Forward. Nine lit posts in a dark floor, Deferred, no anti-aliasing, change of the reflection from one frame to the next:
+
+| Smoothness | Before | Now | Reflected light |
+|---:|---:|---:|---:|
+| 0.95 | 5.2 % | 0.0 % | +6 % |
+| 0.88 | 12.3 % | 0.0 % | +5 % |
+| 0.80 | 5.1 % | 2.0 % | +6 % |
+| 0.70 | 2.6 % | 2.5 % | +5 % |
+
+The clean picture showed another fault. The road beside a neon tube, as the camera sees it, took the tube's light where the picture was blurred, or where anti-aliasing had mixed the two: a dashed red line through every window that mirrored the road. The picture's alpha is its view depth, so the blur now ends where the blurred depth is not that of the hit (`rpBlurred`), and `csSSR` reads the picture right beside an edge 1.5 pixels further into the thing the ray hit. That is also where the added light in the table comes from: the edges of the posts no longer take the dark behind them. A tube 40 times brighter than white in a floor of glass leaves 0.022 on the mirrored wall behind it instead of 0.12, with 0.99 in its place.
+
+Forward blurs in its materials without this check (`meReflectionsResolve`); it was not looked at here.
+
+The fine grey noise on the same windows was not a reflection but film grain: it was added to linear light before the sRGB encoding, where a step of the same size shows seven times more on a dark window than on a grey wall. It is now added to the encoded picture (`post.slang`, `testFilmGrain`); a grey surface keeps the grain it had.
+
+## 7. Open
 
 - The time on a graphics card was not measured. The new pass runs at half resolution with 9 rays, their depth and normals, and 4 texels of history per texel.
 - Light that changes at once stays in rough reflections for up to about 40 frames.
