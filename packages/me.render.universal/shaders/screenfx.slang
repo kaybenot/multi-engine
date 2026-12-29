@@ -8,6 +8,7 @@
 //                      (bindings 17, 24: me_lighting.slang meReflectionsResolve)
 #include "me_tier.slang"
 #include "me_depth.slang"
+#include "me_screen.slang"
 struct FxParams
 {
     float4 invViewProj[4];   // this frame (jittered: what drew the depth)
@@ -361,10 +362,12 @@ void csSSR(uint3 id : SV_DispatchThreadID)
         n = normalize(lerp(n, fxSurfaceNormalNear(uv, p, n), rough));
     float3 v = normalize(p - fx.camera.xyz);
     float3 r = reflect(v, n);
-    // where the roughness is known every ray goes somewhere else into the cone, and reflections.slang averages them
+    // where the roughness is known every ray goes somewhere else into the cone, and reflections.slang averages them; a smooth surface, whose
+    // cone is narrow, gets the mirror's ray
     const float alpha = smoothness > 0.0 ? (1.0 - smoothness) * (1.0 - smoothness) : 0.0;
-    if (alpha > 0.002)
-        r = fxConeRay(v, n, r, alpha, fxRandom(id.xy, fx.params1.y));
+    const float spread = alpha * meReflectionSpread(alpha);
+    if (spread > 0.002)
+        r = fxConeRay(v, n, r, spread, fxRandom(id.xy, fx.params1.y));
     // rays back toward the camera show what is behind it (not on screen): faded out
     float facing = saturate((dot(v, r) + 0.5) * 3.0);
     if (facing <= 0.0)

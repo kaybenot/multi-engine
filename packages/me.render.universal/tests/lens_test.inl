@@ -36,6 +36,66 @@ void testLensGhosts() {
     CHECK(warnings.size() == 1 && odd.blades == 5 && odd.elements.size() == 1 && odd.elements[0].size == 2.0f);
 }
 
+// Film grain is as strong on a dark surface as on a grey one, as far as the eye and a stored picture go. (Added to linear light it was
+// seven times stronger on a dark window than on the wall around it.)
+void testFilmGrain(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("film grain\n");
+    const uint32_t W = 160, H = 90;
+    SceneView view;
+    view.cameraPosition = {0, 0, 5};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 0.5f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 0.0f;
+    view.lighting.ambientIntensity = 1000.0f;
+    view.environment.exposure.mode = 0;
+    view.environment.exposure.fixedEV = 4.5f;
+    view.environment.bloom.intensity = 0.0f;
+    view.environment.filmGrain.response = 0.0f;
+    const QualityLevel qualityBefore = scene.quality();
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    scene.setQuality(quality);
+    const std::vector<DrawItem> items = {box({-2, -2, 0}, {4, 4, 0.1f}, 0.01f, 0.01f, 0.01f), box({2, -2, 0}, {4, 4, 0.1f}, 0.25f, 0.25f, 0.25f)};
+    double spread[2] = {}, mean[2] = {}, clean[2] = {};
+    for (const bool grain : {false, true}) {
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        view.environment.filmGrain.intensity = grain ? 0.1f : 0.0f;
+        for (int f = 0; f < 2; ++f) {
+            view.cut = f == 0;
+            view.deltaTime = 1.0f / 60.0f;
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        }
+        const Image img = readback(app.device(), scene.colorImage(), W, H);
+        img.writePpm(outPrefix + (grain ? "_film_grain.ppm" : "_film_grain_off.ppm"));
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+        for (int side = 0; side < 2; ++side) {
+            double sum = 0, squares = 0;
+            for (uint32_t y = 10; y < 80; ++y)
+                for (uint32_t x = 0; x < 60; ++x) {
+                    const double v = img.rgba[(size_t{y} * W + (side ? 90 + x : 10 + x)) * 4 + 1];
+                    sum += v / 4200.0, squares += v * v / 4200.0;
+                }
+            if (!grain) clean[side] = sum;
+            mean[side] = sum;
+            spread[side] = std::sqrt(std::max(squares - sum * sum, 0.0));
+        }
+    }
+    std::printf("  dark %.1f of 255 (%.1f without), spread %.1f; grey %.1f (%.1f), spread %.1f\n", mean[0], clean[0], spread[0], mean[1], clean[1], spread[1]);
+    CHECK(clean[0] > 10.0 && clean[0] < 70.0 && clean[1] > 90.0 && clean[1] < 200.0);
+    CHECK(spread[1] > 2.0);
+    CHECK(spread[0] < 1.3 * spread[1] && spread[0] > 0.7 * spread[1]);
+    CHECK(std::abs(mean[0] - clean[0]) < 1.0 && std::abs(mean[1] - clean[1]) < 1.0);
+    scene.setQuality(qualityBefore);
+}
+
 void testLampLight() {
     std::printf("light that reaches the lens\n");
     SceneLight l;

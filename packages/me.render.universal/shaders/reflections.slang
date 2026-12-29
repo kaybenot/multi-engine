@@ -62,8 +62,8 @@ float4 rpRay(float4 hit, float alpha)
     }
     if (hit.w <= 0.0)
         return 0.0;
-    // (the rays are spread over the cone themselves: the picture is blurred only by what lies between them)
-    const float mip = clamp(log2(max(hit.z * alpha * 0.12, 1.0)), 0.0, rp.params.w);
+    // (as far as the rays are spread over the cone themselves the picture is blurred only by what lies between them, else by the cone)
+    const float mip = clamp(log2(max(hit.z * alpha * lerp(1.0, 0.12, meReflectionSpread(alpha)), 1.0)), 0.0, rp.params.w);
     return float4(min(picture.SampleLevel(linearSampler, hit.xy, mip).rgb * rp.params1.x, 60000.0) * hit.w, hit.w);
 }
 

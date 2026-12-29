@@ -2156,6 +2156,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_motionBlurOnly) testMotionBlur(app, scene, outPrefix);
         if (g_focusOnly) testMotionBlur(app, scene, outPrefix, true);
         if (g_lensOnly) testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
+        if (g_lensOnly) testFilmGrain(app, scene, outPrefix);
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
@@ -3404,6 +3405,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
     testLightPatterns(app, scene, outPrefix);
     testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
+    testFilmGrain(app, scene, outPrefix);
     testLeanPipelines(app, scene, outPrefix);
     testFarDepth(app, scene, outPrefix);
     testMeshLods(app, scene, outPrefix);

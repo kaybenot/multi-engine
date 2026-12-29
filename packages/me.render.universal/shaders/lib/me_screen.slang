@@ -41,6 +41,13 @@ float2 meScreenPrevUv(float3 positionWS, float4x4 prevViewProj, out float prevDe
 // The uv of a pixel in the previous frame from the motion vectors (uv units, this frame - last frame).
 float2 meScreenReproject(float2 uv, float2 motion) { return uv - motion; }
 
+// ------------------------------------------------------------------------------ reflections
+// How much of the cone a surface of this roughness (GGX alpha) reflects is covered by rays into its parts (screenfx.slang csSSR), which
+// reflections.slang averages: all of a rough surface's. The cone of a smooth one is narrow and its reflection has to follow at once what
+// moves in it, so there is little to average with: glass showed single rays, red grains in place of a red car. It gets the mirror's ray, and
+// the picture is blurred by its cone instead.
+float meReflectionSpread(float alpha) { return smoothstep(0.015, 0.08, alpha); }
+
 // How much a history texel at the reprojected position can be trusted (0..1): depths relative to each
 // other (5% plus a bit for far, grazing surfaces), and normals: fully within ~25 degrees, not at all from 60 on. (With less
 // tolerance the folds of a curtain, which a low resolution samples elsewhere every frame, lost their history in motion.)

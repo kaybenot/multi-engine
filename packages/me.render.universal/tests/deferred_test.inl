@@ -403,6 +403,28 @@ void testReflectionsOfGBuffer(AppWindow& app, SceneRenderer& scene, const std::s
     CHECK(change < 0.05 * reflected);
     CHECK(rows[0] > 5.0 * rows[1]);  // (the wall fills 32 % of the cone there and 3.4 % here: GGX, counted)
 
+    // Smooth floors, darker than what they reflect, in front of a row of posts: a clean picture of them, the same in every frame. (Rays were
+    // spread over the cone of glass but hardly averaged: red grains in a shop window in place of the car in front of it.)
+    std::vector<DrawItem> posts;
+    for (int i = 0; i < 9; ++i) posts.push_back(thing({(static_cast<float>(i) - 4.0f) * 1.2f, 0, -5}, {0.5f, 3, 0.3f}, 0.9f, matte));
+    for (const float smoothness : {0.95f, 0.88f, 0.8f, 0.7f}) {
+        std::vector<DrawItem> smooth = posts;
+        const std::string name = "glass" + std::to_string(static_cast<int>(smoothness * 100.0f + 0.5f));
+        smooth.push_back(thing({0, -0.1f, 0}, {40, 0.1f, 40}, 0.02f, material(name.c_str(), smoothness, false)));
+        const std::vector<float> now = picture(RenderPath::Deferred, true, smooth, name.c_str(), 24), after = picture(RenderPath::Deferred, true, smooth, (name + "_next").c_str(), 25),
+                                 off = picture(RenderPath::Deferred, false, smooth, (name + "_off").c_str());
+        double light = 0, flicker = 0;
+        for (uint32_t y = 200; y < 290; ++y)
+            for (uint32_t x = 160; x < 480; ++x) {
+                const size_t i = size_t{y} * W + x;
+                light += std::abs(now[i] - off[i]);
+                flicker += std::abs(after[i] - now[i]);
+            }
+        std::printf("  a floor of smoothness %.2f: %.4f reflected, its change to the next frame %.1f %%\n", smoothness, light / (90.0 * 320.0), 100.0 * flicker / std::max(light, 1e-9));
+        CHECK(light / (90.0 * 320.0) > 0.01);
+        CHECK(flicker < 0.06 * light);
+    }
+
     // stripes of matte and polished floor: rays only for the polished ones, which show what a floor polished everywhere shows
     std::vector<DrawItem> stripes = {wall}, plain = {wall};
     for (int i = 0; i < 24; ++i) {
