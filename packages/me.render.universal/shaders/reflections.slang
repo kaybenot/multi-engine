@@ -126,7 +126,8 @@ void csReflections(uint3 id : SV_DispatchThreadID)
     const int2 texel = int2(id.xy), pixel = rpPixel(texel), size = int2(rp.target.xy);
     const float depth = depthTexture.Load(int3(pixel, 0)).r;
     const float4 normal = normals.Load(int3(pixel, 0)), own = rays.Load(int3(texel, 0));
-    if (meDepthIsFar(depth) || normal.a <= 1.0)  // the sky, or a surface of unknown roughness
+    // the sky, a surface of unknown roughness, or one too rough for reflections (csSSR sent no ray)
+    if (meDepthIsFar(depth) || normal.a <= 1.0 || (own.w == 0.0 && own.z < 0.0))
     {
         outLight.Store(id.xy, own);
         outState.Store(id.xy, 0);

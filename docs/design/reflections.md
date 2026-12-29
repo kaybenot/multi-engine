@@ -95,6 +95,7 @@ The Road at night, in front of a bar with neon signs (2026-12-29). In Forward th
 3. **A second average for the materials** (*Reflected Light Filter*, up to 20 texels). It does not go into the history, or the light would spread from frame to frame.
 4. **Rays of neighbours differ evenly**, not by chance (the sequence SSGI uses, `meScreenSequence`).
 5. Each ray reads the picture blurred by a quarter of the cone instead of an eighth.
+6. Where nothing asks for a reflection (the sky, surfaces rougher than *Min Smoothness*) both averages are skipped, not only the rays.
 
 **Quality levels** (`QualityLevel::ssrQuality`, `GraphicsSettings.ScreenSpaceReflections`):
 

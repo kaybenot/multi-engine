@@ -337,7 +337,7 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float3 nw = fxNormal(uv);
     if (meDepthIsFar(depth) || length(nw) < 0.5 || !fxReflects(uv))
     {
-        outImage.Store(id.xy, 0);
+        outImage.Store(id.xy, float4(0, 0, -1, 0));  // (z < 0: nobody asks for a reflection here, so reflections.slang has nothing to average)
         return;
     }
     float3 p = fxWorld(uv, depth);
