@@ -797,6 +797,7 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
     float3 nearestCocg = float3(0, 0, 1), nearestNormal = 0;
     surface = 0;
     float front = 0.0;  // the light from in front of each texel's own surface
+    float same = 0.0;   // how much of the weights is on texels that face this way
     for (int i = 0; i < 4; ++i)
     {
         int2 q = clamp(texel + ME_SCREEN_TAP[i], int2(0, 0), int2(size) - 1);
@@ -817,6 +818,7 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
         // and it comes from behind that. A twentieth of it was enough for a black line along the edge, as wide as a texel)
         float w = near * max(smoothstep(0.0, 0.7, dot(normalWS, normal)), 2e-4);
         weights += near;
+        same += near * smoothstep(0.7, 0.95, dot(normalWS, normal));
         sh += a * w;
         front += dot(a.yzw, normal) * w;
         cocgVis += b.xyz * w;
@@ -837,11 +839,44 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
         // (light of both sides of an edge must not come from behind what lies between them: meScreenCarryLight, for all four at once)
         const float3 middle = normalize(surface + float3(0, 1e-6, 0));
         sh.yzw += middle * max(min(front, 0.4 * sh.x) - dot(sh.yzw, middle), 0.0);
-        // The top of a ledge, a window's frame: too narrow for a texel of its own, and those around it face elsewhere. Their light, asked for
-        // this side, comes from behind it: a black line along every such edge. It gets as much as they do.
+        // The top of a ledge, a window's frame: narrower than a texel, and where none of the four lies on it they face elsewhere. Their light,
+        // asked for this side, comes from behind it: a black line along every such edge. It gets as much as they do...
         const float strange = 1.0 - smoothstep(0.001, 0.02, total / weights);
         sh.yzw = lerp(sh.yzw, normalWS * max(front, 0.0), strange);
         surface = lerp(surface, normalWS * total, strange);
+        // ... unless a texel further along the ledge lies on it, and knows what light there is on this side. (Without those the ledge was
+        // dashed: a texel of its own here, none there.)
+        const float missing = 1.0 - smoothstep(0.05, 0.3, same / weights);
+        [branch]
+        if (missing > 0.0)
+        {
+            float4 alongSh = 0.0;
+            float3 alongCocg = 0.0;
+            float along = 0.0;
+            const float2 inside = float2(bilinear.y + bilinear.w, bilinear.z + bilinear.w);  // (where between the four)
+            for (int k = 0; k < 32; ++k)
+            {
+                const int far = (k & 7) - 3;
+                const int2 q = texel + (k < 16 ? int2(far, k >> 3) : int2((k >> 3) - 2, far));
+                if (any(q < 0) || any(q >= int2(size)))
+                    continue;
+                const float alike = smoothstep(0.7, 0.95, dot(normalWS, meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy)));
+                const float way = saturate(1.0 - length(float2(q - texel) - inside) / 5.0);
+                if (alike * way <= 0.0)
+                    continue;
+                const float4 b = meSsgiChroma.Load(int3(q, 0));
+                if (meSsgiIsComplete(b.z) != complete)
+                    continue;
+                const float w = alike * way * way * way * exp(-abs(depth - b.w) / max(depth, 1e-3) * 10.0);
+                alongSh += meSsgiLight.Load(int3(q, 0)) * w;
+                alongCocg += float3(b.xy, complete ? b.z - ME_SSGI_COMPLETE : b.z) * w;
+                along += w;
+            }
+            const float known = missing * smoothstep(0.0, 0.01, along);
+            sh = lerp(sh, alongSh * (total / max(along, 1e-6)), known);
+            cocgVis = lerp(cocgVis, alongCocg * (total / max(along, 1e-6)), known);
+            surface = lerp(surface, normalWS * total, known);
+        }
 #endif
         sh /= total;
         cocgVis /= total;

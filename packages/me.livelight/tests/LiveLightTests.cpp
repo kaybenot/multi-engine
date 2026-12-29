@@ -1124,6 +1124,53 @@ void testCabin(Stage& s, bool night) {
     }
 }
 
+// The pixel a point of the world is seen in, or -1.
+int pixelOf(const SceneView& view, Vec3 at) {
+    const Mat4 toClip = view.projection * view.view;
+    const float c[4] = {at.x, at.y, at.z, 1.0f};
+    float clip[4] = {};
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column) clip[column] += c[row] * toClip.m[row][column];
+    const float x = (clip[0] / clip[3] * 0.5f + 0.5f) * W, y = (clip[1] / clip[3] * 0.5f + 0.5f) * H;
+    return clip[3] > 0.0f && x >= 0 && y >= 0 && x < W && y < H ? static_cast<int>(y) * static_cast<int>(W) + static_cast<int>(x) : -1;
+}
+
+// A ledge on a wall, seen from below: its narrow side is four pixels wide, and half of its length lies between the texels of the light. It has
+// to be lit evenly, and about as it really is: neither black, as if its light came from behind, nor dashed.
+void testLedge(Stage& s) {
+    std::printf("a ledge on a wall\n");
+    Scene scene;
+    scene.sun = scene.sky = false;
+    scene.lampAt = {-3.0f, 1.0f, -3.0f};
+    scene.boxes = {{{-20, -1, -6}, {20, 0, 20}}, {{-20, 0, -7}, {20, 5, -6}}, {{-20, 3.0f, -6}, {20, 3.1f, -5.9f}}};
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({3.0f, 1.6f, 1.0f}, {-2.0f, 3.0f, -6.0f});
+    view.fovY = 0.12f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    scene.light(view.lighting);
+    view.environment.exposure.fixedEV -= 2.0f;
+    s.gain = 4.0f;
+    const auto truth = truthOf(s, scene, view, 1, 256);
+    for (int f = 0; f < g_frames * 2; ++f) s.render(view, items, f == 0);
+    const Picture p = s.read();
+    s.save("ledge", p);
+    Picture t(p.size());
+    for (const auto& [pixel, light] : truth) t[pixel] = light;
+    s.save("ledge_path_traced", t);
+    s.gain = 1.0f;
+    std::vector<float> off;
+    for (int i = 0; i <= 600; ++i) {
+        const int at = pixelOf(view, {-6.0f + 7.0f * static_cast<float>(i) / 600.0f, 3.0f, -5.95f});
+        if (at >= 0) off.push_back(std::log2(std::max(luminance(p[static_cast<size_t>(at)]), 1e-4f) / std::max(luminance(t[static_cast<size_t>(at)]), 1e-4f)));
+    }
+    std::sort(off.begin(), off.end());
+    CHECK(off.size() > 50);
+    if (off.size() <= 50) return;
+    const float low = off[off.size() / 20], middle = off[off.size() / 2], high = off[off.size() * 19 / 20];
+    std::printf("  its lower side against the truth, in stops: %.2f, the darkest twentieth %.2f, the brightest %.2f\n", static_cast<double>(middle), static_cast<double>(low), static_cast<double>(high));
+    if (g_way != Way::Screen) CHECK(low > -0.45f && high < 0.45f);  // (-0.9 where a texel of its own is missing. Screen space misses the ground that is not in the picture)
+}
+
 // A car creeps past houses at night, seen from its seat, away from what its headlights light. Light is even along a kerb: texels
 // at an edge that take neither of its sides for theirs are dark dots there, and the history draws them out into streaks beside a car.
 void testHeadlights(Stage& s) {
@@ -1180,16 +1227,9 @@ void testHeadlights(Stage& s) {
     // the light along a line down the street: how far the darkest fiftieth of it lies below what is around it, in stops
     const auto dark = [&](const Picture& p, float z, float x, float y) {
         const SceneView v = view(z);
-        const Mat4 toClip = v.projection * v.view;
         std::vector<float> light;
-        for (float ahead = 3.0f; ahead < 9.0f; ahead *= 1.003f) {
-            const float c[4] = {x, y, z - ahead, 1.0f};
-            float clip[4] = {};
-            for (int row = 0; row < 4; ++row)
-                for (int column = 0; column < 4; ++column) clip[column] += c[row] * toClip.m[row][column];
-            const float px = (clip[0] / clip[3] * 0.5f + 0.5f) * W, py = (clip[1] / clip[3] * 0.5f + 0.5f) * H;
-            if (px >= 0 && py >= 0 && px < W && py < H) light.push_back(luminance(p[static_cast<size_t>(py) * W + static_cast<size_t>(px)]));
-        }
+        for (float ahead = 3.0f; ahead < 9.0f; ahead *= 1.003f)
+            if (const int pixel = pixelOf(v, {x, y, z - ahead}); pixel >= 0) light.push_back(luminance(p[static_cast<size_t>(pixel)]));
         std::vector<float> stops;
         const auto reach = static_cast<std::ptrdiff_t>(light.size() / 8);
         for (std::ptrdiff_t i = reach; i + reach < static_cast<std::ptrdiff_t>(light.size()); ++i) {
@@ -1403,6 +1443,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("moving")) testMoving(s);
             if (wanted("carried lamp")) testLamp(s);
             if (wanted("turn")) testTurn(s);
+            if (wanted("ledge")) testLedge(s);
             if (wanted("headlights")) testHeadlights(s);
             if (wanted("cabin day")) testCabin(s, false);
             if (wanted("cabin night")) testCabin(s, true);

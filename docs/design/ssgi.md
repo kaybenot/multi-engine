@@ -728,7 +728,11 @@ A texel of the light stands for one surface, and its normal says which (`meScree
 
 Light asked for a direction between a wall and the ground comes from behind both: a dark dot. In motion the history carried each dot along, a streak. The patches of the surface cache found theirs with a normal made the same way (`livePixelNormal`), without even leaving out what is around the corner.
 
-What is narrower than a texel, like the top of a ledge, may have none that faces its way. The light of those around it, turned to its side, comes from behind as well, and every such edge had a black line. It gets as much light as they do now, from the front (`meSsgiSample`).
+What is narrower than a texel, like the lower side of a ledge or a window's frame, may have none that faces its way. The light of those around it, turned to its side, comes from behind as well, and every such edge had a black line. It gets as much light as they do now, from the front (`meSsgiSample`).
+
+That alone made ledges dashed on a lit wall (seen on an RTX 3070, not in the tests before): where a texel happens to lie on the ledge it knows the ledge's own light, which was right against the path tracer, and between those the wall's light took over, 0.8 stops darker. So a pixel none of whose four texels faces its way first looks along both directions of the grid, up to four texels, for some that do, near in depth. Only those pixels pay for it. The lower side of such a ledge at the lowest quality of the surface cache, in stops against the path tracer (`livelight_tests --only ledge`; the darkest twentieth, the middle, the brightest twentieth): -0.87, -0.78, -0.68 before all this, evenly too dark; -0.88, -0.16, -0.02 dashed; -0.17, -0.08, 0.01 now. A ledge where no texel within reach lies on it stays as dark as it was, and the side of a window's frame turned away from the lamp gets about twice its light (a third of it before).
+
+On an RTX 3070 at 2560x1440, driving through a town at night, the change without the search along ledges costs 0.0 to 0.2 ms.
 
 In stops below the light around them, the darkest places along a kerb at the lowest quality of the surface cache (`livelight_tests --only headlights`): -0.39 to -0.16 at rest, -0.46 to -0.10 while driving.
 
