@@ -36,7 +36,7 @@ CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph&
     CompiledShader shader = gen.shader;
     shader.vertexSpirv = compile("vsMain", "vertex");
     shader.fragmentSpirv = compile("psMain", "fragment");
-    if (graph.settings.alphaClip) shader.shadowSpirv = compile("psShadow", "fragment");
+    if (gen.shader.state.clips()) shader.shadowSpirv = compile("psShadow", "fragment");
     if (graph.settings.model == MaterialModel::Lit && !graph.settings.isTransparent()) {
         shader.gbufferSpirv = compile("psGBuffer", "fragment");
         CHECK(!shader.gbufferSpirv.empty());

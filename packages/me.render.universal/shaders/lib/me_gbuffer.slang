@@ -11,6 +11,9 @@
 //   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + metallic + 2 x editor selection highlight
 //                                                                       (0..15); 0 (the clear value) = no surface here
 //
+// A surface in the shadow of its own relief (me_relief.slang) has 64 or more there: metallic and the highlight in 4 bits each and
+// the main light that reaches it in 5 (meGBufferPackRelief). Leaves do not keep that shadow.
+//
 // Leaves (material type, me_surface_types.slang) are marked by a minus: target 2's alpha is that value below 0. Its rgb is then
 // the light they let through (translucency x its color) in place of the emission. Leaves that glow as well have both in
 // there, less exactly, marked by a minus of their own (meGBufferPackGlow). The lighting pass draws once for each kind: a
@@ -64,6 +67,21 @@ void meGBufferUnpackGlow(float3 packed, out float3 emission, out float3 through)
     through = t * t;
 }
 
+// metallic (0..1), the highlight's step (0..15) and the light past the relief (0..1): 13 bits in a half float from 64 on.
+float meGBufferPackRelief(float metallic, float highlight, float sun)
+{
+    uint bits = uint(round(saturate(metallic) * 15.0)) | (uint(highlight) << 4u) | (uint(round(saturate(sun) * 31.0)) << 8u);
+    return float(1024u + (bits & 1023u)) * exp2(float(bits >> 10u) - 4.0);
+}
+void meGBufferUnpackRelief(float packed, out float metallic, out float highlight, out float sun)
+{
+    float exponent = floor(log2(packed) + 1e-4);
+    uint bits = (uint(exponent - 6.0) << 10u) | (uint(round(packed * exp2(10.0 - exponent))) & 1023u);
+    metallic = float(bits & 15u) / 15.0;
+    highlight = float((bits >> 4u) & 15u);
+    sun = float(bits >> 8u) / 31.0;
+}
+
 // Whether a lighting pass compiled for this material type lights the surface with this alpha in target 2 (0: none is there).
 bool meGBufferCovered(float mark)
 {
@@ -77,10 +95,15 @@ bool meGBufferCovered(float mark)
 MEGBufferOutput meEncodeGBuffer(MESurface s, float highlight)
 {
     MEGBufferOutput o;
+    const float marked = round(saturate(highlight) * ME_GBUFFER_HIGHLIGHTS);
     o.target0 = float4(meLinearToSRGB(saturate(s.baseColor)), saturate(s.occlusion));
     o.target1 = float4(normalize(s.normalWS) * 0.5 + 0.5, 1.0 + clamp(s.smoothness, 1.0 / 1024.0, 1.0));
     o.target2 = float4(clamp(s.emission, -ME_GBUFFER_MAX_EMISSION, ME_GBUFFER_MAX_EMISSION),
-                       1.0 + saturate(s.metallic) + 2.0 * round(saturate(highlight) * ME_GBUFFER_HIGHLIGHTS));
+                       1.0 + saturate(s.metallic) + 2.0 * marked);
+#if defined(ME_RELIEF) && ME_RELIEF && ME_SURFACE_TYPE != ME_SURFACE_LEAVES
+    if (s.reliefSun < 0.98)
+        o.target2.a = meGBufferPackRelief(s.metallic, marked, s.reliefSun);
+#endif
 #if ME_SURFACE_TYPE == ME_SURFACE_LEAVES
     float3 through = max(s.type.translucencyColor, 0.0) * saturate(s.type.translucency);
     o.target2 = float4(any(s.emission > 0.0) ? meGBufferPackGlow(s.emission, through) : min(through, ME_GBUFFER_MAX_EMISSION), -o.target2.a);
@@ -98,6 +121,11 @@ bool meDecodeGBuffer(float4 target0, float4 target1, float4 target2, out MESurfa
     const float mark = abs(target2.a);
     float step = clamp(floor((mark - 1.0) * 0.5), 0.0, ME_GBUFFER_HIGHLIGHTS);
     s.metallic = saturate(mark - 1.0 - 2.0 * step);
+#if defined(ME_RELIEF) && ME_RELIEF
+    s.reliefSun = 1.0;
+    if (mark >= 48.0)
+        meGBufferUnpackRelief(mark, s.metallic, step, s.reliefSun);
+#endif
     s.emission = target2.rgb;
 #if ME_SURFACE_TYPE
     s.type = mePlainSurfaceType(s.normalWS);  // (the normal without the normal map is not kept)

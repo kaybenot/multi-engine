@@ -109,7 +109,8 @@ protected:
     ~MaterialSystem() = default;
 
     struct GpuMaterial {
-        ShaderHandle shader = 0;
+        ShaderHandle shader = 0;          // what it is drawn with: `base`, or its form without silhouettes (chooseForm)
+        ShaderHandle base = 0;            // its own shader
         uint8_t missingPipeline = 0;      // MaterialFile::missingPipeline (0: the renderer's policy)
         MaterialFile values;
         std::vector<uint8_t> block;       // property values (texel sizes filled in)
@@ -141,6 +142,9 @@ protected:
         } seen[2];
     };
     MaterialHandle allocMaterial();
+    // Reliefs with silhouettes, or without (QualityLevel::reliefSilhouettes): true when it changed, and with it the shaders of materials.
+    bool useSilhouettes(bool on);
+    void chooseForm(GpuMaterial& material);  // GpuMaterial::shader, after its base or values changed
     void prepareMaterial(GpuMaterial& material);
     const ShaderTrace* traceOf(ShaderHandle shader);  // its fragment stage for the CPU, made on first use (nullptr: it has none)
     std::shared_ptr<SurfaceUv> traceMaterial(MaterialHandle material, const SceneInstance& instance, const MaterialValues* values);
@@ -186,6 +190,7 @@ protected:
     std::unordered_map<TexturedKey, Textured, TexturedKeyHash> textured_;
     uint64_t texturedSwept_ = 0;
     uint64_t materialVersions_ = 0;
+    bool silhouettes_ = true;
     std::unordered_map<uint64_t, TextureSet> textureSets_;  // by their textures and samplers
     rhi::ResourceSetLayout textureTableLayout_ = {};
     std::shared_ptr<std::vector<rhi::ResourceSetPool>> texturePools_;  // of textureSets_; shared with deferred frees

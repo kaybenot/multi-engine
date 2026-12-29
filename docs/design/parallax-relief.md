@@ -1,0 +1,89 @@
+# Reliefs from height maps (parallax occlusion mapping with silhouettes)
+
+A flat wall, pillar or ground shows bricks, stones or bark with real depth, a shadow of their own and a real outline, from a height map
+and without more triangles. Status: **implemented 2026-12-29**, not measured on a real graphics card.
+
+## What was missing
+
+A normal map changes the light on a surface, not where things are: from the side a cobbled road is a printed picture. The Shader Graph
+node *Parallax Offset* moves the UV once by the height, which slides and tears at more than a few millimeters. Modeling the bumps costs
+millions of triangles, and the engine has no tessellation or mesh shaders (browsers and the Compat tier could not have them either).
+
+Parallax occlusion mapping has a bad name for its artifacts: layers that show at flat angles, a relief that swims when the camera moves,
+a flat outline. So the work was measured against meshes that really have the bumps, and is only worth having where it holds up to them.
+
+## Decision
+
+- **A node and a graph that is ready to use.** *Parallax Occlusion Mapping* gives the UV at which the view meets the height map; every graph
+  can read its textures with it. *Standard Relief* is Standard Lit with that node before every map, a file of the project with a fixed id.
+- **The mesh is the outside.** White lies on the mesh, black is *Depth* meters below. A pixel can only show what is behind the mesh, never
+  what sticks out of it, so nothing has to be drawn larger than it is.
+- **Silhouettes by cutting.** Where the view leaves the relief without meeting anything the pixel is discarded, in the picture, the depth prepass and
+  shadow maps: on curved surfaces over their edge, and at the sides of a rectangle in the mesh's UVs for walls that end.
+- **Silhouettes are a switch of their own**, in the material (`_Silhouettes`), in the quality level (`reliefSilhouettes`) and for the player
+  (`GraphicsSettings.ReliefSilhouettes`). Off is not a branch: the renderer takes a form of the shader that never discards, so the card
+  rejects hidden pixels before it shades them and shadow maps need no fragment stage. The relief inside the surface stays.
+
+## Approaches considered
+
+| | Why not |
+|---|---|
+| Relief outwards from the mesh (shells, prisms) | Needs more geometry around every mesh, and draws each pixel several times |
+| Cone step or distance maps | Fewer steps, but another map for every height map, made at import, 8 times the memory of a height map for the good ones. Can come later behind the same node |
+| Writing the depth of the relief | Things that stand in the relief would be cut by its stones, and AO would see it. But the card then cannot reject pixels early at all, and the prepass, motion vectors and decals compare depth exactly. Left out; see *Limits* |
+| Tessellation, displaced meshes | Not in browsers, the Compat tier or Metal the way Vulkan has it; for large shapes model them |
+
+## How it works
+
+`shaders/lib/me_relief.slang`, one function for the node.
+
+- **The ray** goes in the space of the surface: its slope from the normal and the view, its UV per meter from the slopes of position and UV between
+  pixels. No tangents are needed, and stretched UVs come out right.
+- **The surface bends away** below the ray by its curvature, read from how the normal turns between pixels. The depth along the ray is a parabola,
+  and a ray that turns back before the bottom leaves the relief: that is the silhouette of a pillar.
+- **As many steps as the way has texels**, at the sharpness the pixel sees along the *sharper* of its two directions, at least 4 and at most `reliefSteps`.
+  Where the limit is lower, a softer mip of the heights is read, so that no stone is stepped over. Between the last step above and the first
+  below two secant steps find the crossing. This is what removes the layers.
+- **Textures are read with the surface's slopes** (`SampleGrad`), because the UV jumps from stone to stone and the card would take a blurred mip there.
+- **The relief's own shadow** is a second, shorter march towards the main light, with half the steps; the penumbra widens with the way. It is combined with the
+  shadow map by the darker one. In the deferred path it travels in the metallic channel of the G-buffer (`meGBufferPackRelief`).
+- **Far away** it fades out once *Depth* is about three pixels and costs nothing below one.
+
+Decals lie on the relief: they are placed at the point the view meets.
+
+### In the renderer
+
+A shader whose graph can cut has `ShaderRenderState::silhouettes`, and goes where alpha-clipped ones go (`clips()`): `psShadow` in the prepass and in shadow maps,
+then an equal depth test. Its *flat form* (`PipelineCache.h`) is the same code with the specialization constant 70 off and without that state. A material gets
+the flat form when its `_Silhouettes` is 0 or the quality level says so; changing the quality level moves the materials and clears the shadow caches.
+WebGPU has one form and decides in the shader.
+
+## Measured against real bumps
+
+`render_tests --relief-only`: a wall of 2 x 2 m and a pillar of 1 m with stones (soft) and bricks (steep), 60 mm deep, 512 x 512 maps, against meshes of a million
+triangles with the same bumps. Every pixel's place on the surface is compared, in millimeters. *Wrong* are pixels more than 10 mm off from everything the
+real bumps show within one pixel; 32 steps (High).
+
+| | without a relief: wrong | median error | 95 % below | wrong |
+|---|---|---|---|---|
+| Stones, wall from 40° / 20° / 10° | 61 / 68 / 71 % | 0.0 mm | 2.3 / 3.6 / 6.1 mm | 0.01 / 0.04 / 0.33 % |
+| Bricks, wall from 40° / 20° / 10° | 15 / 17 / 19 % | 0.0 mm | 3.8 / 6.7 / 17 mm | 0.16 / 0.44 / 1.4 % |
+| Stones, pillar | 51 % | 0.0 mm | 8.4 mm | 0.5 % |
+| Bricks, pillar | 13 % | 0.0 mm | 6.9 mm | 0.45 % |
+
+- **Swimming:** while the camera goes from 75° to 12°, the mean shift of the whole surface against the real one stays between 0.0 and 0.2 mm.
+- **Outline:** the whole pillar's is more than a pixel off in 3 to 12 pixels of a 640 x 480 picture (without silhouettes 165 to 1500), from near in 90 to 190 (700 to 4000).
+- **Flicker:** in the film of `--relief-film` (270 pictures, TAA) the uneven change from picture to picture is 3.5 of 255 with the relief and 3.9 with real bumps.
+- **Steps:** bricks from 10°: 8 steps 8.5 % wrong, 16 3.6 %, 32 1.4 %, 64 0.7 %. From 40° on 16 are enough.
+
+## Limits
+
+- **The depth buffer keeps the mesh.** Things that stand in a relief meet it in a straight line, as they would a flat wall, and ambient occlusion, screen space
+  reflections and GI do not see the bumps.
+- **At the near edge** of a wall real bricks would stick out in front of the flat mesh's outline; the relief ends there.
+- **Steep sides at flat angles** (bricks below about 15°) are where single pixels are wrong; more so on Low and Medium.
+- A mesh that closes around (a pillar) must not cut its edges across the seam: give *Edges* a range beyond it in that direction (for U: -100 and 100).
+- Only the main light throws the relief's own shadow. Material type *Leaves* does not keep it in the deferred path.
+- The curvature is that of the place the ray enters: on surfaces that bend sharply within a relief's depth the outline is approximate.
+- Ray tracing, lightmaps and the physics see the flat mesh.
+- A height map is read by its own sharpness, so texture streaming keeps it sharp earlier than color maps.

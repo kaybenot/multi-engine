@@ -165,7 +165,7 @@ bool SceneRenderer::depthPrepassWanted(const SceneView& view) const {
         if (l.type != LightType::Directional && l.range > 0.0f && l.intensity > 0.0f && ++lamps >= kDepthPrepassFromLights) return true;
     return std::ranges::any_of(build_.used, [this](MaterialHandle m) {
         const ShaderRenderState& state = shaders_[materials_[m].shader].meta->state;
-        return state.alphaClip && !state.transparent;
+        return state.clips() && !state.transparent;
     });
 }
 
@@ -297,7 +297,7 @@ void SceneRenderer::planBuckets() {
         if (fresh) {
             const GpuMaterial& material = materials_[mat];
             const ShaderRenderState& state = shaders_[material.shader].meta->state;
-            if (material.textures && !state.vertexOffset && !state.alphaClip && !skipsMissing(mat) && shadowPipelineFor(material.shader, backgroundFor(mat)))
+            if (material.textures && !state.vertexOffset && !state.clips() && !skipsMissing(mat) && shadowPipelineFor(material.shader, backgroundFor(mat)))
                 it->second = kPlain | static_cast<uint64_t>(state.cull);
         }
         return it->second;

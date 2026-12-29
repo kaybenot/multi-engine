@@ -679,6 +679,19 @@ public:
                     changed = true;
                 }
                 {
+                    ui::propertyRow(tr("Relief steps"),
+                                    tr("Reliefs from height maps (the Shader Graph node Parallax Occlusion Mapping): how many steps the view takes through them at most. "
+                                       "More: finer at flat angles. 0: no reliefs, those surfaces are flat."));
+                    int steps = static_cast<int>(std::min<uint32_t>(l.reliefSteps, INT_MAX));
+                    if (ui::sliderInt("##reliefSteps", &steps, 0, 128, "%d", 0)) {
+                        l.reliefSteps = static_cast<uint32_t>(steps);
+                        changed = true;
+                    }
+                    check("Relief silhouettes", l.reliefSilhouettes,
+                          "Reliefs stand out at the edge of curved surfaces, at cut edges and in shadows. Off: the outline of the mesh, and those surfaces cost less.");
+                    check("Relief shadows", l.reliefShadows, "Reliefs throw shadows of the main light on themselves.");
+                }
+                {
                     ui::propertyRow(tr("Decals"), tr("How many decals a view shows at most, the nearest ones (Decal components and Decals.Place together). 0: none."));
                     int decals = static_cast<int>(std::min<uint32_t>(l.maxDecals, INT_MAX));
                     if (ui::sliderInt("##maxDecals", &decals, 0, 4096, "%d", 0)) {

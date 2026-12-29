@@ -108,6 +108,7 @@ protected:
         uint32_t features = UINT32_MAX, gbufferFeatures = UINT32_MAX;  // shaderFeatures() of the stages, UINT32_MAX: not asked yet
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
+        ShaderHandle flat = 0;  // the same without the silhouettes of its relief (flatFormOf), made on first use
         // its fragment stage for the CPU, made when first asked for (MaterialSystem::surfaceUv); nullptr then: it has none
         std::shared_ptr<const ShaderTrace> trace;
         bool traced = false;
@@ -140,6 +141,9 @@ protected:
     // handle: the shader the pipeline is for (its entry point names), kNoShader = vsMain / psMain
     rhi::Pipeline createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle = kNoShader, uint64_t asset = 0,
                                        bool background = false);
+    // The form of a shader without the silhouettes of its relief (ShaderRenderState::silhouettes, docs/design/parallax-relief.md): it cuts no
+    // pixels for them, so it is drawn like any other surface. The shader itself when it has none, or its form cannot be made.
+    ShaderHandle flatFormOf(ShaderHandle shader, bool background = false);
     rhi::Pipeline shadowPipelineFor(ShaderHandle shader, bool background = false);
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
     // The same without the normals, for a view without the effects that read them. None for materials that do not write depth.

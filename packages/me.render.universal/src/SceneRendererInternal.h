@@ -116,8 +116,9 @@ struct FrameData {
     float sunPattern[3][4]; // the main light's pattern: right (w = its layer + 1, 0: none), up (w = 1 / its size), position
     float lightPatterns[4]; // x = pixels along a side of the maps they are in (binding 30), y = their last mip
     float lightMemory[40];  // screen-space GI's memory of light (binding 39; ScreenSpaceGI::memoryData)
+    float relief[4];        // reliefs from height maps (me_relief.slang): x = steps at most, y = 1 silhouettes, z = 1 their own shadows
 };
-static_assert(sizeof(FrameData) == 1680);
+static_assert(sizeof(FrameData) == 1696);
 
 // One local light shadow view (MEShadowView in me_shadows.slang; std430, 96 bytes).
 struct ShadowViewGpu {
@@ -173,6 +174,7 @@ inline rhi::ShaderModule createModule(rhi::Device& device, const std::vector<uin
 // it is: a material compiled before the constant existed works without.
 std::vector<uint32_t> withConstant(std::vector<uint32_t> code, uint32_t id, bool value);
 constexpr uint32_t kDepthOnlyConstant = 64;  // meDepthOnly in me_graph_main.slang
+constexpr uint32_t kSilhouettesConstant = 70;  // meUsesSilhouettes in me_relief.slang
 
 inline size_t alignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
 

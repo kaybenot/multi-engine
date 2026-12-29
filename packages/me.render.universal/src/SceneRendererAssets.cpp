@@ -465,7 +465,7 @@ void SceneRenderer::applyAsyncLoads(rhi::CommandList& cmd) {
                          [this](uint64_t id) { return id && std::binary_search(changedTextures_.begin(), changedTextures_.end(), id); }))
             continue;
         m.dirty = true;
-        clipped |= m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.alphaClip;
+        clipped |= m.shader < shaders_.size() && shaders_[m.shader].meta && shaders_[m.shader].meta->state.clips();
     }
     changedTextures_.clear();
     shadowsBlurred_ |= clipped;
@@ -1018,8 +1018,57 @@ ShaderHandle PipelineCache::createShader(const CompiledShader& source, std::stri
     return static_cast<ShaderHandle>(shaders_.size() - 1);
 }
 
+ShaderHandle PipelineCache::flatFormOf(ShaderHandle handle, bool background) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive || !shaders_[handle].meta->state.silhouettes) return handle;
+    if (const ShaderHandle flat = shaders_[handle].flat) return flat;
+    auto meta = std::make_shared<CompiledShader>(*shaders_[handle].meta);
+    meta->state.silhouettes = false;
+    // (WebGPU's stages have no such constant: they ask the frame and the material, with the pixels they would have cut)
+    for (std::vector<uint32_t>* code : {&meta->fragmentSpirv, &meta->shadowSpirv, &meta->gbufferSpirv}) *code = withConstant(std::move(*code), kSilhouettesConstant, false);
+    std::string error;
+    const rhi::Pipeline pipeline = createShaderPipeline(*meta, &error, kNoShader, shaders_[handle].asset, background);
+    if (!pipeline) {
+        logWarn("shader '{}' without silhouettes: {}", meta->name, error);
+        return handle;
+    }
+    GpuShader s;
+    s.meta = std::move(meta);
+    s.pipeline = pipeline;
+    s.asset = shaders_[handle].asset;
+    s.alive = true;
+    const ShaderHandle flat = static_cast<ShaderHandle>(shaders_.size());
+    shaders_.push_back(std::move(s));
+    shaders_[handle].flat = flat;
+    return flat;
+}
+
+void MaterialSystem::chooseForm(GpuMaterial& m) {
+    m.shader = m.base;
+    if (m.base >= shaders_.size() || !shaders_[m.base].meta || !shaders_[m.base].meta->state.silhouettes) return;
+    bool on = silhouettes_;
+    if (const ShaderProperty* p = shaders_[m.base].meta->find(kSilhouettesReference)) {
+        const auto own = m.values.values.find(kSilhouettesReference);
+        on &= (own != m.values.values.end() ? own->second : p->value)[0] != 0.0f;
+    }
+    if (!on) m.shader = flatFormOf(m.base, ctx_->pipelinePhase() == rhi::PipelinePhase::Gameplay && (m.missingPipeline == 2 || (m.missingPipeline == 0 && missingPolicy_ == MissingPipelinePolicy::SkipUntilReady)));
+}
+
+bool MaterialSystem::useSilhouettes(bool on) {
+    if (on == silhouettes_) return false;
+    silhouettes_ = on;
+    if (!ctx_) return false;
+    for (GpuMaterial& m : materials_) {
+        if (!m.alive) continue;
+        const ShaderHandle before = m.shader;
+        chooseForm(m);
+        if (m.shader != before) m.dirty = true;
+    }
+    return true;
+}
+
 void MaterialSystem::destroyShader(ShaderHandle handle) {
     if (handle == 0 || handle >= shaders_.size() || !shaders_[handle].alive) return;
+    if (const ShaderHandle flat = std::exchange(shaders_[handle].flat, 0)) destroyShader(flat);
     GpuShader& s = shaders_[handle];
     rhi::Device& device = *ctx_;
     rhi::Pipeline pipeline = s.pipeline;
@@ -1040,8 +1089,9 @@ void MaterialSystem::destroyShader(ShaderHandle handle) {
     s = GpuShader{};
     // materials still pointing at it fall back to the default shader
     for (GpuMaterial& m : materials_)
-        if (m.alive && m.shader == handle) {
-            m.shader = 0;
+        if (m.alive && (m.shader == handle || m.base == handle)) {
+            if (m.base == handle) m.base = 0;
+            m.shader = m.base;
             m.dirty = true;
         }
 }
@@ -1072,9 +1122,10 @@ MaterialHandle MaterialSystem::materialFor(uint64_t assetId) {
         handle = allocMaterial();
         GpuMaterial& m = materials_[handle];
         m = GpuMaterial{};
-        m.shader = shader;
+        m.base = shader;
         m.missingPipeline = file.missingPipeline;
         m.values = std::move(file);
+        chooseForm(m);
         m.asset = assetId;
         m.version = ++materialVersions_;
         m.alive = true;
@@ -1118,8 +1169,9 @@ MaterialHandle MaterialSystem::createMaterial(ShaderHandle shader, const Materia
     MaterialHandle handle = allocMaterial();
     GpuMaterial& m = materials_[handle];
     m = GpuMaterial{};
-    m.shader = shader < shaders_.size() && shaders_[shader].alive ? shader : 0;
+    m.base = shader < shaders_.size() && shaders_[shader].alive ? shader : 0;
     m.values = values;
+    chooseForm(m);
     m.version = ++materialVersions_;
     m.alive = true;
     return handle;
@@ -1128,6 +1180,7 @@ MaterialHandle MaterialSystem::createMaterial(ShaderHandle shader, const Materia
 void MaterialSystem::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
     if (handle == 0 || handle == errorMaterial_ || handle >= materials_.size() || !materials_[handle].alive) return;  // shared: never edited
     materials_[handle].values = values;
+    chooseForm(materials_[handle]);
     materials_[handle].version = ++materialVersions_;
     materials_[handle].dirty = true;
 }
@@ -1238,7 +1291,7 @@ uint64_t MaterialSystem::batchKey(MaterialHandle material) const {
 MaterialHandle MaterialSystem::createMaterialFrom(uint64_t assetId) {
     const MaterialHandle shared = materialFor(assetId);
     if (shared == 0 && assetId != 0) return 0;
-    return createMaterial(materials_[shared].shader, materials_[shared].values);
+    return createMaterial(materials_[shared].base, materials_[shared].values);
 }
 
 void MaterialSystem::setMaterialValue(MaterialHandle handle, const std::string& reference, std::array<float, 4> value) {
@@ -1317,7 +1370,7 @@ MaterialHandle MaterialSystem::texturedMaterial(MaterialHandle handle, const Mat
     }
     MaterialFile file = materials_[handle].values;
     for (size_t i = 0; i < count; ++i) file.textures[shader.properties[key.properties[i] - 1].reference] = key.textures[i];
-    const MaterialHandle made = createMaterial(materials_[handle].shader, file);
+    const MaterialHandle made = createMaterial(materials_[handle].base, file);
     materials_[made].missingPipeline = materials_[handle].missingPipeline;
     materials_[made].asset = materials_[handle].asset;  // (what the Frame Debugger names)
     textured_[key] = {made, materials_[handle].version, frame};

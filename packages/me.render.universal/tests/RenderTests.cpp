@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --fog-only | --lanterns-only | --sun-shadows-only | --ao-only | --driven-only | --still-only | --taa-only | --deferred-only | --base-light-only | --reflections-only | --wet-road-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --light-patterns-only | --lens-only | --lean-only | --hdr-only | --dof-only | --motion-blur-only | --focus-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --woven-only | --hidden-only | --gi-transparent-only | --fog-only | --lanterns-only | --sun-shadows-only | --ao-only | --driven-only | --still-only | --taa-only | --deferred-only | --base-light-only | --reflections-only | --wet-road-only | --reflection-probes-only | --decals-only | --cameras-only | --upscaling-only | --ui-only | --terrain-only | --vegetation-only | --deformed-only | --shapes-only | --textures-only | --materials-only | --material-types-only | --relief-only | --relief-measure | --relief-film=flat|bumps|relief|real[:first:end] | --light-patterns-only | --lens-only | --lean-only | --hdr-only | --dof-only | --motion-blur-only | --focus-only] [--lean] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -512,6 +512,8 @@ bool g_shapesOnly = false;    // --shapes-only: of the GPU tests only blend shap
 bool g_materialsOnly = false;  // --materials-only: of the GPU tests only Standard Lit's maps, Layered Lit and normal maps placed in the world
 bool g_lensOnly = false;      // --lens-only: of the GPU tests only light shafts and lens flares
 bool g_lightPatternsOnly = false;  // --light-patterns-only: cookies and IES profiles
+bool g_reliefOnly = false, g_reliefMeasure = false;  // --relief-only: reliefs from height maps; --relief-measure: their errors at every number of steps
+std::string g_reliefFilm;  // --relief-film=flat|bumps|relief|real: pictures of a camera going around reliefs, for a film
 bool g_materialTypesOnly = false;  // --material-types-only: skin, leaves, clear coat, cloth and glass
 bool g_leanOnly = false;      // --lean-only: of the GPU tests only lean pipelines
 bool g_lean = false;          // --lean: every GPU test draws with lean pipelines
@@ -1066,6 +1068,7 @@ uint32_t differingPixels(const Image& a, const Image& b, int& maxDiff) {
 
 #include "material_maps_test.inl"
 #include "material_types_test.inl"
+#include "relief_test.inl"
 #include "layers_test.inl"
 #include "world_normals_test.inl"
 #include "light_patterns_test.inl"
@@ -2153,7 +2156,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_lean) scene.leanPipelines().setMode(LeanPipelines::Mode::Always);
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_reflectionsOnly || g_wetRoadOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_taaOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly || g_dofOnly || g_motionBlurOnly || g_focusOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_reflectionsOnly || g_wetRoadOnly || g_baseLightOnly || g_probesOnly || g_decalsOnly || g_occlusionOnly || g_stillOnly || g_taaOnly || g_camerasOnly || g_upscalingOnly || g_uiOnly || g_terrainOnly || g_vegetationOnly || g_deformedOnly || g_shapesOnly || g_texturesOnly || g_materialsOnly || g_materialTypesOnly || g_reliefOnly || g_lightPatternsOnly || g_lensOnly || g_leanOnly || g_hdrOnly || g_dofOnly || g_motionBlurOnly || g_focusOnly) {
         if (g_dofOnly) testDepthOfField(app, outPrefix);
         if (g_motionBlurOnly) testMotionBlur(app, scene, outPrefix);
         if (g_focusOnly) testMotionBlur(app, scene, outPrefix, true);
@@ -2162,6 +2165,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_lightPatternsOnly) testLightPatterns(app, scene, outPrefix);
         if (g_leanOnly) testLeanPipelines(app, scene, outPrefix);
         if (g_materialTypesOnly) testMaterialTypes(app, scene, outPrefix);
+        if (!g_reliefFilm.empty()) filmRelief(app, scene, outPrefix, g_reliefFilm);
+        else if (g_reliefOnly) testRelief(app, scene, outPrefix, g_reliefMeasure);
         if (g_materialsOnly) {
             testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
             testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
@@ -3405,6 +3410,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     testSurfaceUv(app, scene, outPrefix);
     testMaterialMaps(app, scene, outPrefix), testLayers(app, scene, outPrefix);
     testMaterialTypes(app, scene, outPrefix);
+    testRelief(app, scene, outPrefix, false);
     testTriplanarNormals(app, scene, outPrefix), testTerrainNormals(app, scene, outPrefix);
     testLightPatterns(app, scene, outPrefix);
     testLensLight(app, scene, outPrefix), testLensCameras(app, scene, outPrefix);
@@ -4358,6 +4364,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--light-patterns-only") == 0) g_lightPatternsOnly = true;
         else if (std::strcmp(argv[i], "--lens-only") == 0) g_lensOnly = true;
         else if (std::strcmp(argv[i], "--material-types-only") == 0) g_materialTypesOnly = true;
+        else if (std::strcmp(argv[i], "--relief-only") == 0) g_reliefOnly = true;
+        else if (std::strncmp(argv[i], "--relief-film=", 14) == 0) g_reliefFilm = argv[i] + 14, g_reliefOnly = true;
+        else if (std::strcmp(argv[i], "--relief-measure") == 0) g_reliefOnly = g_reliefMeasure = true;
         else if (std::strcmp(argv[i], "--lean-only") == 0) g_leanOnly = true;
         else if (std::strcmp(argv[i], "--lean") == 0) g_lean = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];

@@ -6,6 +6,9 @@
 // Fragment stages only: call meApplyDecals before anything that is not the same for all pixels of a triangle.
 #pragma once
 #include "me_lighting.slang"
+#if defined(ME_RELIEF) && ME_RELIEF
+#include "me_relief.slang"
+#endif
 
 // Two or three layers per material (src/Decals.cpp fills them from the material's maps, shaders/decal.slang):
 //   color:    rgb = sRGB-encoded color x alpha, a = alpha
@@ -23,6 +26,9 @@ void meApplyDecals(inout MESurface s, float3 positionWS, float3 geometryNormalWS
         return;
     // The size of a pixel on the surface, once for all decals (their own derivatives would be wrong at the edges of the boxes).
     float3 dx = ddx(positionWS), dy = ddy(positionWS);
+#if defined(ME_RELIEF) && ME_RELIEF
+    positionWS += meReliefOffset;  // (they lie on the relief)
+#endif
     if (layers == 0)
         return;
     uint2 cluster = meClusters[meClusterIndex(positionWS)];

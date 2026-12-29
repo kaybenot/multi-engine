@@ -64,6 +64,26 @@ For all of them: **Height Blend** (`_HeightBlend`, 0 = only the weights decide, 
 
 The graph is made of three nodes that work in every graph (menu **Layers**): *Layer Weights* → a chain of *Add Layer* nodes → *Blend Layers*. Copy it to change the look, or build your own: weights from a noise, the slope or a painted texture, or more layers. A material has room for 16 textures, and a layer of weight 0 costs nothing.
 
+## Standard Relief: real depth from a height map
+
+Create → **Relief Material** makes a material whose bricks, cobbles or bark have real depth on a flat mesh (parallax occlusion mapping). It uses `Assets/Shaders/Standard Relief.shadergraph`: Standard Lit with all of its properties and these:
+
+| Property | Reference | What it does |
+|---|---|---|
+| Height Map | `_HeightMap` | red: white lies on the mesh, black at the bottom. Import it as *Data* |
+| Relief Depth | `_ReliefDepth` | meters from white to black. Up to about 0.1 looks real; model what is deeper |
+| Silhouettes | `_Silhouettes` | the relief stands out at the edge of curved surfaces, and in their shadows. Off: the mesh's own outline, cheaper to draw |
+| Cut Edges, Edges | `_CutEdges`, `_Edges` | it also ends in relief at the sides of a rectangle in the mesh's UVs (min x, min y, max x, max y): a wall whose UVs go from 0 to 2 has `0, 0, 2, 2`. On a pillar leave out the direction that goes around it: `-100, 0, 100, 2` |
+| Relief Shadows | `_ReliefShadows` | how dark the shadow of the main light on the relief itself is |
+
+**What it costs** follows the pixels it covers. Project Settings → Quality has **Relief steps** (0: flat), **Relief silhouettes** and **Relief shadows** for each level; Low and Medium come without silhouettes. A game's own menu uses [GraphicsSettings.ReliefSilhouettes](api:GraphicsSettings.ReliefSilhouettes), `ReliefShadows` and `ReliefSteps`.
+
+**What it cannot do:** things that stand in the relief meet it in a straight line, as they would the flat mesh, and collision is the mesh's. The relief goes inwards from the mesh, so place the mesh where the highest stones are.
+
+In your own graph use the node *Parallax Occlusion Mapping* (UV) and connect its UV **directly** to the *Sample Texture 2D* nodes: they then read with the surface's own slopes, without blurred lines at the edges of stones. To switch the silhouettes for each material connect a Bool property with the reference `_Silhouettes`.
+
+## Properties under headings
+
 Properties named `Heading/Name` in a graph's blackboard stand under a foldable heading in the material's Inspector.
 
 ## Textures

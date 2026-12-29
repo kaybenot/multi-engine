@@ -187,6 +187,32 @@ void registerUvNodes(NodeLibrary& lib) {
         d.keywords = {"height", "depth"};
         lib.add(d);
     }
+    {
+        NodeDef d = node(kReliefNode, "Parallax Occlusion Mapping", uv,
+                         "Relief from a height map: the UV the view meets it at (white lies on the mesh, black is Depth meters below). Read the material's "
+                         "textures with it. Silhouettes: the outline of the relief on curved surfaces, and with Cut Edges at the sides of Edges in the mesh's UVs "
+                         "(min x, min y, max x, max y); without them it is cheaper to draw. Shadows: how dark the relief's shadow on itself is.");
+        d.inputs = {in("Height Map", PortType::Texture2D), inBound("UV", V2, Binding::UV0),    in("Depth", F, {0.05f, 0, 0, 0}),
+                    in("Silhouettes", PortType::Bool, {1, 0, 0, 0}), in("Cut Edges", PortType::Bool), in("Edges", V4, {0, 0, 1, 1}),
+                    in("Shadows", F, {1, 0, 0, 0})};
+        d.outputs = {out("UV", V2), out("Height", F), out("Position", V3)};
+        d.options = {choice("Channel", {"Red", "Green", "Blue", "Alpha"}), choice("Default", {"White", "Black", "Gray", "Normal"}),
+                     choice("Filter", {"Point", "Linear", "Trilinear"}, 2), choice("Wrap", {"Repeat", "Clamp", "Mirror"})};
+        d.emit = [](EmitContext& c) {
+            static const char* const kChannels[] = {"float4(1, 0, 0, 0)", "float4(0, 1, 0, 0)", "float4(0, 0, 1, 0)", "float4(0, 0, 0, 1)"};
+            c.global(kReliefInclude, "#include \"me_relief.slang\"");
+            const std::string uvOut = c.output(0);
+            // (Sample Texture 2D reads with these slopes: the UV jumps from pixel to pixel)
+            c.line("float2 " + uvOut + "_dx, " + uvOut + "_dy;");
+            c.line(uvOut + " = meReliefMapping(IN, " + c.texture(0) + ", " + c.texel(0) + ", " + kChannels[std::clamp(c.choice("Channel"), 0, 3)] + ", " + c.input(1) +
+                   ", " + c.input(2) + ", " + c.input(3) + ", " + c.input(4) + ", " + c.input(5) + ", " + c.input(6) + ", " + c.output(1) + ", " + uvOut + "_dx, " +
+                   uvOut + "_dy);");
+            c.line(c.output(2) + " = IN.positionWS + meReliefOffset;");
+        };
+        d.stage = StageRule::FragmentOnly;
+        d.keywords = {"relief", "height", "depth", "displacement", "silhouette", "spom", "pom"};
+        lib.add(d);
+    }
 }
 
 }  // namespace me::shadergraph

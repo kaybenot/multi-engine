@@ -411,6 +411,34 @@ public static class GraphicsSettings
     }
 
     /// <summary>
+    /// Silhouettes of reliefs (materials with the Shader Graph node Parallax Occlusion Mapping: bricks, stones, bark) on or off
+    /// for this player; null = the quality level's setting, which on Low and Medium is off. With them the bumps stand out at the
+    /// edge of curved surfaces and in shadows too; without them the surfaces look as deep, but their outline is the mesh's, and
+    /// they cost less.
+    /// </summary>
+    public static bool? ReliefSilhouettes
+    {
+        get => GetFlag(20);
+        set => SetFlag(20, value);
+    }
+
+    /// <summary>
+    /// Shadows of the main light that reliefs throw on themselves on or off for this player; null = the quality level's setting,
+    /// which on Low is off.
+    /// </summary>
+    public static bool? ReliefShadows
+    {
+        get => GetFlag(21);
+        set => SetFlag(21, value);
+    }
+
+    /// <summary>
+    /// How many steps the view takes through a relief at most, for this player: more look finer at flat angles and cost more
+    /// (Low 8, Medium 16, High 32, Ultra 64). 0 = no relief, those surfaces are flat; null = the quality level's setting.
+    /// </summary>
+    public static int? ReliefSteps { get => GetNumber(19); set => SetNumber(19, value); }
+
+    /// <summary>
     /// Depth of field (blur in front of and behind the focus) on or off for this player; null = the quality level's
     /// setting, which on Low is off. It shows where the map turns it on (the Depth Of Field effect of volumes).
     /// </summary>

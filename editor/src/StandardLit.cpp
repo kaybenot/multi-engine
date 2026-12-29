@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 
 #include <nlohmann/json.hpp>
 
@@ -84,16 +85,16 @@ std::optional<SurfaceType> surfaceTypeOfGraph(uint64_t graph) {
     return static_cast<SurfaceType>(graph - kStandardLitId);
 }
 
-bool ensureSurfaceGraph(AssetDatabase& assets, SurfaceType type, std::string* error, bool* created) {
-    if (type == SurfaceType::Standard) return ensureStandardLit(assets, error, created);
-    const AssetId id = surfaceGraphId(type);
+namespace {
+// A ready-made graph with an id of its own, written into the project when it is not there.
+bool ensureGraph(AssetDatabase& assets, AssetId id, const char* name, const std::function<json()>& graph, std::string* error, bool* created) {
     if (assets.find(id)) return true;
-    const fs::path path = assets.assetsDir() / "Shaders" / (std::string(surfaceGraphName(type)) + ".shadergraph");
+    const fs::path path = assets.assetsDir() / "Shaders" / (std::string(name) + ".shadergraph");
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     if (!fs::exists(path, ec)) {
         std::ofstream out(path, std::ios::binary);
-        out << surfaceGraph(type).dump(2) << "\n";
+        out << graph().dump(2) << "\n";
         if (!out) {
             if (error) *error = "cannot write " + pathToUtf8(path);
             return false;
@@ -105,6 +106,16 @@ bool ensureSurfaceGraph(AssetDatabase& assets, SurfaceType type, std::string* er
     assets.ensure(path);
     if (created) *created = true;
     return true;
+}
+}  // namespace
+
+bool ensureSurfaceGraph(AssetDatabase& assets, SurfaceType type, std::string* error, bool* created) {
+    if (type == SurfaceType::Standard) return ensureStandardLit(assets, error, created);
+    return ensureGraph(assets, surfaceGraphId(type), surfaceGraphName(type), [&] { return surfaceGraph(type); }, error, created);
+}
+
+bool ensureReliefGraph(AssetDatabase& assets, std::string* error, bool* created) {
+    return ensureGraph(assets, kStandardReliefId, kStandardReliefName, reliefGraph, error, created);
 }
 
 const char* surfaceTypeName(SurfaceType type) {
