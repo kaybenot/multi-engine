@@ -118,16 +118,16 @@ So a compute pass (*Light Probes*, `probescreen.slang`, `ProbeScreen.cpp`) asks 
 
 The weight is stored as what it lacks to 1: a half float knows nothing between 0.9995 and 1, and that much of a noon sky is grain on the walls of a dark room.
 
-Measured on the RTX 3070 at 1440p (the tech demo, High, probes as the only GI; median card time of a frame in ms, two runs each):
+Measured on the RTX 3070 at 1440p (the tech demo, High, probes as the only GI; median card time of a frame in ms; Deferred three times, both versions in turns, Forward+ twice):
 
 | Place | Deferred before | with the pass | Forward+ before | with the pass |
 |---|---|---|---|---|
-| 3, noon (a tree close by) | 12.05 / 11.85 | 12.79 / 11.62 | 19.08 / 19.23 | 18.09 / 17.20 |
-| 6, noon (the courtyard) | 11.05 / 11.29 | 11.25 / 10.50 | 18.61 / 18.59 | 17.31 / 16.47 |
-| 4, night | 11.21 / 11.40 | 11.68 / 10.78 | 12.88 / 12.90 | 12.83 / 12.11 |
-| the door, noon | 6.06 / 6.17 | 6.79 / 6.00 | 6.17 / 6.21 | 6.39 / 5.91 |
+| 3, noon (a tree close by) | 12.55 / 12.21 / 13.17 | 11.60 / 11.61 / 12.36 | 19.08 / 19.23 | 18.09 / 17.20 |
+| 6, noon (the courtyard) | 11.45 / 11.28 / 11.40 | 10.64 / 11.02 / 10.75 | 18.61 / 18.59 | 17.31 / 16.47 |
+| 4, night | 12.04 / 11.57 / 11.74 | 11.07 / 11.12 / 11.18 | 12.88 / 12.90 | 12.83 / 12.11 |
+| the door, noon | 6.41 / 6.15 / 6.24 | 6.10 / 6.13 / 6.09 | 6.17 / 6.21 | 6.39 / 5.91 |
 
-The first run with the pass was slower than the second everywhere, and nobody found out why. Forward+ gains 1 to 2 ms where it is dear; with the deferred path the lighting gets 0.4 to 1.4 ms cheaper and the pass costs 0.35 to 0.9 ms, so little is left. The leaves' second question (what shines through from behind) is most of what surfaces still ask: about 0.5 ms beside a tree.
+Deferred was faster in all twelve pairs: 0.6 to 0.9 ms at the first three places, 0.1 ms at the door. The lighting gets 0.5 to 1.4 ms cheaper, the pass costs 0.4 to 0.7 ms. Forward+ gains 1 to 2 ms where it is dear. The first run after a change of the shaders was slower by up to 1 ms (the first Forward+ column shows it): measure in turns, after a run to warm up. The leaves' second question (what shines through from behind) is most of what surfaces still ask: about 0.5 ms beside a tree.
 
 Tried before and dropped, at most 0.1 to 0.2 ms each: fewer reads of the brick table, skipping probes that the map hides anyway, two rows of the table packed in one.
 
