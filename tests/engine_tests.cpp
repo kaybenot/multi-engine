@@ -1551,10 +1551,22 @@ static void testAttachments() {
     CHECK(session.start());
     float worst = 0.0f;
     int samples = 0;
+    EntityId own = kInvalidEntity;  // made by the client: its Transform follows too, for everyone who reads that
+    float worstOwn = 0.0f;
     for (int i = 0; i < 60 * 4; ++i) {
         session.update(1.0f / 60.0f);
         ClientHost& client = session.client(0);
         Transform p, c;
+        if (own != kInvalidEntity && client.sampleTransform(module.parent, p) && client.sampleTransform(own, c)) {
+            const Transform& at = *client.world().get<Transform>(own);
+            worstOwn = std::max(worstOwn, std::sqrt(distanceSq(at.position, c.position)) + std::sqrt(distanceSq(at.position, p.position + rotate(p.rotation, Vec3{0, 3, 0}))));
+        } else if (client.world().get<Transform>(module.parent)) {
+            own = client.world().create();
+            client.world().add<Transform>(own);
+            Attachment* a = client.world().add<Attachment>(own);
+            a->parent = module.parent;
+            a->localPosition = {0, 3, 0};
+        }
         if (!client.world().get<Attachment>(module.child) || !client.sampleTransform(module.parent, p) || !client.sampleTransform(module.child, c)) continue;
         const Vec3 expected = p.position + rotate(p.rotation, Vec3{0, 1, -2});
         worst = std::max(worst, std::sqrt(distanceSq(c.position, expected)) + (1.0f - std::abs(dot(c.rotation, p.rotation))));
@@ -1562,6 +1574,7 @@ static void testAttachments() {
     }
     CHECK(samples > 100);
     CHECK(worst < 1e-4f);  // exactly where the parent is drawn, every frame
+    CHECK(own != kInvalidEntity && worstOwn < 1e-4f);
     const World& sw = session.server().defaultInstance()->world();
     const Transform* sp = sw.get<Transform>(module.parent);
     const Transform* sc = sw.get<Transform>(module.child);
