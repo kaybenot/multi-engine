@@ -2,7 +2,7 @@
 //   probefield_tests          a field of probes in a world that is dug and built in, and a prefab baked on its own put into it
 //                             (needs a GPU; without one, or with ME_TEST_SKIP_GPU=1, nothing is tested)
 //   probefield_tests --gpu [picture]   a missing GPU is a failure, and the valley is saved: <picture>_without.ppm, _with, _dug
-//   --only=field|sky|prefab|drawn      one of the parts; --only=bench: frame times, for a real graphics card
+//   --only=field|sky|prefab|drawn|turns  one of the parts; --only=bench: frame times, for a real graphics card
 //   --tier=compat, --rhi=webgpu ...  as every program of the engine; --validation: with the API's validation
 #include <algorithm>
 #include <chrono>
@@ -24,6 +24,7 @@
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/Log.h"
 #include "me/lightprobes/LightProbeComponents.h"
+#include "me/lightprobes/ProbeFile.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
 #include "me/render/RendererExtension.h"
@@ -483,6 +484,139 @@ void testDrawn(Device& d, const std::string& picture) {
     unregisterRenderingAssetLoaders();
 }
 
+// Prefabs whose light is worked out for their place take turns: two that move in every frame leave the others theirs when the day goes on.
+void testTurns(Device& d) {
+    std::printf("prefabs that move beside others that stand\n");
+    registerRenderingAssetLoaders();
+    registerLightProbeRendering();
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    registerLightProbeComponents(reg);
+    reg.finalize();
+    std::string error;
+    const Vec3 size{7.5f, 5, 7.5f}, middle{0, 1.75f, 0};
+    constexpr uint64_t kBaked = 0x7E57000000000011ull;
+    {
+        auto tracer = PathTracer::create(d.app.device(), d.shaders, PathTracer::Choice::Auto, &error);
+        auto distances = tracer ? DistanceTracer::create(d.app.device(), d.shaders, tracer->method(), &error) : nullptr;
+        CHECK(tracer && distances);
+        if (!tracer || !distances) return;
+        World workshop(reg);
+        workshop.destroy(room(workshop, {}).back());
+        lightbaking::BakeScene seen;
+        CHECK(lightbaking::collectBakeScene(workshop, {.origin = WorldPosition(middle), .sky = RaySky{}}, seen, &error));
+        RaySceneData data;
+        CHECK(buildRayScene(seen.desc, {.trees = tracer->needsTrees()}, data, &error));
+        ProbeBakeSettings b;
+        b.size = size;
+        b.spacing = 1.5f;
+        b.samples = 1;
+        b.bounces = 2;
+        b.followDay = true;
+        b.suns = spreadSuns(4);
+        b.daySamples = 16;
+        b.day = noon();
+        auto job = ProbeBake::create(*tracer, *distances, tracer->createScene(std::move(data), &error), b, &error);
+        CHECK(job != nullptr);
+        if (!job) return;
+        job->finish();
+        auto baked = std::make_shared<BakedProbes>();
+        baked->grid = job->grid();
+        baked->corner = middle - job->grid()->size() * 0.5f;
+        baked->size = size;
+        baked->center = middle;
+        baked->followDay = 1;
+        putProbes(kBaked, std::move(baked));
+    }
+    World w(reg);
+    box(w, {0, -4, 0}, {80, 3.4f, 80});
+    const EntityId sun = w.create();
+    w.add<Transform>(sun)->rotation = quatFromYawPitchRoll(0.5f, -0.9f, 0);
+    auto* l = w.add<DirectionalLight>(sun);
+    *l = {};
+    l->intensity = 100000;
+    l->mode = static_cast<uint32_t>(LightMode::Mixed);
+    auto* f = w.add<LightProbeField>(w.create());
+    *f = {};
+    f->spacing = 4;
+    f->range = 24;
+    f->height = 6;
+    f->samples = 16;
+    f->bounces = 2;
+    f->gpuTime = 100;
+    f->quality = static_cast<uint32_t>(ProbeFieldQuality::Full);
+    std::vector<EntityId> all;
+    for (int i = 0; i < 6; ++i) {  // the first two drive
+        const EntityId e = w.create();
+        w.add<Transform>(e)->position = {static_cast<float>(i % 3) * 12.0f - 12.0f, 0, static_cast<float>(i / 3) * 12.0f - 6.0f};
+        auto* v = w.add<LightProbeVolume>(e);
+        *v = {};
+        v->data = kBaked;
+        v->size = size;
+        v->center = middle;
+        v->followDay = 1;
+        v->loadDistance = 0;
+        v->scope = static_cast<uint32_t>(ProbeScope::Prefab);
+        all.push_back(e);
+    }
+    SceneRenderer renderer;
+    if (!renderer.init(d.app.device(), d.shaders, &error)) {
+        std::printf("  renderer: %s\n", error.c_str());
+        CHECK(false);
+        return;
+    }
+    CHECK(d.app.setOffscreen(true, 64, 64));
+    const Vec3 eye{0, 2, 16};
+    SceneView view;
+    view.cameraPosition = eye;
+    view.view = lookAt(eye, {0, 1, 0}, {0, 1, 0});
+    view.projection = perspective(view.fovY, 1.0f, view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    collectEnvironment(w, kInvalidEntity, eye, 0, view.environment);
+    const auto target = renderer.createTarget();
+    renderer.setTarget(target);
+    renderer.ensureTarget(32, 32);
+    std::vector<const ProbeGrid*> lit(all.size());
+    std::vector<int> times(all.size());
+    int frames = 0;
+    const auto frame = [&] {
+        ++frames;
+        for (int i = 0; i < 2; ++i) w.get<Transform>(all[static_cast<size_t>(i)])->position.x += frames % 40 < 20 ? 0.2f : -0.2f;
+        view.lighting = {};
+        collectLighting(w, view.lighting);
+        for (size_t i = 0; i < all.size(); ++i)
+            for (const ProbeVolume& v : view.lighting.probes)
+                if (lengthSq(v.corner + v.grid->size() * 0.5f - (w.get<Transform>(all[i])->position + middle)) < 0.01f && v.grid.get() != lit[i]) {
+                    lit[i] = v.grid.get();
+                    ++times[i];
+                }
+        std::vector<DrawItem> items;
+        collectDrawItems(w, renderer, nullptr, items);
+        collectExtensionItems(w, renderer, {{eye, view.farPlane, 1.0f}}, items);
+        d.app.pollEvents({});
+        d.app.beginUi();
+        d.app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { renderer.render(cmd, index, view, items); });
+    };
+    for (const double end = now() + 60; now() < end && (frames < 10 || lightProbeFieldWaits(w) != 0);) frame();
+    CHECK(lightProbeFieldWaits(w) == 0);
+    for (const double end = now() + 3; now() < end;) frame();
+    std::fill(times.begin(), times.end(), 0);
+    w.get<Transform>(sun)->rotation = quatFromYawPitchRoll(0.8f, -0.7f, 0);
+    const auto least = [&] { return *std::min_element(times.begin(), times.end()); };
+    for (const double end = now() + 20; now() < end && least() == 0;) frame();
+    std::printf("  after the sun moved: new light %d and %d times for the two that move, %d, %d, %d and %d times for the others\n", times[0], times[1], times[2], times[3], times[4], times[5]);
+    CHECK(least() > 0);
+    CHECK(std::max(times[0], times[1]) < 10);  // in turns: those that move do not go first again and again
+    d.app.device().waitIdle();
+    renderer.setTarget(0);
+    renderer.destroyTarget(target);
+    renderer.shutdown();
+    unregisterLightProbeRendering();
+    unregisterRenderingAssetLoaders();
+}
+
 // Frame times of a generated world, by hand on a graphics card (--only=bench): 1920 x 1080, ground from meshes made in code, 4 000 still
 // boxes, the settings a new field has. While the field fills, when it is there, and while a piece of the ground is dug every second.
 void bench(Device& d) {
@@ -682,6 +816,7 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
         if (only.empty() || only == "sky") testField(d, PathTracer::Choice::Tree, true);
         if (only.empty() || only == "prefab") testPrefab(d);
         if (only.empty() || only == "drawn") testDrawn(d, picture);
+        if (only.empty() || only == "turns") testTurns(d);
         if (only == "bench") bench(d);
         app.device().waitIdle();
     }

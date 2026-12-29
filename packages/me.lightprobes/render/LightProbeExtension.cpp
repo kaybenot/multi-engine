@@ -60,7 +60,9 @@ struct PlacedPrefab {
     std::vector<std::shared_ptr<const ProbeTile>> around;
     std::future<std::shared_ptr<const ProbeGrid>> job;
     std::chrono::steady_clock::time_point seen{};
+    std::chrono::steady_clock::time_point waits{};  // for its turn, since when; none: it does not
 };
+constexpr size_t kPrefabsAtOnce = 2;
 
 std::vector<std::shared_ptr<const ProbeTile>> tilesNear(const std::vector<ProbeVolume>& field, const WorldPosition& center, float radius) {
     std::vector<std::shared_ptr<const ProbeTile>> out;
@@ -200,11 +202,20 @@ void lightAtItsPlace(FieldExtension::Shown& shown, EntityId e, const std::vector
         return;
     }
     const bool moved = k.of != p.grid || lengthSq(p.corner - k.corner) > 0.01f || std::abs(p.rotation.x * k.rotation.x + p.rotation.y * k.rotation.y + p.rotation.z * k.rotation.z + p.rotation.w * k.rotation.w) < 0.9999f;
-    if (!k.job.valid() && (moved || !k.shown || !sameDay(k.day, shown.day) || around != k.around)) {
-        // (a few at once: a town of them takes turns)
-        size_t running = 0;
-        for (const auto& [other, prefab] : shown.prefabs) running += prefab.job.valid();
-        if (running < 2) {
+    if (!moved && k.shown && sameDay(k.day, shown.day) && around == k.around) {
+        k.waits = {};
+    } else if (!k.job.valid()) {
+        // A few at once, the one that has waited longest first: a carriage that drives wants a new light in every frame, and would leave
+        // none of the turns to a town that wants one because the day went on.
+        const auto now = std::chrono::steady_clock::now();
+        if (k.waits == std::chrono::steady_clock::time_point{}) k.waits = now;
+        size_t running = 0, before = 0;
+        for (const auto& [other, prefab] : shown.prefabs) {
+            running += prefab.job.valid();
+            before += &prefab != &k && !prefab.job.valid() && prefab.waits != std::chrono::steady_clock::time_point{} && prefab.waits < k.waits && now - prefab.seen < std::chrono::milliseconds(500);
+        }
+        if (running + before < kPrefabsAtOnce) {
+            k.waits = {};
             if (k.of != p.grid) k.shown = nullptr;
             k.of = p.grid;
             k.corner = p.corner;
