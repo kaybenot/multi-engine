@@ -20,6 +20,9 @@ struct OcclusionParams
 [[vk::binding(0, 0)]] ConstantBuffer<OcclusionParams> op;
 [[vk::binding(1, 0)]] Texture2D<float4> source;
 [[vk::binding(2, 0)]] Texture2DMS<float4> sourceMS;
+#if !ME_TIER_COMPAT
+[[vk::binding(10, 0)]] SamplerState pointSampler;
+#endif
 [[vk::binding(11, 0)]] [[vk::image_format("r32f")]] ME_WRITE_TEXTURE(Texture2D)<float> outMip0;
 [[vk::binding(12, 0)]] [[vk::image_format("r32f")]] ME_WRITE_TEXTURE(Texture2D)<float> outMip1;
 [[vk::binding(13, 0)]] [[vk::image_format("r32f")]] ME_WRITE_TEXTURE(Texture2D)<float> outMip2;
@@ -79,14 +82,32 @@ void csOcclusionPyramid(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadI
     reduceFarthest(group, thread.xy, v);
 }
 
-// The first dispatch of a cascade or an atlas tile: 4 x 4 texels of the shadow map (0 at the light, 1 far from it) per texel.
+// The first dispatch of a cascade or an atlas tile: 4 x 4 texels of the shadow map (0 at the light, 1 far from it) per texel. (Read four at a
+// time: the pyramid took longer than drawing the shadows it saves on.)
 [shader("compute")]
 [numthreads(8, 8, 1)]
+#if !ME_TIER_COMPAT
+[require(spirv, spvImageGatherExtended)]  // (what slangc wants to be told about GatherRed; the SPIR-V needs nothing beyond Shader)
+#endif
 void csShadowPyramid(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
     const int2 last = int2(op.size.xy) - 1;
     const int2 base = int2(group.xy * 32 + thread.xy * 4), from = int2(op.places[group.z].xy);
     float farthest = 0.0;
+#if !ME_TIER_COMPAT
+    [branch]
+    if (all(base + 3 <= last))
+    {
+        float2 size;
+        source.GetDimensions(size.x, size.y);
+        for (int k = 0; k < 4; ++k)
+        {
+            const float4 d = source.GatherRed(pointSampler, float2(from + base + int2(k & 1, k >> 1) * 2 + 1) / size);
+            farthest = max(farthest, max(max(d.x, d.y), max(d.z, d.w)));
+        }
+    }
+    else  // (the edge of a part whose size is no multiple of 4)
+#endif
     for (int i = 0; i < 16; ++i)
         farthest = max(farthest, source.Load(int3(from + min(base + int2(i & 3, i >> 2), last), 0)).r);
     reduceFarthest(group, thread.xy, 1.0 - farthest);
