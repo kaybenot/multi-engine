@@ -52,10 +52,11 @@ few dozen of the triangles.
 
 | A tick in which a mesh of 20,000 triangles appears under a rolling ball | at most |
 |---|---|
-| without the field (and with it, in the first version) | 11 to 16 ms |
-| with it, a part first | 0.8 to 1.0 ms |
+| without the field | 15 to 18 ms |
+| with it, the whole shape at once (the first version) | 18 to 23 ms |
+| with it, a part first | 0.9 to 1.8 ms |
 
-(Build machine: a cloud CPU with 4 threads. `collider_loading_tests` prints these numbers.)
+(Build machine: a cloud CPU with 4 threads, five runs, other work on one of them. `collider_loading_tests` prints these numbers.)
 
 Considered and dropped: letting what stands on other ground wait a few ticks (a wall in the new piece would come late), and a shape
 that is built faster but collides slower (Jolt's `FavorBuildSpeed`: only a third less time).
