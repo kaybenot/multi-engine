@@ -91,7 +91,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     shadowfx:csDepthRange:compute shadowfx:csContactShadows:compute
     screenpyramid:csDepthPyramid0:compute screenpyramid:csDepthPyramid1:compute
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
-    ssgi:csSsgiSurfaces:compute ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute ssgi:csSsgiStabilize:compute
+    ssgi:csSsgiSurfaces:compute ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute ssgi:csSsgiStabilize:compute ssgi:csSsgiLedges:compute:full
     ssgivolume:csSsgiVolumeTiles:compute:full ssgivolume:csSsgiVolumeReduce:compute:full ssgivolume:csSsgiVolume:compute:full
     ssgimemory:csSsgiMemoryForget:compute:full probescreen:csProbeScreen:compute:full
     msaa:psResolvePrepass:fragment msaa:psResolveLights:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment

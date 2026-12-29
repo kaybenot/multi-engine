@@ -152,6 +152,11 @@ bool meMainLightBaked()
 static const float ME_SSGI_COMPLETE = 4.0;
 bool meSsgiIsComplete(float visibility) { return visibility > 0.5 * ME_SSGI_COMPLETE + 0.5; }
 [[vk::binding(23, 0)]] Texture2D<float4> meSsgiNormal;  // the normal (octahedral, rg), history (b: meSsgiHistoryFrames), luminance moment
+#if ME_SSGI_LEDGES
+// What the four texels around some pixels of a texel do not know: the light of a ledge narrower than it (csSsgiLedges). Three parts beside each
+// other, each of the map's size: as meSsgiLight, as meSsgiChroma; the ledge's normal, w = how far there is one (0: none).
+[[vk::binding(41, 0)]] Texture2D<float4> meSsgiLedges;
+#endif
 // The history length (frames) of meSsgiNormal.b; above it (b / 64) the frames since the pixel last saw a moving object.
 float meSsgiHistoryFrames(float b) { return fmod(max(b, 0.0), 64.0); }
 // The same light in the air, for transparent surfaces (shaders/ssgivolume.slang): cells over the screen, in slices that grow
@@ -776,6 +781,37 @@ float4 meLightBehind(float3 positionWS, float3 normal, float3 n)
 #endif
 }
 
+#if ME_SSGI_NORMALS
+// The light of a place none of the four texels around it faces like, from texels further along the grid that do: the sum of theirs (the visibility
+// without ME_SSGI_COMPLETE), returned: of their weights. inside: where between the four it is.
+float meSsgiAlong(int2 texel, float2 inside, float depth, float3 normalWS, bool complete, out float4 sh, out float3 cocgVis)
+{
+    const int2 size = int2(meFrame.ssgi.zw);
+    float along = 0.0;
+    sh = 0.0;
+    cocgVis = 0.0;
+    for (int k = 0; k < 32; ++k)
+    {
+        const int far = (k & 7) - 3;
+        const int2 q = texel + (k < 16 ? int2(far, k >> 3) : int2((k >> 3) - 2, far));
+        if (any(q < 0) || any(q >= size))
+            continue;
+        const float alike = smoothstep(0.7, 0.95, dot(normalWS, meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy)));
+        const float way = saturate(1.0 - length(float2(q - texel) - inside) / 5.0);
+        if (alike * way <= 0.0)
+            continue;
+        const float4 b = meSsgiChroma.Load(int3(q, 0));
+        if (meSsgiIsComplete(b.z) != complete)
+            continue;
+        const float w = alike * way * way * way * exp(-abs(depth - b.w) / max(depth, 1e-3) * 10.0);
+        sh += meSsgiLight.Load(int3(q, 0)) * w;
+        cocgVis += float3(b.xy, complete ? b.z - ME_SSGI_COMPLETE : b.z) * w;
+        along += w;
+    }
+    return along;
+}
+#endif
+
 // The screen-space GI of a point, upsampled from its low resolution: the 4 texels around the point
 // weighted bilinearly x by depth (the point's own view depth against each texel's) x by normal; when
 // none matches (a thin object only the full resolution sees), the texel of the nearest depth.
@@ -855,24 +891,26 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
             float3 alongCocg = 0.0;
             float along = 0.0;
             const float2 inside = float2(bilinear.y + bilinear.w, bilinear.z + bilinear.w);  // (where between the four)
-            for (int k = 0; k < 32; ++k)
+#if ME_SSGI_LEDGES
+            // (asked once for a texel, csSsgiLedges: in here every pixel of a group waited for the few on a ledge)
+            for (int k = 0; k < 4; ++k)
             {
-                const int far = (k & 7) - 3;
-                const int2 q = texel + (k < 16 ? int2(far, k >> 3) : int2((k >> 3) - 2, far));
-                if (any(q < 0) || any(q >= int2(size)))
+                const int2 q = clamp(texel + ME_SCREEN_TAP[k], int2(0, 0), int2(size) - 1);
+                const float4 its = meSsgiLedges.Load(int3(q.x + 2 * int(size.x), q.y, 0));
+                const float alike = its.w * smoothstep(0.7, 0.95, dot(normalWS, its.xyz));
+                if (alike <= 0.0)
                     continue;
-                const float alike = smoothstep(0.7, 0.95, dot(normalWS, meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy)));
-                const float way = saturate(1.0 - length(float2(q - texel) - inside) / 5.0);
-                if (alike * way <= 0.0)
-                    continue;
-                const float4 b = meSsgiChroma.Load(int3(q, 0));
+                const float4 b = meSsgiLedges.Load(int3(q.x + int(size.x), q.y, 0));
                 if (meSsgiIsComplete(b.z) != complete)
                     continue;
-                const float w = alike * way * way * way * exp(-abs(depth - b.w) / max(depth, 1e-3) * 10.0);
-                alongSh += meSsgiLight.Load(int3(q, 0)) * w;
+                const float w = alike * (bilinear[k] + 0.02) * exp(-abs(depth - b.w) / max(depth, 1e-3) * 10.0);
+                alongSh += meSsgiLedges.Load(int3(q, 0)) * w;
                 alongCocg += float3(b.xy, complete ? b.z - ME_SSGI_COMPLETE : b.z) * w;
                 along += w;
             }
+#else
+            along = meSsgiAlong(texel, inside, depth, normalWS, complete, alongSh, alongCocg);
+#endif
             const float known = missing * smoothstep(0.0, 0.01, along);
             sh = lerp(sh, alongSh * (total / max(along, 1e-6)), known);
             cocgVis = lerp(cocgVis, alongCocg * (total / max(along, 1e-6)), known);

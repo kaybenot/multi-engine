@@ -4257,9 +4257,9 @@ void testShaderVariants() {
         const bool isCompat = name.size() > 11 && name.compare(name.size() - 11, 11, ".compat.spv") == 0;
         if (!isCompat) {
             // only made for the Full tier: rays, the surface cache (me.livelight, LiveLight.cpp), what rays fill for screen-space GI and the light in the
-            // air (both ScreenSpaceGI.cpp), light probes asked once for the screen (ProbeScreen.cpp), which run nowhere else
+            // air and for ledges (all ScreenSpaceGI.cpp), light probes asked once for the screen (ProbeScreen.cpp), which run nowhere else
             if (usesRayQueries(entry.path()) || name.rfind("surfacecache", 0) == 0 || name.rfind("ssgimemory", 0) == 0 || name.rfind("ssgivolume", 0) == 0 ||
-                name.rfind("livememory", 0) == 0 || name.rfind("probescreen", 0) == 0) continue;
+                name.rfind("livememory", 0) == 0 || name.rfind("probescreen", 0) == 0 || name.rfind("ssgi.csSsgiLedges", 0) == 0) continue;
             ++full;
             const fs::path variant = entry.path().parent_path() / (name.substr(0, name.size() - 4) + ".compat.spv");
             if (!fs::exists(variant)) std::printf("  %s: no Compat variant\n", name.c_str());

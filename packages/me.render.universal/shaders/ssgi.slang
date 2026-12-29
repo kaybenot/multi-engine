@@ -17,6 +17,7 @@
 //                   and kept short for a few frames after the trace saw a moving object
 //   csSsgiFilter    joint bilateral a-trous 3 x 3 (plane distance, normal, luminance against its variance)
 //   csSsgiStabilize the filter's result averaged with last frame's, within the noise: no flicker without temporal anti-aliasing
+//   csSsgiLedges    the light of what is narrower than a texel, where the texels around it face elsewhere (Full tier)
 //
 // Set 0 is the frame set (meFrame, the sky's harmonics, light records: the base light), set 1 the screen pass layout
 // (ScreenEffects::screenSet): 0 parameters, 1-8 textures, 9-10 samplers, 11-14 storage images.
@@ -1140,3 +1141,89 @@ void csSsgiStabilize(uint3 id : SV_DispatchThreadID)
     outA.Store(id.xy, a);
     outB.Store(id.xy, b);
 }
+
+#if ME_SSGI_LEDGES
+// ------------------------------------------------------------------------------ ledges
+// The top of a ledge, a window's frame, the edge of a dashboard: narrower than a texel, so that often none of the four texels around its
+// pixels faces its way, and what they know is the light of another side. Which way do most such pixels of a texel face, and what light do
+// texels further along know for that side (meSsgiAlong)? Surfaces read it here (meSsgiSample): with the search in their own shader all pixels
+// of a group waited for the few on a ledge, 0.2 to 0.4 ms of a frame.
+// tex0 = depth pyramid, tex1 = the prepass normals; the light itself through the frame set. outA: meSsgiLedges.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csSsgiLedges(uint3 id : SV_DispatchThreadID)
+{
+    const int2 size = int2(sp.low.xy), at = int2(id.xy);
+    if (any(at >= size))
+        return;
+    const int divisor = int(sp.light.z);
+    float3 normals[4];
+    float depths[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        const int2 q = clamp(at + ME_SCREEN_TAP[i], int2(0, 0), size - 1);
+        normals[i] = meOctDecode(meSsgiNormal.Load(int3(q, 0)).xy);
+        depths[i] = meSsgiChroma.Load(int3(q, 0)).w;
+    }
+    // the side most of the pixels face that need it (Boyer and Moore's vote, and the mean of those who voted for it)
+    float votes = 0.0, count = 0.0, depth = 0.0;
+    float3 side = 0.0, sum = 0.0;
+    float2 inside = 0.0;
+    const int2 first = at * divisor, end = min(first + divisor, int2(sp.full.xy));
+    for (int y = first.y; y < end.y; ++y)
+        for (int x = first.x; x < end.x; ++x)
+        {
+            const float4 drawn = tex1.Load(int3(x, y, 0));
+            if (drawn.a < 0.5)
+                continue;
+            const float3 n = normalize(drawn.xyz * 2.0 - 1.0);
+            const float4 facing = float4(dot(n, normals[0]), dot(n, normals[1]), dot(n, normals[2]), dot(n, normals[3]));
+            if (all(facing > 0.95))
+                continue;
+            // (as meSsgiSample weighs them)
+            const float2 f = float2(x - first.x, y - first.y) / float(divisor);
+            const float4 bilinear = float4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y) + 1e-4;
+            const float d = tex0.Load(int3(x, y, 0)).r;
+            const float4 near = bilinear * exp(-abs(d - float4(depths[0], depths[1], depths[2], depths[3])) / max(d, 1e-3) * 40.0);
+            const float weights = dot(near, 1.0);
+            const float need = weights > 1e-3 ? 1.0 - smoothstep(0.05, 0.3, dot(near, smoothstep(0.7, 0.95, facing)) / weights) : 0.0;
+            if (need <= 0.0)
+                continue;
+            if (votes <= 0.0)
+            {
+                side = n;
+                sum = 0.0;
+                inside = 0.0;
+                votes = count = depth = 0.0;
+            }
+            if (dot(n, side) < 0.9)
+            {
+                votes -= need;
+                continue;
+            }
+            votes += need;
+            count += need;
+            sum += n * need;
+            depth += d * need;
+            inside += f * need;
+        }
+    float4 sh = 0.0, chroma = 0.0, normal = 0.0;
+    if (count > 0.0)
+    {
+        depth /= count;
+        inside /= count;
+        normal.xyz = normalize(sum);
+        const bool complete = meSsgiIsComplete(meSsgiChroma.Load(int3(at, 0)).z);
+        float3 cocgVis;
+        const float along = meSsgiAlong(at, inside, depth, normal.xyz, complete, sh, cocgVis);
+        // (where hardly a pixel needs it any more it fades out, before it is gone: pixels around the texel read it, too)
+        normal.w = smoothstep(0.0, 0.01, along) * saturate(count);
+        sh /= max(along, 1e-6);
+        cocgVis /= max(along, 1e-6);
+        chroma = float4(cocgVis + float3(0.0, 0.0, complete ? ME_SSGI_COMPLETE : 0.0), depth);
+    }
+    outA.Store(id.xy, sh);
+    outA.Store(id.xy + uint2(size.x, 0), chroma);
+    outA.Store(id.xy + uint2(2 * size.x, 0), normal);
+}
+#endif

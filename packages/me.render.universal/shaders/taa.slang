@@ -200,35 +200,105 @@ void csTaa(uint3 id : SV_DispatchThreadID)
 // output = the size of the average; settings: xy = a texel of the resolved picture, z, w = weight of the new frame where nothing moves
 // and in motion; cycle: x = 1: bloom starts with the 13-tap filter. Both pictures go through the filter that bloom uses, so
 // that what it adds to its own first step takes away exactly what the resolved picture put there.
+//
+// Neighbors read the same places: each lies two texels from the next. So a group reads each of them once: 6 to 10 reads a pixel, not over 40.
+#define ME_GLOW_NOW 400   // a quarter of the size: 20 x 20 places. Half of it: 11 x 11 at the corners of texels, 10 x 10 between those
+#define ME_GLOW_SHOWN 256 // the same without the ring that only the brightest place around needs: 16 x 16, or 9 x 9 and 10 x 10
+groupshared float3 glowNow[ME_GLOW_NOW];
+groupshared float3 glowShown[ME_GLOW_SHOWN];
+
+// downsample13 (me_bloomdown.slang) of places that were read already: the four around the middle, and the 3 x 3 further out.
+float3 glowWide(float3 inner[4], float3 outer[9])
+{
+    return (inner[0] + inner[1] + inner[2] + inner[3]) * 0.125 + (outer[0] + outer[1] + outer[3] + outer[4]) * 0.03125 +
+           (outer[1] + outer[2] + outer[4] + outer[5]) * 0.03125 + (outer[3] + outer[4] + outer[6] + outer[7]) * 0.03125 +
+           (outer[4] + outer[5] + outer[7] + outer[8]) * 0.03125;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csTaaGlow(uint3 id : SV_DispatchThreadID)
+void csTaaGlow(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 own : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
+    const float2 texel = taa.settings.xy;
+    const bool wide = taa.cycle.x > 0.5;
+    const int size = wide ? 2 : 4;  // texels a pixel
+    // the group's first pixel. (From its middle: a picture of an odd size has a little more than `size` texels for each)
+    const float2 first = (float2(group.xy) * 8.0 + 4.0) * taa.output.zw - 3.5 * float(size) * texel;
+    for (int i = int(index); i < ME_GLOW_NOW; i += 64)
+    {
+        float2 at;
+        if (!wide)
+            at = float2(i % 20, i / 20) * 2.0 - 5.0;
+        else if (i < 121)
+            at = float2(i % 11, i / 11) * 2.0 - 3.0;
+        else if (i < 221)
+            at = float2((i - 121) % 10, (i - 121) / 10) * 2.0 - 2.0;
+        else
+            break;
+        glowNow[i] = tex0.SampleLevel(first + at * texel + taa.jitter.xy, 0).rgb;
+    }
+    for (int j = int(index); j < ME_GLOW_SHOWN; j += 64)
+    {
+        float2 at;
+        if (!wide)
+            at = float2(j % 16, j / 16) * 2.0 - 1.0;
+        else if (j < 81)
+            at = float2(j % 9, j / 9) * 2.0 - 1.0;
+        else if (j < 181)
+            at = float2((j - 81) % 10, (j - 81) / 10) * 2.0 - 2.0;
+        else
+            break;
+        glowShown[j] = tex3.SampleLevel(first + at * texel, 0).rgb;
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(id.xy >= uint2(taa.output.xy)))
         return;
-    float2 uv = (float2(id.xy) + 0.5) * taa.output.zw;
-    float2 texel = taa.settings.xy;
-    bool wide = taa.cycle.x > 0.5;
-    float3 current = wide ? downsample13(tex0, uv + taa.jitter.xy, texel) : downsample4(tex0, uv + taa.jitter.xy, texel);
-    float3 resolved = wide ? downsample13(tex3, uv, texel) : downsample4(tex3, uv, texel);
+    const float2 uv = (float2(id.xy) + 0.5) * taa.output.zw;
+    const int2 p = int2(own.xy);
+    const int reach = wide ? 2 : 3, row = wide ? 11 : 20;
+    const int2 corner = p * (size / 2);  // of this pixel's places, the first
+    float3 current, resolved;
+    {
+        const int a = (corner.y + reach - 1) * row + corner.x + reach - 1;
+        const float3 now[4] = { glowNow[a], glowNow[a + 1], glowNow[a + row], glowNow[a + row + 1] };
+        const int side = wide ? 9 : 16, b = corner.y * side + corner.x;
+        const float3 shown4[4] = { glowShown[b], glowShown[b + 1], glowShown[b + side], glowShown[b + side + 1] };
+        if (wide)
+        {
+            float3 around[9], shown9[9];
+            for (int k = 0; k < 9; ++k)
+            {
+                const int at = (p.y + k / 3) * 10 + p.x + k % 3;
+                around[k] = glowNow[121 + at];
+                shown9[k] = glowShown[81 + at];
+            }
+            current = glowWide(now, around);
+            resolved = glowWide(shown4, shown9);
+        }
+        else
+        {
+            current = (now[0] + now[1] + now[2] + now[3]) * 0.25;
+            resolved = (shown4[0] + shown4[1] + shown4[2] + shown4[3]) * 0.25;
+        }
+    }
     current = clamp(current, 0.0, 60000.0);
     resolved = clamp(resolved, 0.0, 60000.0);
     // the brightest place around: what shines is what must stay together, and the history may not be brighter
-    float2 motion = 0;
+    float2 motionAt = 0;
     float brightest = -1, nearby = 0;
-    int reach = wide ? 2 : 3;
-    for (int y = -reach; y < reach; ++y)
-        for (int x = -reach; x < reach; ++x)
+    for (int y = 0; y < 2 * reach; ++y)
+        for (int x = 0; x < 2 * reach; ++x)
         {
-            float2 at = uv + (float2(x, y) * 2.0 + 1.0) * texel;
-            float light = luma(tex0.SampleLevel(at + taa.jitter.xy, 0).rgb);
+            const float light = luma(glowNow[(corner.y + y) * row + corner.x + x]);
             nearby = max(nearby, light);
-            if (max(abs(x + 0.5), abs(y + 0.5)) < 1.0 && light > brightest)
+            const int2 off = int2(x, y) - reach;
+            if (all(off >= -1) && all(off <= 0) && light > brightest)
             {
                 brightest = light;
-                motion = tex2.SampleLevel(at, 0).xy;
+                motionAt = float2(off) * 2.0 + 1.0;
             }
         }
+    const float2 motion = tex2.SampleLevel(uv + motionAt * texel, 0).xy;
     float shown = luma(resolved);
     float3 average = current;
     float2 before = uv - motion;

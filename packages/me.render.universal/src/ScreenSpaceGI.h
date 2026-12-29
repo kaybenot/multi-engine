@@ -89,6 +89,7 @@ public:
     rhi::TextureView lightView(uint32_t target) const;
     rhi::TextureView chromaView(uint32_t target) const;
     rhi::TextureView normalView(uint32_t target) const;
+    rhi::TextureView ledgeView(uint32_t target) const;   // binding 41
     rhi::TextureView volumeView(uint32_t target) const;  // binding 38
     RGTexture volumeTexture() const { return frameVolume_; }
     // The probes of the memory of light, which leaves are lit from (binding 39), and where they are (MEFrame::lightMemory, lightMemoryCorner).
@@ -100,6 +101,7 @@ public:
     RGTexture lightTexture() const { return frameLight_; }
     RGTexture chromaTexture() const { return frameChroma_; }
     RGTexture normalTexture() const { return frameNormal_; }
+    RGTexture ledgeTexture() const { return frameLedges_; }  // (none on the Compat tier)
     // MEFrame::ssgi of this frame: on (2: with the light in the air), intensity, low-resolution size.
     const float* frameData() const { return frameData_; }
 
@@ -128,6 +130,7 @@ private:
     struct TargetState {
         Image historyA[2], historyB[2], historyC[2];  // accumulation, written in turn
         Image finalA[2], finalB[2];                    // what materials read, and last frame's
+        Image ledges;                                  // light for what is narrower than a texel (csSsgiLedges), made every frame
         Image surfaces;                                // what the trace asks about its samples (csSsgiSurfaces), made every frame
         uint32_t current = 0;                          // the history set written last
         uint32_t frame = 0;
@@ -153,11 +156,11 @@ private:
     rhi::Device* ctx_ = nullptr;
     ScreenEffects* effects_ = nullptr;
     rhi::PipelineLayout layout_ = {};  // set 0: frame set, set 1: the screen pass layout
-    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, volumeTiles_ = {}, volumeReduce_ = {}, volume_ = {}, forget_ = {};
+    rhi::Pipeline surfaces_ = {}, trace_ = {}, temporal_ = {}, filter_ = {}, stabilize_ = {}, ledges_ = {}, volumeTiles_ = {}, volumeReduce_ = {}, volume_ = {}, forget_ = {};
     LeanForms leanTrace_;
     Image black_, white_, noVolume_;
     std::unordered_map<uint32_t, TargetState> targets_;
-    RGTexture frameLight_, frameChroma_, frameNormal_, frameVolume_, frameMemory_, frameDistances_;
+    RGTexture frameLight_, frameChroma_, frameNormal_, frameLedges_, frameVolume_, frameMemory_, frameDistances_;
     float frameData_[4] = {}, memoryData_[40] = {};
     bool ready_ = false;
 };
