@@ -778,6 +778,9 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
     }
 
+    if (!in.serverOnly && !p.settings.player.startScreen.engineLogo)
+        log("build: the start screen with the engine's logo is off (Project Settings > Player > Start screen): the engine's license wants the logo in the game's main menu then");
+
     for (const Side& side : sides) {
         const bool client = std::string_view(side.label) == "client";
         if (in.serverOnly && client) continue;

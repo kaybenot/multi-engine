@@ -73,4 +73,9 @@ Working on the engine itself, by hand or with an AI agent? Read [AGENTS.md](AGEN
 
 ## License
 
-Multi Engine is released under the [MIT License](LICENSE). Games you make with it are yours: they can be closed source and sold, as long as the engine's copyright notice and those of the [third-party libraries](THIRD_PARTY_NOTICES.md) it uses ship with them.
+Multi Engine is free, under the [Multi Engine License](LICENSE): do what you like with the engine and its source, on two conditions.
+
+- **Games show the engine's logo**, on the start screen (built in and on by default) or, if you turn that off, in the main menu. [How](docs/manual/en/19-engine-logo.md).
+- The engine's copyright notice and those of the [third-party libraries](THIRD_PARTY_NOTICES.md) it uses ship with the game.
+
+Games you make are yours: they can be closed source and sold, with nothing to pay. Versions up to 0.11.0 were released under the MIT License and stay under it.

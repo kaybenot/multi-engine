@@ -28,7 +28,7 @@ ARG ENGINE_VERSION
 LABEL org.opencontainers.image.title="Multi Engine server" \
       org.opencontainers.image.description="Dedicated server of games made with Multi Engine: put a game's server build in /game" \
       org.opencontainers.image.source="https://github.com/kaybenot/multi-engine" \
-      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.licenses="LicenseRef-MultiEngine" \
       org.opencontainers.image.version="${ENGINE_VERSION}"
 # ICU, OpenSSL, certificates and time zones: what .NET uses (text, TLS to databases and sign-in services, dates)
 RUN apt-get update \

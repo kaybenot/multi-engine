@@ -6,7 +6,7 @@
   "category": "Rendering",
   "description": "Light worked out in the editor and stored in textures over the still parts of a map: lamps, the sun and the sky after any number of bounces, with soft shadows, at the cost of two texture reads. Directional, so normal maps stay visible; shadow masks for lights that are drawn live near the camera; occlusion alone; two bakes (day and night) mixed while the game runs. Pages load around the camera. Screen-space GI adds what moving objects change.",
   "author": "Multi Engine",
-  "license": "MIT",
+  "license": "LicenseRef-MultiEngine",
   "dependencies": {
     "me.rendering": "^0.4.0"
   },

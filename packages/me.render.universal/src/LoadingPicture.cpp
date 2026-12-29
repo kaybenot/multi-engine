@@ -42,6 +42,20 @@ std::string loadingStepText(const std::string& step) {
     return step;
 }
 
+std::string firstLaunchNote() {
+    return systemPolish() ? "Tylko przy pierwszym uruchomieniu (oraz po zmianie karty graficznej lub sterownika)."
+                          : "Only at the first launch (and after a new graphics card or driver).";
+}
+
+std::string loadingStepText(const PackageSet* packages, const std::string& step) {
+    std::string out = loadingStepText(step);
+    if (packages)
+        packages->each<LoadingScreenHooks>([&](LoadingScreenHooks& hooks) {
+            if (std::string text; !out.empty() && out[0] == '@' && hooks.loadingText(out, text)) out = std::move(text);
+        });
+    return out;
+}
+
 namespace {
 
 ImU32 faded(ImU32 color, float alpha) {
@@ -83,11 +97,7 @@ void drawLoadingPicture(const PackageSet* packages, LoadingPicture picture) {
     if (!picture.screen || !picture.draw || !picture.screen->settings().builtIn || !picture.screen->shown()) return;
     if (picture.width < 1.0f || picture.height < 1.0f) return;
     bool drawn = false;
-    picture.step = loadingStepText(picture.screen->step());
-    if (packages)
-        packages->each<LoadingScreenHooks>([&](LoadingScreenHooks& hooks) {
-            if (std::string text; !picture.step.empty() && picture.step[0] == '@' && hooks.loadingText(picture.step, text)) picture.step = std::move(text);
-        });
+    picture.step = loadingStepText(packages, picture.screen->step());
     if (packages && picture.screen->document() != 0)
         packages->each<LoadingScreenHooks>([&](LoadingScreenHooks& hooks) { drawn = drawn || hooks.drawLoadingScreen(picture); });
     if (!drawn) drawPlain(picture);

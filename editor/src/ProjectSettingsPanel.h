@@ -57,6 +57,7 @@ private:
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     bool drawIcon(uint64_t& icon);                                       // Player > Icon
     bool drawLoadingScreen(LoadingScreenSettings& s);                    // Player > Loading screen
+    bool drawStartScreen(StartScreenSettings& s);                        // Player > Start screen
 
     MapsPanel& maps_;  // the Maps page
     AssetPicker& assets_;

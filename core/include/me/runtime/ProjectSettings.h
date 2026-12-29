@@ -69,8 +69,16 @@ struct LoadingScreenSettings {
     float loadingTimeout = 60.0f;  // s after which a player counts as playing whatever their client says; 0 = never
 };
 
+// The first picture of a built game (Project Settings > Player > Start screen, docs/design/start-screen.md): the engine's
+// logo, while the game loads behind it. The engine's license (LICENSE) wants the logo here or in the game's menu.
+struct StartScreenSettings {
+    bool engineLogo = true;  // false: the game shows the logo itself, e.g. in its main menu
+    float seconds = 2.0f;    // at least this long, 1 or more; longer while the first launch prepares shaders or the map loads
+};
+
 struct PlayerSettings {
     LoadingScreenSettings loadingScreen;
+    StartScreenSettings startScreen;
     std::string productName;      // window title / shown to players; empty = project name
     std::string company;
     std::string version = "0.1.0";

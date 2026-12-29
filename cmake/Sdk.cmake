@@ -13,6 +13,7 @@
 #     packages/<id>/          package.json, features.json, include/, locales/, Documentation~/, Samples~/, shaders/
 #     third_party/include/    headers the engine's headers use (nlohmann/json, Vulkan, volk, VMA, ImGui, SDL3)
 #     templates/              new projects and scripts
+#     branding/               the logo games show ("Made with Multi Engine")
 #     cmake/                  MultiEngineConfig.cmake (find_package(MultiEngine)) + Packages.cmake
 #
 # A package built against it (outside the engine):
@@ -35,6 +36,9 @@ install(FILES cmake/Packages.cmake DESTINATION cmake)
 # Without local builds of the templates (templates/services/*/bin, obj: ignored by git).
 install(DIRECTORY templates/ DESTINATION templates PATTERN "bin" EXCLUDE PATTERN "obj" EXCLUDE)
 install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
+# The logo games show (LICENSE, condition 2)
+install(FILES branding/made-with-on-dark.svg branding/made-with-on-light.svg branding/generated/made-with-on-dark.png branding/generated/made-with-on-light.png
+        DESTINATION branding)
 
 # The license files of the third-party libraries this build downloaded (THIRD_PARTY_NOTICES.md lists them):
 # licenses/<library>/. A library the build did not fetch (e.g. no editor, no Steam Audio) is skipped.

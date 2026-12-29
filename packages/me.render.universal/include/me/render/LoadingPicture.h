@@ -40,6 +40,10 @@ public:
 void drawLoadingPicture(const PackageSet* packages, LoadingPicture picture);
 // The engine's own steps ("Models") in the system's language (English or Polish); other texts as they are.
 std::string loadingStepText(const std::string& step);
+// The same, and texts of the game ("@loading.city") as its packages translate them.
+std::string loadingStepText(const PackageSet* packages, const std::string& step);
+// Why the first launch takes longer: the line below the bar while its shaders are prepared.
+std::string firstLaunchNote();
 bool systemPolish();
 
 }  // namespace me::render

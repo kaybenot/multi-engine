@@ -1,4 +1,4 @@
-MIT License
+Multi Engine License, version 1.0
 
 Copyright (c) 2026 Kamil Butryn
 
@@ -9,8 +9,39 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Notice. The above copyright notice and this license shall be included in
+   all copies or substantial portions of the Software.
+
+2. Logo. A game or other application that contains the Software or a
+   substantial portion of it, changed or not, and that is distributed or made
+   available to the public, shall show the Multi Engine logo to its users:
+
+   a) on a start screen or loading screen, every time the application starts,
+      for at least one second; or
+
+   b) if it does not do so, in its main menu or, when it has no main menu, in
+      another place that every user sees in ordinary use. A place that users
+      have to look for, such as a list of credits, is not enough.
+
+   The logo is the picture "Made with Multi Engine" in the folder "branding"
+   of the Software, for dark or for light backgrounds. It shall be easy to see
+   and to read. It may be scaled and faded in and out, but not changed in any
+   other way. The start screen that the Software shows by default, in its
+   original form, meets this condition.
+
+   This condition does not apply to applications that show no picture (such as
+   dedicated servers), nor to copies of the Software that are distributed as an
+   engine or as source code. It does apply to the games and applications made
+   with such copies.
+
+3. Name and logo. The name "Multi Engine" and the logo may be used to meet
+   condition 2 and to say truthfully that an application is made with the
+   Software. This license grants no other right to them, and they may not be
+   used to suggest that the copyright holder endorses an application.
+
+Games and applications made with the Software belong to their authors, who may
+publish and sell them under terms of their own, as long as the conditions above
+are met for the Software in them.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

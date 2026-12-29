@@ -2785,6 +2785,13 @@ static void testGameTypeSettings() {
     coop.player.infoLineInBuilds = true;
     coopRead.fromJson(coop.toJson());
     CHECK(coopRead.player.infoLineInBuilds);
+    // the start screen with the engine's logo: on unless the project turns it off, seen for a second at least
+    CHECK(coopRead.player.startScreen.engineLogo && coopRead.player.startScreen.seconds == 2.0f);
+    coop.player.startScreen = {false, 12.5f};
+    coopRead.fromJson(coop.toJson());
+    CHECK(!coopRead.player.startScreen.engineLogo && coopRead.player.startScreen.seconds == 12.5f);
+    coopRead.fromJson(nlohmann::json{{"Player", {{"startScreen", {{"seconds", 0.01}}}}}});
+    CHECK(!coopRead.player.startScreen.engineLogo && coopRead.player.startScreen.seconds == 1.0f);
     // the frame rate limit: none unless set, any value, a negative one counts as none
     CHECK(coopRead.player.frameRateLimit == 0);
     coop.player.frameRateLimit = 1000;

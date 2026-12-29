@@ -2,6 +2,8 @@
 
 A **loading screen** covers the picture while something takes a moment: a map loads, the player is moved far away, a city is built. The engine shows it for every change of map, and your code shows it whenever it wants one. It has one progress for everything it waits for, and it goes when the player can see a finished picture.
 
+The very first screen of a built game shows [the engine's logo](engine-logo.md) for two seconds while the game loads; your loading screen takes over from it.
+
 ## The game's own picture
 
 Make a UI document (Project window → *Create → UI document*) and choose it in Project Settings → Player → **Loading screen**. A map can have another one (Project Settings → Maps → *Loading screen*). There is no code to write: the document reads what happens.

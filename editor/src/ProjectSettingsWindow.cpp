@@ -292,6 +292,22 @@ bool ProjectSettingsPanel::drawLoadingScreen(LoadingScreenSettings& s) {
     return changed;
 }
 
+bool ProjectSettingsPanel::drawStartScreen(StartScreenSettings& s) {
+    bool changed = ImGui::Checkbox(tr("Show the engine's logo"), &s.engineLogo);
+    help(tr("\"Made with Multi Engine\" when a built game starts, while it loads and prepares its shaders. The engine's license wants the logo "
+            "in every published game: here, or in its main menu."));
+    if (s.engineLogo) {
+        changed |= ui::sliderFloat(tr("Shown for at least"), &s.seconds, 1.0f, 10.0f, "%.1f s", 1.0f, FLT_MAX, 0.1f);
+        help(tr("The game loads meanwhile. When that takes longer, the logo gives way to the game's own loading screen, or stays when it has none."));
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+        ImGui::TextWrapped("%s", tr("Put the logo in your main menu: the engine's license asks for it. The pictures and a ready UI document are in "
+                                    "Package Manager > UI > Samples > Engine Logo."));
+        ImGui::PopStyleColor();
+    }
+    return changed;
+}
+
 void ProjectSettingsPanel::draw() {
     const Project& project = context_.editor.project();
     ImGui::SetNextWindowSize(ImVec2(760, 520), ImGuiCond_FirstUseEver);
@@ -410,6 +426,11 @@ void ProjectSettingsPanel::draw() {
         }
         help(tr("The most frames per second a game client draws, and the editor in play mode. 0: no limit. "
                 "The game can change it while it runs (C#: DisplaySettings.FrameRateLimit), e.g. from its settings menu."));
+        ImGui::SeparatorText(tr("Start screen"));
+        if (drawStartScreen(s.player.startScreen)) {
+            changed = true;
+            host_.startModeChanged();  // AGENTS.md says where the logo is
+        }
         ImGui::SeparatorText(tr("Loading screen"));
         changed |= drawLoadingScreen(s.player.loadingScreen);
         ImGui::SeparatorText(tr("Prefs (local settings)"));

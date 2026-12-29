@@ -80,12 +80,19 @@ json playerJson(const PlayerSettings& s) {
               {"packContent", s.packContent}, {"contentCompression", s.contentCompression},
               {"webThreads", s.webThreads},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)},
-              {"hostCoop", s.hostCoop}, {"loadingScreen", loadingScreenJson(s.loadingScreen)}};
+              {"hostCoop", s.hostCoop}, {"loadingScreen", loadingScreenJson(s.loadingScreen)},
+              {"startScreen", {{"engineLogo", s.startScreen.engineLogo}, {"seconds", s.startScreen.seconds}}}};
     if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
     return j;
 }
 void playerFrom(const json& j, PlayerSettings& s) {
     if (auto it = j.find("loadingScreen"); it != j.end()) loadingScreenFrom(*it, s.loadingScreen);
+    if (auto it = j.find("startScreen"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "engineLogo", s.startScreen.engineLogo);
+        float seconds = s.startScreen.seconds;
+        jsonRead(*it, "seconds", seconds);
+        if (std::isfinite(seconds)) s.startScreen.seconds = std::max(seconds, 1.0f);
+    }
     jsonRead(j, "productName", s.productName);
     jsonRead(j, "company", s.company);
     jsonRead(j, "version", s.version);

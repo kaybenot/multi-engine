@@ -6,7 +6,7 @@
   "category": "Networking",
   "description": "Steam for a game: its status and \"Join game\" in the friends list (Presence and Joining of me.social), invitations, friends playing together over Steam's own network without open ports, friends in the same game, achievements and statistics, DLC and the overlay. The Steamworks SDK is not part of the engine: point the package at your copy. Without Steam on the player's computer the game runs as always.",
   "author": "Multi Engine",
-  "license": "MIT",
+  "license": "LicenseRef-MultiEngine",
   "url": "https://partner.steamgames.com/doc/home",
   "dependencies": {
     "me.netcode": "^0.4.0",

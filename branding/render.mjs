@@ -102,4 +102,40 @@ save("hub.icns", await icns("icon-dark"));
 save("icon-512.png", (await icon("icon", 512)).png);
 save("avatar-512.png", (await draw(svg("avatar"), 512)).png);
 save("social-preview.png", (await draw(svg("social-preview"), 1280, 640)).png);
+// for the menus of games, twice the drawing's size: sharp on large screens
+for (const name of ["made-with-on-dark", "made-with-on-light"]) {
+    const { png } = await draw(svg(name), 470 * 2, 112 * 2);
+    save(name + ".png", png);
+    writeFileSync(join(here, "../packages/me.ui/Samples~/EngineLogo", name + ".png"), png);
+}
 await browser.close();
+
+// The start screen of games draws the logo from its outlines (sharp in every size, no picture file next to the game):
+// packages/me.render.universal/src/EngineLogo.inl. The drawing uses only straight lines: M, L, H, V, Z.
+const outlines = [];
+for (const [, fill, d] of svg("made-with-on-dark").matchAll(/<path fill="#(\w{6})" d="([^"]+)"/g)) {
+    let points = [], x = 0, y = 0;
+    for (const [, command, rest] of d.matchAll(/([A-Za-z])([^A-Za-z]*)/g)) {
+        const values = (rest.match(/-?[\d.]+/g) ?? []).map(Number);
+        if (command === "Z") {
+            // drawn clockwise: a shape; the other way round: a hole in the shape before it
+            const area = points.reduce((sum, [ax, ay], i) => { const [bx, by] = points[(i + 1) % points.length]; return sum + ax * by - bx * ay; }, 0);
+            points = points.filter(([ax, ay], i) => { const [bx, by] = points[(i + 1) % points.length]; return ax !== bx || ay !== by; });
+            if (area < 0) points.reverse();
+            outlines.push({ fill, hole: area < 0, points });
+            points = [];
+        } else if (command === "H") for (x of values) points.push([x, y]);
+        else if (command === "V") for (y of values) points.push([x, y]);
+        else if (command === "M" || command === "L") for (let i = 0; i < values.length; i += 2) points.push([x = values[i], y = values[i + 1]]);
+        else throw new Error("made-with-on-dark.svg: " + command + " is not a straight line");
+    }
+}
+const number = (v) => (Number.isInteger(v) ? v + ".0f" : +v.toFixed(2) + "f");
+const lines = ["// Made by branding/render.mjs from branding/made-with-on-dark.svg: do not edit.", "constexpr float kLogoWidth = 470.0f, kLogoHeight = 112.0f;",
+               "constexpr float kLogoPoints[][2] = {"];
+for (const o of outlines) lines.push("    " + o.points.map(([a, b]) => `{${number(a)}, ${number(b)}}`).join(", ") + ",");
+lines.push("};", "struct LogoShape {", "    uint32_t color;  // 0xRRGGBB", "    bool hole;       // in the shape before it", "    int points;", "};",
+           "constexpr LogoShape kLogoShapes[] = {");
+for (const o of outlines) lines.push(`    {0x${o.fill}, ${o.hole}, ${o.points.length}},`);
+lines.push("};", "");
+writeFileSync(join(here, "../packages/me.render.universal/src/EngineLogo.inl"), lines.join("\n"));

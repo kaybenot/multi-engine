@@ -854,6 +854,11 @@ static void testAiGuideSection() {
     CHECK(section.find("Library/AI/api-overview.md") != std::string::npos && section.find("Engine.Tools.dll api") != std::string::npos);
     CHECK(section.find("Do not guess the engine's API") != std::string::npos);
     CHECK(section == aiGuideSection(facts));  // the same facts, the same text
+    // the engine's logo: on the start screen, else in the menu
+    CHECK(section.find("The start screen shows it") != std::string::npos && section.find("Engine Logo") == std::string::npos);
+    facts.engineLogo = false;
+    CHECK(aiGuideSection(facts).find("the main menu\n  has to show it") != std::string::npos);
+    facts.engineLogo = true;
 
     // markers: only what is between them changes
     const std::string mine = "# Game\n\nMy intro.\n\n" + std::string(kAiGuideBegin) + "\nOLD-GENERATED-TEXT\n" + kAiGuideEnd + "\n\n## This project\n\nMy notes.\n";

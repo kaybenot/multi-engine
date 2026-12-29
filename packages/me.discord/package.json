@@ -6,7 +6,7 @@
   "category": "Networking",
   "description": "Shows what the player does in the game on their Discord profile (Presence of me.social), with a Join button when friends can join their game or server, requests to join, and starting the game from Discord. It talks to the Discord app on the player's computer: nothing to download, no sign-in. Without Discord the game runs as always.",
   "author": "Multi Engine",
-  "license": "MIT",
+  "license": "LicenseRef-MultiEngine",
   "url": "https://docs.discord.com/developers/rich-presence/overview",
   "dependencies": {
     "me.social": "^0.1.0"
