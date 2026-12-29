@@ -96,6 +96,7 @@ The Road at night, in front of a bar with neon signs (2026-12-29). In Forward th
 4. **Rays of neighbours differ evenly**, not by chance (the sequence SSGI uses, `meScreenSequence`).
 5. Each ray reads the picture blurred by a quarter of the cone instead of an eighth.
 6. Where nothing asks for a reflection (the sky, surfaces rougher than *Min Smoothness*) both averages are skipped, not only the rays.
+7. A step of a ray gets the view depth with one dot product instead of going to the world and back, the averages do the same for the texels around, and the filter reads the depth kept with the light. Rough surfaces take a third fewer steps: many rays are averaged there, and the light is 1 % less.
 
 **Quality levels** (`QualityLevel::ssrQuality`, `GraphicsSettings.ScreenSpaceReflections`):
 
@@ -120,11 +121,26 @@ The presets Low, Medium and Ultra take the level of their name.
 
 It also holds with the camera moving at 8 m/s, without anti-aliasing and with MSAA 4x (looked at, not part of the test).
 
+**On a graphics card**: The Road in a test copy, 2560 × 1440, RTX 3070, 2026-12-29. Milliseconds of all passes of the reflections, at High:
+
+| | Before | Now |
+|---|---:|---:|
+| Forward, wet road at night in front of the bar | 0.37 | 1.03 |
+| Forward, wet street at night | 0.42 | 0.95 |
+| Forward, dry street by day | 0.42 | 0.76 |
+| Deferred, wet road at night in front of the bar | 0.73 | 0.84 |
+| Deferred, wet street at night | 0.74 | 0.91 |
+| Deferred, dry street by day | 0.64 | 0.70 |
+
+Forward pays for what it did not do before: the smoothness of the last frame (0.17) and the two averages (0.43 at the bar). Of the 1.03 the rays are 0.42. Without point 6 it was about 1.45, without point 7 about 1.2.
+
+The levels in front of the bar, Forward, measured before point 7: Low 0.7, Medium 1.0, High 1.2, Ultra 3.7. In one of three rounds with point 7 the rays took 0.67 instead of 0.42, the first time those shaders ran on that computer; two later rounds gave 0.42 and 0.43. The cause is not known.
+
 **Reflection probes** fill in what is not on screen, as before: a hit's confidence says how much of the cone the rays found, and probes give the rest. A probe in front of the test's bar brings back the sign above the edge of the screen and the lanterns, with no seam on the asphalt. In a puddle, a mirror, a neon tube shows a second time, faintly and a little beside the first: the probe's box is not the wall the tube hangs on.
 
 **Open.**
 
-- The time on a graphics card was not measured, neither of the new passes nor of the levels.
+- Ultra costs three times as much as High: every pixel sends a ray.
 - A light found by very few rays still leaves a faint, slowly changing spot at the far edge of its reflection.
 - Surfaces with clear coat and shaders that write their own alpha keep the mirror's ray in Forward.
 - A surface that comes into view has no smoothness in Forward for one frame.
