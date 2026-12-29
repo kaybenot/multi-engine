@@ -111,8 +111,8 @@ float4 rpRay(float4 hit, float alpha)
 }
 
 // How rough a surface looks at the size of a texel: a smooth one whose normals differ from texel to texel (rings of rain in a puddle, the grain of
-// a lacquer) sends its few rays anywhere, and one that found a neon tube was a dot beside its picture. Together they are the cone of a rougher
-// surface. A still puddle stays a mirror. (Normals much farther apart are an edge, not the grain of one surface.)
+// a lacquer) reflects the cone of a rougher one there. Single rays that found a neon tube in it were dots beside the tube's
+// picture. A still puddle stays a mirror. (Normals much farther apart are an edge, not the grain of one surface.)
 float rpRoughness(int2 texel, float4 normal, float3 n, float alpha)
 {
     if (alpha > 0.1)
@@ -129,7 +129,7 @@ float rpRoughness(int2 texel, float4 normal, float3 n, float alpha)
         apart += d;
         count += 1.0;
     }
-    return sqrt(alpha * alpha + min(apart / max(count, 1.0), 0.04));
+    return sqrt(alpha * alpha + min(0.3 * apart / max(count, 1.0), 0.04));  // (a part of it: the rays' own normals are averaged, screenfx.slang fxTexelNormal)
 }
 
 // Where around a texel other rays of the same surface say something about its reflection: an ellipse, as long as a share of the cone is wide in the

@@ -299,6 +299,23 @@ float fxViewDepth(float2 uv, out bool sky)
 // The view depth last frame's image has at a uv (its alpha).
 float fxLastDepth(float2 uv) { return ME_LOAD(tex3, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).a; }
 
+// The normal of a smooth surface at the size of a texel: the mean of those around it. Rings of rain in a puddle are finer than that, and one ray
+// from whichever slope a texel happened to hit found a neon tube from anywhere. How far they are apart makes the surface rougher instead
+// (reflections.slang: rpRoughness). Normals much farther apart are an edge, not the grain of one surface.
+float3 fxTexelNormal(float2 uv, float3 n, float smoothness)
+{
+    const float2 texel = fx.target.zw;
+    float3 sum = n;
+    for (int i = 0; i < 8; ++i)
+    {
+        const float angle = float(i) * 0.785398, far = (i & 1) == 0 ? 1.0 : 2.0;
+        const float4 m = ME_LOAD(tex1, int3(int2(clamp(uv + float2(cos(angle), sin(angle)) * far * texel, 0.0, 0.9999) * fx.source.xy), 0));
+        const float3 other = normalize(m.xyz * 2.0 - 1.0), off = other - n;
+        sum += abs(m.a - 1.0 - smoothness) < 0.15 && dot(off, off) < 0.2 ? other : float3(0, 0, 0);
+    }
+    return normalize(sum);
+}
+
 // A direction in the cone a surface of this roughness (GGX alpha) reflects toward the camera: the normals of its microscopic
 // facets the camera sees (Heitz 2018), without the last tenth, which few rays find and which would only be noise.
 float3 fxConeRay(float3 v, float3 n, float3 mirror, float alpha, float2 random)
@@ -350,6 +367,8 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     const float rough = 1.0 - saturate((smoothness - 0.55) / 0.25);
     if (smoothness > 0.0 && rough > 0.0)
         n = normalize(lerp(n, fxSurfaceNormalNear(uv, p, n), rough));
+    else if (smoothness > 0.0)
+        n = fxTexelNormal(uv, n, smoothness);
     float3 v = normalize(p - fx.camera.xyz);
     float3 r = reflect(v, n);
     // where the roughness is known every ray goes somewhere else into the cone, and reflections.slang averages them; a smooth surface, whose

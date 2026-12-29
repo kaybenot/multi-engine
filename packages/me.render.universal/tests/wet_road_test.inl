@@ -202,7 +202,7 @@ void testReflectionsOnWetRoad(AppWindow& app, SceneRenderer& scene, const std::s
     for (DrawItem& item : items)
         if (item.material == water) item.material = rain;
     const Seen rings = look(RenderPath::Deferred, 3, "_rain");
-    CHECK(rings.dots < 8.0f);  // (3; 25 without rpRoughness, 2 in puddles that lie still)
+    CHECK(rings.dots < 8.0f);  // (3; 25 with single rays, 2 in puddles that lie still)
     scene.setRenderPath(pathBefore);
     scene.setQuality(qualityBefore);
     for (const auto& [shader, m] : made) {
