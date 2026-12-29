@@ -716,3 +716,20 @@ What a texel knows of its light is a brightness and a direction (harmonics of th
 A probe that is new or saw its light change has a turn in every frame for a cycle (section 29). A car that drives at night past the lamps of a town changes the light of nearly all 12 thousand: the rays took 10 ms instead of 1 for a dozen frames, and a frame 20 ms (a game on the RTX 3070). Now a quarter of all probes may have such an extra turn in a frame, and where more want one they have it one after another. How many want one each group finds out by itself, from 64 probes picked at random: nothing is counted or read back. A probe that knows nothing at all does not wait.
 
 The same drive with it, twice 8 s at 1440p: the longest rays 1.8 to 2.5 ms (4.1 to 8.9), the longest frame of the card 13.6 to 16.2 ms (15.7 to 19.6), 4 of 940 frames over 14 ms (22 of 934). The first numbers include the rays of the patches, which run beside them now.
+
+## 35. A texel at an edge takes one of its sides
+
+Driving slowly past houses at night, dark spots and streaks trailed over the pavement as soon as the headlights had left it; at rest the same edges had jagged black lines. All three methods showed it (the ray traced light and the surface cache go through the same passes), the most at an eighth of the resolution, where the texels are largest.
+
+A texel of the light stands for one surface, and its normal says which (`meScreenSurfaceNormal`). At an edge that normal lay halfway between the two sides:
+
+- **The plane came from both sides.** It is made of the pixel's neighbors to the side and above or below, of each pair the one nearer in depth. A floor seen at a grazing angle goes away faster than the kerb below it: the nearer neighbor is the one around the corner. A neighbor whose drawn normal is another one now counts only when both do (`meScreenDrawnPlane`), and the plane is blended with the normal drawn at the pixel, as three depths side by side are too coarse to say more.
+- **An edge was taken for leaves.** Where hardly anything lies in the plane, the texel gets the mean of all normals around it. Leaves face all ways; what is beside an edge faces one way, and then the texel keeps its own.
+
+Light asked for a direction between a wall and the ground comes from behind both: a dark dot. In motion the history carried each dot along, a streak. The patches of the surface cache found theirs with a normal made the same way (`livePixelNormal`), without even leaving out what is around the corner.
+
+What is narrower than a texel, like the top of a ledge, may have none that faces its way. The light of those around it, turned to its side, comes from behind as well, and every such edge had a black line. It gets as much light as they do now, from the front (`meSsgiSample`).
+
+In stops below the light around them, the darkest places along a kerb at the lowest quality of the surface cache (`livelight_tests --only headlights`): -0.39 to -0.16 at rest, -0.46 to -0.10 while driving.
+
+Two things stay, and are the price of averages, not faults. Walls that a beam has just left go dark over a second or two, and the light an object kept from a wall comes back over some seconds when it has gone: a change that is smaller than the noise of the rays is followed slowly, or every wall would flicker. And what is see-through, like rain, writes neither depth nor motion: TAA takes it for a part of what is behind it and smears it a little.

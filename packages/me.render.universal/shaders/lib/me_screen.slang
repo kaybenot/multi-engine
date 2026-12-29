@@ -158,6 +158,33 @@ float3 meScreenDepthNormal(Texture2D<float4> pyramid, int2 pixel, float3 p, floa
     return meScreenNormalFromPositions(p, around[0], around[1], around[2], around[3]);
 }
 
+// The same where the normals are drawn too, kept on the pixel's own side of an edge: of two neighbors the nearer one in depth can be the one
+// around the corner (a floor seen at a grazing angle goes away faster than the wall below it), and with one of each side the plane lay
+// halfway between the two. A neighbor that faces quite another way only counts when both do. And the plane of three pixels side by side is off
+// by as much as their depths are rounded: it is taken halfway to the normal drawn there, which has only its bumps wrong. World space.
+float3 meScreenDrawnPlane(Texture2D<float4> pyramid, Texture2D<float4> normals, int2 pixel, float3 p, float4 uvToView, float4 full, float4x4 invView)
+{
+    const float4 own = normals.Load(int3(pixel, 0));
+    const int2 offsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+    float3 around[4];
+    bool same[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        const int2 q = clamp(pixel + offsets[i], int2(0, 0), int2(full.xy) - 1);
+        around[i] = meScreenViewPosition((float2(q) + 0.5) * full.zw, pyramid.Load(int3(q, 0)).r, uvToView);
+        const float4 its = normals.Load(int3(q, 0));
+        same[i] = any(q != pixel) && (own.a < 0.5 || (its.a > 0.5 && dot(normalize(own.xyz * 2.0 - 1.0), normalize(its.xyz * 2.0 - 1.0)) > 0.7));
+    }
+    for (int k = 0; k < 4; k += 2)
+        if (same[k] != same[k + 1])
+            around[same[k] ? k + 1 : k] = p;  // (left out: meScreenNearerStep)
+    const float3 plane = normalize(mul(invView, float4(meScreenNormalFromPositions(p, around[0], around[1], around[2], around[3]), 0.0)).xyz);
+    if (own.a < 0.5)
+        return plane;
+    const float3 its = normalize(own.xyz * 2.0 - 1.0);
+    return normalize(its + plane * smoothstep(0.0, 0.5, dot(plane, its)));
+}
+
 // The world normal of the surface a low-resolution texel stands for: the mean of 4 x 4 pixels of the normal texture (a: 0 = none),
 // `spacing` pixels apart, on the plane the depth describes at `pixel`. After a deferred base pass that texture holds the normals *after* the
 // normal map: one pixel is one thread of a woven cloth, neighboring texels looked like different surfaces, and neither filters nor
@@ -166,10 +193,10 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
                              float4x4 invView)
 {
     float3 p0 = meScreenViewPosition((float2(pixel) + 0.5) * full.zw, depth, uvToView);
-    float3 plane = meScreenDepthNormal(pyramid, pixel, p0, uvToView, full);
-    const float3 planeWS = normalize(mul(invView, float4(plane, 0.0)).xyz);
-    float3 sum = 0, near = 0;
-    float onPlane = 0.0, count = 0.0;
+    const float3 planeWS = meScreenDrawnPlane(pyramid, normals, pixel, p0, uvToView, full, invView);
+    const float3 plane = mul(planeWS, (float3x3)invView);  // (view space)
+    float3 sum = 0, near = 0, beside = 0;
+    float onPlane = 0.0, count = 0.0, others = 0.0;
     for (int i = 0; i < 16; ++i)
     {
         int2 q = pixel + int2(round((float2(i & 3, i >> 2) - 1.5) * spacing));
@@ -186,13 +213,19 @@ float3 meScreenSurfaceNormal(Texture2D<float4> pyramid, Texture2D<float4> normal
         sum += facing * w;
         float close = saturate(1.0 - abs(pq.z - p0.z) / max(depth, 1e-3) * 10.0);
         near += facing * close;
+        const float other = close * (1.0 - w) * (1.0 - smoothstep(0.8, 0.95, dot(planeWS, facing)));  // (the road below a kerb faces as its top does)
+        beside += facing * other;
+        others += other;
         onPlane += w * close;
         count += close;
     }
     float3 own = dot(sum, sum) > 1e-4 ? normalize(sum) : planeWS;
     // Leaves: hardly anything around the pixel lies in one plane. The mean of all of them then stands for the texel, whichever leaf it
     // meets: the next frame it is another one, and the light was collected anew for that one's normal (a tree that glittered).
+    // (What is beside the plane faces one way at the edge of a wall, and all ways among leaves. Taken for leaves, every edge had a row of texels
+    // that faced halfway between its two sides: dark dots, which a moving camera drew out into streaks.)
     float ragged = 1.0 - smoothstep(0.3, 0.6, onPlane / max(count, 1.0));
+    ragged *= 1.0 - smoothstep(0.8, 0.95, length(beside) / max(others, 1e-3));
     if (ragged <= 0.0 || dot(near, near) < 1e-4)
         return own;
     return normalize(lerp(own, normalize(near), ragged) + own * 1e-3);

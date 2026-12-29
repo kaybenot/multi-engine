@@ -837,6 +837,11 @@ bool meSsgiSample(float3 positionWS, float3 normalWS, bool complete, out float4 
         // (light of both sides of an edge must not come from behind what lies between them: meScreenCarryLight, for all four at once)
         const float3 middle = normalize(surface + float3(0, 1e-6, 0));
         sh.yzw += middle * max(min(front, 0.4 * sh.x) - dot(sh.yzw, middle), 0.0);
+        // The top of a ledge, a window's frame: too narrow for a texel of its own, and those around it face elsewhere. Their light, asked for
+        // this side, comes from behind it: a black line along every such edge. It gets as much as they do.
+        const float strange = 1.0 - smoothstep(0.001, 0.02, total / weights);
+        sh.yzw = lerp(sh.yzw, normalWS * max(front, 0.0), strange);
+        surface = lerp(surface, normalWS * total, strange);
 #endif
         sh /= total;
         cocgVis /= total;
