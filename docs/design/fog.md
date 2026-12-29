@@ -100,3 +100,7 @@ Test: also `--lanterns-only` (`driving_fog_test.inl`): the driver's view parked 
 - The grid knows what is on the screen. The air of a room whose walls are out of the picture falls back to the sky.
 - Lightmaps alone do not light the air: bake light probes with them.
 - The simple fog does not get brighter than the sky's: lamps show in the volumetric fog only.
+
+## Tried and dropped: cells nobody sees in every other frame
+
+At least half of the grid lies behind walls and under the ground, and lighting the grid is the dearest effect of a night at High (1.5 to 1.7 ms at 1440p on an RTX 3070, 2026-12-29). Working those cells out in every other frame, a group of 8 x 8 at a time, gave the same picture, but only 0.1 ms: hidden cells are cheap already, the time goes into the ones in sight.

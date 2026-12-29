@@ -1031,6 +1031,7 @@ bool VulkanContext::beginFrame(Frame& out) {
         frameTimes_.waitGpuMs = ms(t0);
     }
     readFrameStamps(f);
+    if (!async_.empty()) finished(async_.back().ticket);  // lists nobody asks about (uploads) give their fences back here
     frameIndex_ = slot;
     // Everything deferred before this slot's last frame was submitted is now safe to destroy.
     auto deletions = std::move(f.deletions);
@@ -1449,6 +1450,7 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
 }
 
 uint64_t VulkanContext::submitAsync(const std::function<void(rhi::CommandList&)>& recordFn) {
+    if (async_.size() >= 64) finished(async_.back().ticket);  // (many uploads between two frames: take back what is done)
     rhi::CommandList list;
     recordFn(list);
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};

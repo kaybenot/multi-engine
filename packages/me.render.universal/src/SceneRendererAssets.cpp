@@ -214,7 +214,8 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     if (shaped) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes + weightBytes, shapes.data(), shapes.size() * sizeof(uint32_t));
     ctx_->flush(staging.buffer, 0, vbytes + ibytes + sbytes);
     rhi::Buffer src = staging.buffer, vb = meshVertices(gpu), ib = meshIndices(gpu), sb = gpu.skin.buffer;
-    ctx_->immediate([&](rhi::CommandList& cmd) {
+    // Without waiting: the frame that draws it is submitted after it. (A wait here would last until the card has finished every frame before.)
+    ctx_->submitAsync([&](rhi::CommandList& cmd) {
         rhi::BufferCopy v{0, uint64_t{gpu.firstVertex} * sizeof(MeshVertex), vbytes};
         rhi::BufferCopy i{vbytes, uint64_t{gpu.firstIndex} * sizeof(uint32_t), ibytes};
         cmd.copyBuffer(src, vb, std::span<const rhi::BufferCopy>(&v, 1));
@@ -223,7 +224,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
             rhi::BufferCopy w{vbytes + ibytes, 0, sbytes};
             cmd.copyBuffer(src, sb, std::span<const rhi::BufferCopy>(&w, 1));
         }
-        MeshArena::uploadBarrier(cmd);
+        MeshArena::uploadBarrier(cmd, ctx_->caps().rayQuery);
     });
     destroyBufferLater(staging);
     gpu.submeshes = mesh.submeshes;
