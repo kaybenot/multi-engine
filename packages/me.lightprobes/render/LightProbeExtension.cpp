@@ -204,6 +204,7 @@ void lightAtItsPlace(FieldExtension::Shown& shown, EntityId e, const std::vector
     std::vector<std::shared_ptr<const ProbeTile>> around = tilesNear(field, center, radius);
     if (around.empty()) {
         k.shown = nullptr;
+        k.waits = {};  // (else those that wait shorter would let it go first for ever)
         return;
     }
     const bool moved = k.of != p.grid || lengthSq(p.corner - k.corner) > 0.01f || std::abs(p.rotation.x * k.rotation.x + p.rotation.y * k.rotation.y + p.rotation.z * k.rotation.z + p.rotation.w * k.rotation.w) < 0.9999f;

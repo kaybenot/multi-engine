@@ -548,9 +548,9 @@ void testTurns(Device& d) {
     f->gpuTime = 100;
     f->quality = static_cast<uint32_t>(ProbeFieldQuality::Full);
     std::vector<EntityId> all;
-    for (int i = 0; i < 6; ++i) {  // the first two drive
+    for (int i = 0; i < 8; ++i) {  // the first two drive
         const EntityId e = w.create();
-        w.add<Transform>(e)->position = {static_cast<float>(i % 3) * 12.0f - 12.0f, 0, static_cast<float>(i / 3) * 12.0f - 6.0f};
+        w.add<Transform>(e)->position = {static_cast<float>(i % 4) * 10.0f - 15.0f, 0, static_cast<float>(i / 4) * 12.0f - 6.0f};
         auto* v = w.add<LightProbeVolume>(e);
         *v = {};
         v->data = kBaked;
@@ -609,9 +609,26 @@ void testTurns(Device& d) {
     w.get<Transform>(sun)->rotation = quatFromYawPitchRoll(0.8f, -0.7f, 0);
     const auto least = [&] { return *std::min_element(times.begin(), times.end()); };
     for (const double end = now() + 20; now() < end && least() == 0;) frame();
-    std::printf("  after the sun moved: new light %d and %d times for the two that move, %d, %d, %d and %d times for the others\n", times[0], times[1], times[2], times[3], times[4], times[5]);
+    std::printf("  after the sun moved: new light %d and %d times for the two that move, at least %d times for the others\n", times[0], times[1], *std::min_element(times.begin() + 2, times.end()));
     CHECK(least() > 0);
     CHECK(std::max(times[0], times[1]) < 10);  // in turns: those that move do not go first again and again
+    // One that leaves the field while it waits gives its turn back: it wants nothing any more, and must not keep the others waiting.
+    w.get<Transform>(sun)->rotation = quatFromYawPitchRoll(1.1f, -0.9f, 0);
+    const std::vector<const ProbeGrid*> before = lit;
+    const auto waiting = [&] {
+        size_t n = 0;
+        for (size_t i = 2; i < all.size(); ++i) n += lit[i] == before[i];
+        return n;
+    };
+    for (int i = 0; i < 4; ++i) frame();  // (until the day is known)
+    for (const double end = now() + 5; now() < end && waiting() == all.size() - 2;) frame();
+    int left = 0;
+    for (size_t i = 2; i < all.size(); ++i)
+        if (lit[i] == before[i]) w.get<Transform>(all[i])->position.x += 500, ++left;
+    std::fill(times.begin(), times.end(), 0);
+    for (const double end = now() + 5; now() < end && std::min(times[0], times[1]) < 3;) frame();
+    std::printf("  after %d that waited had left: new light %d and %d times for the two that move\n", left, times[0], times[1]);
+    CHECK(left > 0 && std::min(times[0], times[1]) >= 3);
     d.app.device().waitIdle();
     renderer.setTarget(0);
     renderer.destroyTarget(target);

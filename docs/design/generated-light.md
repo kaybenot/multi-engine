@@ -59,7 +59,7 @@ In the game, the renderer multiplies it with the light of the day. That is right
 
 The field leaves out what lies in such boxes (`BakeSceneSettings::without`), so that nothing is counted twice and the probes know the place as it is without the house. The price: a prefab does not darken the ground around it in the field. The renderer's shadows and ambient occlusion do that.
 
-A job works the light out again when the day has moved by half a degree or two hundredths of its brightness, when tiles of the field around the prefab changed, or when it was moved. At most two prefabs are worked out at the same time, the one that has waited longest first, so that a carriage that drives (and wants a new light all the time) does not keep a town waiting when the day goes on.
+A job works the light out again when the day has moved by half a degree or two hundredths of its brightness, when tiles of the field around the prefab changed, or when it was moved. At most two prefabs are worked out at the same time, the one that has waited longest first, so that a carriage that drives (and wants a new light all the time) does not keep a town waiting when the day goes on. One that leaves the field while it waits gives its turn back.
 
 ## 5. Limits
 
