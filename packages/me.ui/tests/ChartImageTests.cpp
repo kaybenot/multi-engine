@@ -2,7 +2,7 @@
 // the triangles are rasterized on the CPU (vertex colors times the font atlas, alpha blended) and
 // pixels where the chart must show something are checked: bar colors by thresholds, stacked parts,
 // filled areas, histogram bins, lines and sparklines, theme colors, labels. No GPU: the same image
-// on every machine and backend (the UI renderer only draws ImGui's triangles).
+// on every machine and backend (the UI renderer only draws ImGui's triangles). Borders of boxes are checked by their triangles.
 //
 //   chart_tests [--images DIR]     DIR: writes every image as .ppm (to look at)
 #include <algorithm>
@@ -507,6 +507,48 @@ void testOwnDrawLists() {
     ownDrawList(0);  // main's context has one too when it is destroyed
 }
 
+// Borders with rounded corners stay at the edge: nothing of them reaches the middle of the box, whatever the UI's scale. (MSVC's
+// optimizer broke ImGui's corners of borders as thick as their radius, from about 3 pixels: white smears over lists and
+// checkboxes, only in Windows builds and only on big screens; cmake/Dependencies.cmake.)
+void testBorders() {
+    int drawn = 0, smeared = 0;
+    for (float scale = 0.5f; scale < 4.0f; scale += 0.05f)
+        for (float radius = 0.0f; radius <= 12.0f; radius += 1.0f)
+            for (float border = 1.0f; border <= 5.0f; border += 1.0f)
+                for (const float width : {31.0f, 350.0f}) {  // a checkbox, a drop-down list
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.DisplaySize = ImVec2(1600, 400);
+                    io.DeltaTime = 1.0f / 60.0f;
+                    ImGui::NewFrame();
+                    ImDrawList* d = ImGui::GetBackgroundDrawList();
+                    const float t = border * scale, r = std::max(0.0f, radius * scale - t * 0.5f);
+                    const ImVec2 a(20.0f + scale * 7.3f, 20.0f + scale * 3.1f), b(a.x + width * scale, a.y + 46.0f * scale);
+                    // (as UiRender's box() draws them)
+                    const int first = d->IdxBuffer.Size;
+                    d->AddRect(ImVec2(a.x + t * 0.5f, a.y + t * 0.5f), ImVec2(b.x - t * 0.5f, b.y - t * 0.5f), IM_COL32_WHITE, r, t);
+                    const float edge = std::max(2.0f * t, radius * scale) + 2.0f;
+                    const ImVec2 lo(a.x + edge, a.y + edge), hi(b.x - edge, b.y - edge);
+                    bool inside = false;
+                    for (int i = first; i + 2 < d->IdxBuffer.Size; i += 3) {
+                        const ImVec2 p = d->VtxBuffer[d->IdxBuffer[i]].pos, q = d->VtxBuffer[d->IdxBuffer[i + 1]].pos, s = d->VtxBuffer[d->IdxBuffer[i + 2]].pos;
+                        if (std::fabs((q.x - p.x) * (s.y - p.y) - (q.y - p.y) * (s.x - p.x)) < 1e-3f) continue;  // no area
+                        for (int u = 0; u <= 8; ++u)
+                            for (int v = 0; u + v <= 8; ++v) {
+                                const float wp = static_cast<float>(u) / 8.0f, wq = static_cast<float>(v) / 8.0f, ws = 1.0f - wp - wq;
+                                const float x = p.x * wp + q.x * wq + s.x * ws, y = p.y * wp + q.y * wq + s.y * ws;
+                                inside |= x > lo.x && x < hi.x && y > lo.y && y < hi.y;
+                            }
+                    }
+                    ImGui::EndFrame();
+                    if (lo.x >= hi.x || lo.y >= hi.y) continue;  // all border
+                    ++drawn;
+                    smeared += inside ? 1 : 0;
+                }
+    CHECK(drawn > 5000);
+    if (smeared) std::printf("borders: %d of %d smear into the box\n", smeared, drawn);
+    CHECK(smeared == 0);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--images") == 0) g_images = argv[i + 1];
@@ -524,6 +566,7 @@ int main(int argc, char** argv) {
     testCost();
     testRichText();
     testMasks();
+    testBorders();
     testOwnDrawLists();
     ImGui::DestroyContext();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
