@@ -334,6 +334,10 @@ struct JoltPhysicsWorld::Impl {
         bool simulated = false;  // client: dynamic on the server
         Vec3 shownVelocity, shownSpin;  // client, simulated: how it moves as shown
         bool seen = false;
+        // While its mesh is made in the background: it has the triangles in these boxes only (in its space), of the shape with
+        // this key. Empty: its whole shape.
+        std::vector<JPH::AABox> cut;
+        uint64_t cutOf = 0;
     };
     // Something game code did to a body, for the beginning of the next step.
     struct Push {
@@ -417,7 +421,7 @@ struct JoltPhysicsWorld::Impl {
     // Bodies and zones whose shapes are made in the background (Collider.background). `waiting`: what they waited for in the last
     // sync; `waitingNow`: in this one.
     std::unordered_map<EntityId, ShapesLoading> waiting, waitingNow;
-    struct Unmade {  // a body that is not there yet
+    struct Unmade {  // a body that is not there yet, or only a part of its mesh
         EntityId entity = kInvalidEntity;
         const Collider* own = nullptr;
         Transform shown;
@@ -425,7 +429,14 @@ struct JoltPhysicsWorld::Impl {
         ShapeUse use = ShapeUse::Fixed;
         int syncs = 0;
     };
-    std::vector<Unmade> unmade;
+    std::vector<Unmade> unmade, partial;
+    // Parts of meshes made in this sync, for bodies that are not there yet.
+    struct Cut {
+        JoltShape shape;
+        std::vector<JPH::AABox> boxes;
+        uint64_t of = 0;
+    };
+    std::unordered_map<EntityId, Cut> cuts;
     std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
     std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
     bool jointPairsDirty = false;
@@ -556,7 +567,11 @@ struct JoltPhysicsWorld::Impl {
         ShapesLoading loading;
         const bool ready = shapesReady(of, use, loading);
         if (loading.bounds.empty()) return true;
-        if (const auto last = waiting.find(e); last != waiting.end()) loading.syncs = last->second.syncs + 1;
+        if (const auto last = waiting.find(e); last != waiting.end()) {
+            loading.syncs = last->second.syncs + 1;
+            loading.nothingIn = last->second.nothingIn;
+            loading.nothingOf = last->second.nothingOf;
+        }
         waitingNow[e] = std::move(loading);  // (held until the body is made)
         return ready;
     }
@@ -586,32 +601,95 @@ struct JoltPhysicsWorld::Impl {
     }
 
     // Those of `unmade` that something moves at: their shapes are made now, on all cores. The others come when they are ready.
+    // Of a large mesh only the part around what moves is made now (`cuts`): a piece of ground reaches much further than
+    // anything on it can see, and the whole of it takes milliseconds. What leaves that part gets the next one.
     std::vector<const Unmade*> neededNow() {
         std::vector<const Unmade*> needed;
-        if (unmade.empty()) return needed;
+        if (unmade.empty() && partial.empty()) return needed;
         ME_PROFILE_SCOPE("Physics: shapes in the background");
         const std::vector<JPH::AABox> boxes = movers();
         if (boxes.empty()) return needed;
         // Where the box of a mesh is not known yet, it is read now only for an entity near something that moves, and once more
         // further around when it is still not known in the next sync (a mesh that reaches far from its entity).
         constexpr float kNear = 64.0f, kFar = 512.0f;
+        constexpr float kAhead = 8.0f;  // how much more than it needs now a part has around what moves
         std::vector<MissingShape> missing;
-        for (const Unmade& u : unmade) {
+        struct Cutting {
+            const Unmade* body = nullptr;
+            Cut cut;
+            CutResult result = CutResult::Whole;
+        };
+        std::vector<Cutting> cutting;
+        const auto look = [&](const Unmade& u, BodyRec* there) {
             const JPH::Vec3 at = toJ(u.shown.position);
             const float reach = u.syncs == 0 ? kNear : kFar;
             const bool near = std::any_of(boxes.begin(), boxes.end(), [&](const JPH::AABox& b) { return b.GetSqDistanceTo(at) < reach * reach; });
             Vec3 low, high;
-            if (!shapesBounds(u.shapes, u.use, near, low, high)) continue;
-            const JPH::AABox box = JPH::AABox(toJ(low), toJ(high)).Transformed(JPH::Mat44::sRotationTranslation(toJ(u.shown.rotation), at));
-            if (std::none_of(boxes.begin(), boxes.end(), [&](const JPH::AABox& b) { return b.Overlaps(box); })) continue;
+            if (!shapesBounds(u.shapes, u.use, near, low, high)) return;
+            const JPH::Mat44 place = JPH::Mat44::sRotationTranslation(toJ(u.shown.rotation), at);
+            const JPH::AABox box = JPH::AABox(toJ(low), toJ(high)).Transformed(place);
+            std::vector<JPH::AABox> movers;  // at the shape, in its space
+            for (const JPH::AABox& b : boxes)
+                if (b.Overlaps(box)) movers.push_back(b.Transformed(place.InversedRotationTranslation()));
+            if (movers.empty()) return;
+            uint64_t shape = 0, parts = 0;
+            shapeKeys(u.shapes, u.use, shape, parts);
+            const auto covered = [&](const std::vector<JPH::AABox>& by, uint64_t of) {
+                return of == shape && std::all_of(movers.begin(), movers.end(), [&](const JPH::AABox& m) {
+                           return std::any_of(by.begin(), by.end(), [&](const JPH::AABox& b) { return b.Contains(m); });
+                       });
+            };
+            if (there && covered(there->cut, there->cutOf)) return;
+            if (const auto w = waitingNow.find(u.entity); !there && w != waitingNow.end() && covered(w->second.nothingIn, w->second.nothingOf)) return;
+            if (u.shapes.size() == 1 && u.use != ShapeUse::Dynamic && static_cast<ColliderShape>(u.shapes[0].collider.shape) == ColliderShape::Mesh &&
+                u.shapes[0].entity == u.entity) {
+                for (JPH::AABox& m : movers) m.ExpandBy(JPH::Vec3::sReplicate(kAhead));
+                cutting.push_back({&u, {nullptr, std::move(movers), shape}});
+                return;
+            }
             needed.push_back(&u);
             missingShapes(u.shapes, u.use, missing);
+        };
+        const auto inParallel = [](size_t count, const auto& make) {
+            if (count == 1) make(size_t{0});
+            else if (count > 1)
+                me::JobSystem::instance().parallelFor(count, 1, [&](size_t begin, size_t end, unsigned) {
+                    for (size_t i = begin; i < end; ++i) make(i);
+                });
+        };
+        for (const Unmade& u : unmade) look(u, nullptr);
+        for (const Unmade& u : partial) look(u, &bodies.at(u.entity));
+        inParallel(cutting.size(), [&](size_t i) { cutting[i].result = cutMeshShape(cutting[i].body->shapes[0], cutting[i].cut.boxes, cutting[i].cut.shape); });
+        std::vector<const Unmade*> whole;  // (bodies with a part of their shape that need all of it)
+        for (Cutting& c : cutting) {
+            const EntityId e = c.body->entity;
+            const auto there = bodies.find(e);
+            if (c.result == CutResult::Whole) {
+                (there != bodies.end() ? whole : needed).push_back(c.body);
+                missingShapes(c.body->shapes, c.body->use, missing);
+            } else if (there != bodies.end()) {
+                BodyRec& rec = there->second;
+                // (what the old part had and nothing is at any more is not needed; without triangles there it keeps its shape)
+                if (c.result == CutResult::Made) {
+                    if (rec.cutOf != c.cut.of) wakeAround(rec.id);  // (another mesh)
+                    bi().SetShape(rec.id, c.cut.shape, false, JPH::EActivation::DontActivate);
+                    rec.cut = std::move(c.cut.boxes);
+                    rec.cutOf = c.cut.of;
+                } else if (rec.cutOf == c.cut.of) {
+                    rec.cut.insert(rec.cut.end(), c.cut.boxes.begin(), c.cut.boxes.end());
+                }
+            } else if (c.result == CutResult::Made) {
+                needed.push_back(c.body);
+                cuts.emplace(e, std::move(c.cut));
+            } else {
+                ShapesLoading& w = waitingNow[e];
+                if (w.nothingOf != c.cut.of) w.nothingIn.clear();
+                w.nothingOf = c.cut.of;
+                w.nothingIn.insert(w.nothingIn.end(), c.cut.boxes.begin(), c.cut.boxes.end());
+            }
         }
-        if (missing.size() == 1) missing[0].load();
-        else if (!missing.empty())
-            me::JobSystem::instance().parallelFor(missing.size(), 1, [&](size_t begin, size_t end, unsigned) {
-                for (size_t i = begin; i < end; ++i) missing[i].load();
-            });
+        inParallel(missing.size(), [&](size_t i) { missing[i].load(); });
+        for (const Unmade* u : whole) syncShape(u->entity, bodies.at(u->entity), u->shapes, u->use, nullptr, u->shown.scale);
         return needed;
     }
 
@@ -634,7 +712,24 @@ struct JoltPhysicsWorld::Impl {
         uint64_t shapeKey = 0, placeKey = 0;
         shapeKeys(shapes, use, shapeKey, placeKey);
         if (rec.shapeKey == shapeKey && rec.placeKey == placeKey) return;
-        if (rec.shapeKey != shapeKey && !loaded(e, shapes, use)) return;  // (the old shape until the new one is there)
+        if (rec.shapeKey != shapeKey && !loaded(e, shapes, use)) {  // (the old shape until the new one is there)
+            if (!rec.cut.empty()) {
+                Transform at;
+                at.position = rec.position;
+                at.rotation = rec.rotation;
+                partial.push_back({e, nullptr, at, shapes, use});
+            }
+            return;
+        }
+        if (!rec.cut.empty()) {
+            rec.cut.clear();
+            if (rec.cutOf == shapeKey) {  // the rest of the same mesh: what is on it stays on it
+                rec.shapeKey = shapeKey;
+                rec.placeKey = placeKey;
+                bi().SetShape(rec.id, compoundShape(shapes, use), false, JPH::EActivation::DontActivate);
+                return;
+            }
+        }
         const bool dynamic = rec.motion == JPH::EMotionType::Dynamic;
         const JPH::EActivation wake = dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
         const bool onlyMoved = rec.shapeKey == shapeKey && shapes.size() > 1;
@@ -691,10 +786,15 @@ struct JoltPhysicsWorld::Impl {
         const uint64_t mass = dynamic ? physics::massKey(*rb) : 0, tuning = physics::tuningKey(rb, values);
         if (rb && role == Role::Server) contacts.setReporting(e, rb->reportContacts != 0);
         auto it = bodies.find(e);
+        const Cut* cut = nullptr;  // the part of its mesh that something needs now
         if (!characterProxy && (it == bodies.end() || it->second.key != key) && !loaded(e, shapes, use)) {
-            if (it == bodies.end()) return false;
-            it->second.seen = true;  // (as it was until the new one is there)
-            return true;
+            if (it != bodies.end()) {
+                it->second.seen = true;  // (as it was until the new one is there)
+                return true;
+            }
+            const auto made = cuts.find(e);
+            if (made == cuts.end()) return false;
+            cut = &made->second;
         }
         if (it != bodies.end() && it->second.key != key) {  // motion, layer, ... edited: rebuild
             if (rb && it->second.motion == JPH::EMotionType::Dynamic && !dynamic) rb->angularVelocity = {};  // (not to spin on when it is let go)
@@ -705,7 +805,7 @@ struct JoltPhysicsWorld::Impl {
 
         const JPH::Quat rotation = toJ(t.rotation);
         if (it == bodies.end()) {
-            JoltShape shape = characterProxy ? characterShape(cc->radius, cc->height) : compoundShape(shapes, use);
+            JoltShape shape = characterProxy ? characterShape(cc->radius, cc->height) : cut ? cut->shape : compoundShape(shapes, use);
             if (dynamic) shape = physics::withCenterOfMass(shape, *rb, t.scale);
             JPH::BodyCreationSettings s(shape, toJR(t.position), rotation, motion,
                                         Layers::encode(characterProxy ? cc->layer : layer, motion != JPH::EMotionType::Static));
@@ -730,7 +830,12 @@ struct JoltPhysicsWorld::Impl {
             BodyRec rec;
             rec.id = body->GetID();
             rec.key = key;
-            if (!characterProxy) shapeKeys(shapes, use, rec.shapeKey, rec.placeKey);
+            if (cut) {
+                rec.cut = cut->boxes;
+                rec.cutOf = cut->of;
+            } else if (!characterProxy) {
+                shapeKeys(shapes, use, rec.shapeKey, rec.placeKey);
+            }
             rec.motion = motion;
             rec.lockRotation = rb && rb->lockRotation;
             rec.position = t.position;
@@ -1926,6 +2031,8 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     im.collectParts(world, ids);
     im.jointContacts.ignored.clear();
     im.unmade.clear();
+    im.partial.clear();
+    im.cuts.clear();
     im.waitingNow.clear();
     im.seams.clear();
     // `own`: the entity's own Collider (null: a body made of parts only).

@@ -119,8 +119,8 @@ Making the shape of a large mesh takes milliseconds, and the tick that first see
 World.Add(piece, Collider.FromMesh(ground) with { Background = 1 });
 ```
 
-- Where a character or a moving body is right at the shape (about 2 m, more when it is fast), the tick still waits, so nothing falls through ground that appears under it.
-- Until the body is there, nothing collides with it and queries (`Raycast`, `Overlap`, ...) do not find it. Usually that is a tick or two; add geometry before anybody can shoot at it.
+- Nothing falls through ground that appears under it. Where a character or a moving body is right at the shape (about 2 m, more when it is fast), the triangles around it are there in the same tick, which takes a fraction of a millisecond, and the rest of the mesh follows. Small meshes, convex hulls and bodies of [several colliders](#several-colliders-on-one-body) come as a whole; for those the tick waits.
+- Until the body is there, nothing else collides with it and queries (`Raycast`, `Overlap`, ...) do not find it, or only the part around what moves. Usually that is a tick or two; add geometry before anybody can shoot at it.
 - A dynamic body waits in place until its shape is ready. A body whose `Mesh` changes keeps the old shape until the new one is there. A zone reports nothing before its shape is ready.
 - `Background` counts for the whole body when [several colliders](#several-colliders-on-one-body) make it.
 

@@ -70,6 +70,9 @@ struct ShapesLoading {
     std::vector<AssetRef<HullShapeAsset>> hulls;
     std::vector<AssetRef<MeshBoundsAsset>> bounds;
     int syncs = 0;  // how often the body was looked at and not ready
+    // Where its mesh was found to have no triangles (cutMeshShape), of the shape with this key: not looked at again.
+    std::vector<JPH::AABox> nothingIn;
+    uint64_t nothingOf = 0;
 };
 
 // True when compoundShape(parts, use) has nothing to wait for (also when no part is to be made in the background). False: what
@@ -85,6 +88,12 @@ struct MissingShape {
     bool operator==(const MissingShape&) const = default;
 };
 void missingShapes(const std::vector<ColliderPart>& parts, ShapeUse use, std::vector<MissingShape>& out);
+
+// The part of a mesh collider that lies in some boxes (in the body's space): its triangles there and nothing else, exactly as
+// in the whole shape. Made in a fraction of the time, for something that needs the ground under it now while the whole
+// shape is made in the background. Whole: the mesh is so small that a part saves nothing, or its file cannot be read.
+enum class CutResult { Made, Nothing, Whole };
+CutResult cutMeshShape(const ColliderPart& part, const std::vector<JPH::AABox>& boxes, JoltShape& out);
 
 // What a shape is made from, as a number: another one means another shape. Not the fields that change in place (ignore, ...).
 // A collider of a mesh that game code has not made yet, or has removed (me/assets/RuntimeMeshes.h): it collides with nothing.

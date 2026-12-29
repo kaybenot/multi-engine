@@ -63,6 +63,8 @@ struct AssetManager::Impl {
     std::atomic<int> loading{0};
     std::mutex idleMutex;
     std::condition_variable idle;
+    std::mutex settledMutex;
+    std::condition_variable settled;  // an asset is no longer Loading
     std::atomic<uint64_t> loads{0}, reloads{0};
     std::atomic<uint64_t> trimClock{1};
     std::atomic<uint64_t> useTick{1};
@@ -72,6 +74,20 @@ struct AssetManager::Impl {
     // fileChanged(): when each file was last looked at
     std::mutex watchMutex;
     std::unordered_map<std::string, double> watched;
+
+    // Returns when a load that another thread does has ended. (Woken by it: a sleep of a fraction of a millisecond takes
+    // whole ones on Windows.)
+    void settle(const detail::AssetSlot& slot) {
+        std::unique_lock lock(settledMutex);
+        settled.wait(lock, [&] { return slot.state.load(std::memory_order_acquire) != AssetState::Loading; });
+    }
+    void setState(detail::AssetSlot& slot, AssetState state) {
+        {
+            std::lock_guard lock(settledMutex);
+            slot.state.store(state, std::memory_order_release);
+        }
+        settled.notify_all();
+    }
 
     Type& type(std::type_index index) {  // (exclusive lock held)
         auto& entry = types[index];
@@ -227,7 +243,7 @@ void AssetManager::read(const std::shared_ptr<detail::AssetSlot>& slot, const Lo
         usable = slot->value != nullptr;
     }
     slot->version.store(g_version.fetch_add(1, std::memory_order_acq_rel) + 1, std::memory_order_release);
-    slot->state.store(usable ? AssetState::Ready : AssetState::Failed, std::memory_order_release);
+    impl_->setState(*slot, usable ? AssetState::Ready : AssetState::Failed);
     slot->reloading.store(false, std::memory_order_release);
     (reload ? impl_->reloads : impl_->loads).fetch_add(1, std::memory_order_relaxed);
     if (!problem.empty()) logWarn("{}: {}", loader.label, problem);
@@ -303,7 +319,7 @@ std::shared_ptr<detail::AssetSlot> AssetManager::acquire(std::type_index type, A
     if (start) {
         if (wait) {
             if (slot->claimed.exchange(true, std::memory_order_acq_rel)) {  // another thread was quicker
-                while (slot->state.load(std::memory_order_acquire) == AssetState::Loading) std::this_thread::sleep_for(std::chrono::microseconds(200));
+                impl_->settle(*slot);
             } else {
                 read(slot, loader, false);
             }
@@ -330,7 +346,7 @@ std::shared_ptr<detail::AssetSlot> AssetManager::acquire(std::type_index type, A
             read(slot, loader, false);
             loaded(type);
         }
-        while (slot->state.load(std::memory_order_acquire) == AssetState::Loading) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        impl_->settle(*slot);
         if (fresh && hotReload()) {
             // it was in memory: is it still what the file says?
             {
@@ -422,7 +438,7 @@ void AssetManager::putValue(std::type_index type, AssetId id, std::shared_ptr<vo
         slot->error.clear();
     }
     slot->version.store(g_version.fetch_add(1, std::memory_order_acq_rel) + 1, std::memory_order_release);
-    slot->state.store(AssetState::Ready, std::memory_order_release);
+    impl_->setState(*slot, AssetState::Ready);
     slot->lastUsed.store(impl_->trimClock.load(std::memory_order_relaxed), std::memory_order_relaxed);
     slot->lastTick.store(impl_->useTick.load(std::memory_order_relaxed), std::memory_order_relaxed);
 }
