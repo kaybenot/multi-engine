@@ -601,6 +601,9 @@ void testTurns(Device& d) {
     };
     for (const double end = now() + 60; now() < end && (frames < 10 || lightProbeFieldWaits(w) != 0);) frame();
     CHECK(lightProbeFieldWaits(w) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(3300));  // a game that stood still (minimized) has its light when it goes on
+    for (int i = 0; i < 3; ++i) frame();
+    CHECK(lightProbeFieldWaits(w) == 0);
     for (const double end = now() + 3; now() < end;) frame();
     std::fill(times.begin(), times.end(), 0);
     w.get<Transform>(sun)->rotation = quatFromYawPitchRoll(0.8f, -0.7f, 0);
