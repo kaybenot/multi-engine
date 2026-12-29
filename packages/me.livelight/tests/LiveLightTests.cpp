@@ -1124,6 +1124,133 @@ void testCabin(Stage& s, bool night) {
     }
 }
 
+// The pixel a point of the world is seen in, or -1.
+int pixelOf(const SceneView& view, Vec3 at) {
+    const Mat4 toClip = view.projection * view.view;
+    const float c[4] = {at.x, at.y, at.z, 1.0f};
+    float clip[4] = {};
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column) clip[column] += c[row] * toClip.m[row][column];
+    const float x = (clip[0] / clip[3] * 0.5f + 0.5f) * W, y = (clip[1] / clip[3] * 0.5f + 0.5f) * H;
+    return clip[3] > 0.0f && x >= 0 && y >= 0 && x < W && y < H ? static_cast<int>(y) * static_cast<int>(W) + static_cast<int>(x) : -1;
+}
+
+// A ledge on a wall, seen from below: its narrow side is four pixels wide, and half of its length lies between the texels of the light. It has
+// to be lit evenly, and about as it really is: neither black, as if its light came from behind, nor dashed.
+void testLedge(Stage& s) {
+    std::printf("a ledge on a wall\n");
+    Scene scene;
+    scene.sun = scene.sky = false;
+    scene.lampAt = {-3.0f, 1.0f, -3.0f};
+    scene.boxes = {{{-20, -1, -6}, {20, 0, 20}}, {{-20, 0, -7}, {20, 5, -6}}, {{-20, 3.0f, -6}, {20, 3.1f, -5.9f}}};
+    const auto items = scene.drawn();
+    SceneView view = Stage::look({3.0f, 1.6f, 1.0f}, {-2.0f, 3.0f, -6.0f});
+    view.fovY = 0.12f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    scene.light(view.lighting);
+    view.environment.exposure.fixedEV -= 2.0f;
+    s.gain = 4.0f;
+    const auto truth = truthOf(s, scene, view, 1, 256);
+    for (int f = 0; f < g_frames * 2; ++f) s.render(view, items, f == 0);
+    const Picture p = s.read();
+    s.save("ledge", p);
+    Picture t(p.size());
+    for (const auto& [pixel, light] : truth) t[pixel] = light;
+    s.save("ledge_path_traced", t);
+    s.gain = 1.0f;
+    std::vector<float> off;
+    for (int i = 0; i <= 600; ++i) {
+        const int at = pixelOf(view, {-6.0f + 7.0f * static_cast<float>(i) / 600.0f, 3.0f, -5.95f});
+        if (at >= 0) off.push_back(std::log2(std::max(luminance(p[static_cast<size_t>(at)]), 1e-4f) / std::max(luminance(t[static_cast<size_t>(at)]), 1e-4f)));
+    }
+    std::sort(off.begin(), off.end());
+    CHECK(off.size() > 50);
+    if (off.size() <= 50) return;
+    const float low = off[off.size() / 20], middle = off[off.size() / 2], high = off[off.size() * 19 / 20];
+    std::printf("  its lower side against the truth, in stops: %.2f, the darkest twentieth %.2f, the brightest %.2f\n", static_cast<double>(middle), static_cast<double>(low), static_cast<double>(high));
+    if (g_way != Way::Screen) CHECK(low > -0.45f && high < 0.45f);  // (-0.9 where a texel of its own is missing. Screen space misses the ground that is not in the picture)
+}
+
+// A car creeps past houses at night, seen from its seat, away from what its headlights light. Light is even along a kerb: texels
+// at an edge that take neither of its sides for theirs are dark dots there, and the history draws them out into streaks beside a car.
+void testHeadlights(Stage& s) {
+    std::printf("a street beside a car's headlights\n");
+    constexpr float kSpeed = 3.0f;  // m/s, along -z
+    Scene street;
+    street.sun = street.lamp = false;
+    street.boxes = {{{-60, -1, -160}, {60, 0, 40}, {0.2f, 0.2f, 0.2f}}, {{3.0f, 0, -160}, {5.0f, 0.15f, 40}, {0.35f, 0.33f, 0.3f}}};  // the road, a pavement
+    for (int i = 0; i < 9; ++i) {
+        const float z = 8.0f - 14.0f * static_cast<float>(i);
+        street.boxes.push_back({{5, 0, z - 12}, {12, 4, z}, {0.7f, 0.65f, 0.5f}});
+        street.boxes.push_back({{4.9f, 0, z - 12}, {5, 0.5f, z}, {0.2f, 0.2f, 0.2f}});  // its darker foot
+        street.boxes.push_back({{4.6f, 0.15f, z - 6}, {5, 0.4f, z - 4}, {0.5f, 0.5f, 0.5f}});  // a step
+        street.boxes.push_back({{-13, 0, z - 9}, {-6, 4, z}, {0.5f, 0.2f, 0.15f}});
+    }
+    const auto items = street.drawn();
+    const auto view = [&](float z) {
+        SceneView v = Stage::look({-0.35f, 1.2f, z}, {4.0f, 0.3f, z - 6.0f});
+        v.fovY = 0.45f;  // (close: the picture is small, and a texel of the light is eight of its pixels)
+        v.projection = perspective(v.fovY, static_cast<float>(W) / static_cast<float>(H), v.nearPlane, v.farPlane);
+        street.light(v.lighting);
+        v.lighting.ambientIntensity = 0.02f;
+        v.environment.exposure.fixedEV = 0.0f;
+        for (int side = 0; side < 2; ++side) {
+            SceneLight l;
+            l.id = 300 + static_cast<uint32_t>(side);
+            l.type = LightType::Spot;
+            l.position = {side ? 0.6f : -0.6f, 0.7f, z - 2.0f};
+            l.direction = normalize(Vec3{0.03f, -0.07f, -1.0f});
+            l.right = normalize(cross(l.direction, Vec3{0, 1, 0}));
+            l.up = cross(l.right, l.direction);
+            l.color[0] = 1.0f, l.color[1] = 0.9f, l.color[2] = 0.7f;
+            l.intensity = 6000.0f;
+            l.range = 60.0f;
+            l.innerAngle = 0.25f;
+            l.outerAngle = 0.6f;
+            l.castShadows = true;
+            v.lighting.lights.push_back(l);
+        }
+        return v;
+    };
+    const auto at = [&](int frame) { return -kSpeed * static_cast<float>(frame) / 60.0f; };
+    const auto frame = [&](float z, bool cut) {
+        SceneView v = view(z);
+        s.render(v, items, cut);
+    };
+    for (int f = 0; f < g_frames; ++f) frame(at(0), f == 0);
+    const Picture stood = s.read();
+    constexpr int kFrames = 120;
+    for (int f = 1; f <= kFrames; ++f) frame(at(f), false);
+    const Picture drove = s.read();
+    s.save("headlights_stood", stood);
+    s.save("headlights_drove", drove);
+    // the light along a line down the street: how far the darkest fiftieth of it lies below what is around it, in stops
+    const auto dark = [&](const Picture& p, float z, float x, float y) {
+        const SceneView v = view(z);
+        std::vector<float> light;
+        for (float ahead = 3.0f; ahead < 9.0f; ahead *= 1.003f)
+            if (const int pixel = pixelOf(v, {x, y, z - ahead}); pixel >= 0) light.push_back(luminance(p[static_cast<size_t>(pixel)]));
+        std::vector<float> stops;
+        const auto reach = static_cast<std::ptrdiff_t>(light.size() / 8);
+        for (std::ptrdiff_t i = reach; i + reach < static_cast<std::ptrdiff_t>(light.size()); ++i) {
+            std::vector<float> around(light.begin() + i - reach, light.begin() + i + reach + 1);
+            std::nth_element(around.begin(), around.begin() + reach, around.end());
+            stops.push_back(std::log2(std::max(light[static_cast<size_t>(i)], 1e-6f) / std::max(around[static_cast<size_t>(reach)], 1e-6f)));
+        }
+        std::sort(stops.begin(), stops.end());
+        return stops.empty() ? -99.0f : stops[stops.size() / 50];
+    };
+    float worst = 0.0f;
+    for (const bool driving : {false, true}) {
+        const Picture& p = driving ? drove : stood;
+        const float z = at(driving ? kFrames : 0);
+        const float top = dark(p, z, 3.1f, 0.15f), side = dark(p, z, 3.0f, 0.09f);
+        std::printf("  %-8s darkest places, in stops: a pavement at its kerb %.2f, the kerb %.2f\n", driving ? "driving" : "standing", static_cast<double>(top), static_cast<double>(side));
+        worst = std::min({worst, top, side});
+    }
+    CHECK(worst > -0.25f);  // (-0.4 to -0.5 at the lowest quality when they were there)
+}
+
 // A camera that turns around fast: what comes into view was not on the screen before, and is lit at once.
 void testTurn(Stage& s) {
     std::printf("a camera that turns fast\n");
@@ -1316,6 +1443,8 @@ int testGpu(ContextSettings context, const std::string& picture, const std::stri
             if (wanted("moving")) testMoving(s);
             if (wanted("carried lamp")) testLamp(s);
             if (wanted("turn")) testTurn(s);
+            if (wanted("ledge")) testLedge(s);
+            if (wanted("headlights")) testHeadlights(s);
             if (wanted("cabin day")) testCabin(s, false);
             if (wanted("cabin night")) testCabin(s, true);
             if (wanted("ground")) testGround(s);

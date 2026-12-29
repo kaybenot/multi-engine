@@ -1136,7 +1136,7 @@ float3 liveDepthNormal(int2 p, float3 positionView)
 // one woven cloth would be split over patches of every direction, each of them another light.
 float3 livePixelNormal(int2 p, float3 positionView)
 {
-    const float3 plane = liveDepthNormal(p, positionView);
+    const float3 plane = meScreenDrawnPlane(depthPyramid, normalsMap, p, positionView, lp.uvToView, lp.full, meInvViewMatrix());
     const float spacing = max(lp.trace.w, 2.0) * 0.5;
     float3 sum = 0.0;
     for (int i = 0; i < 16; ++i)
@@ -1149,7 +1149,9 @@ float3 livePixelNormal(int2 p, float3 positionView)
             continue;
         const float3 there = meScreenViewPosition((float2(q) + 0.5) * lp.full.zw, depthPyramid.Load(int3(q, 0)).r, lp.uvToView);
         const float off = abs(dot(plane, mul(meInvViewMatrix(), float4(there - positionView, 0.0)).xyz));
-        sum += normalize(n.xyz * 2.0 - 1.0) * exp(-off / max(abs(positionView.z), 1e-3) * 200.0);
+        // (not from around a corner, as in meScreenSurfaceNormal: the patch of a place beside an edge lay halfway between the two sides)
+        const float3 its = normalize(n.xyz * 2.0 - 1.0);
+        sum += its * (exp(-off / max(abs(positionView.z), 1e-3) * 200.0) * smoothstep(0.1, 0.6, dot(plane, its)));
     }
     return dot(sum, sum) > 1e-4 ? normalize(sum) : plane;
 }

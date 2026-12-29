@@ -716,3 +716,26 @@ What a texel knows of its light is a brightness and a direction (harmonics of th
 A probe that is new or saw its light change has a turn in every frame for a cycle (section 29). A car that drives at night past the lamps of a town changes the light of nearly all 12 thousand: the rays took 10 ms instead of 1 for a dozen frames, and a frame 20 ms (a game on the RTX 3070). Now a quarter of all probes may have such an extra turn in a frame, and where more want one they have it one after another. How many want one each group finds out by itself, from 64 probes picked at random: nothing is counted or read back. A probe that knows nothing at all does not wait.
 
 The same drive with it, twice 8 s at 1440p: the longest rays 1.8 to 2.5 ms (4.1 to 8.9), the longest frame of the card 13.6 to 16.2 ms (15.7 to 19.6), 4 of 940 frames over 14 ms (22 of 934). The first numbers include the rays of the patches, which run beside them now.
+
+## 35. A texel at an edge takes one of its sides
+
+Driving slowly past houses at night, dark spots and streaks trailed over the pavement as soon as the headlights had left it; at rest the same edges had jagged black lines. All three methods showed it (the ray traced light and the surface cache go through the same passes), the most at an eighth of the resolution, where the texels are largest.
+
+A texel of the light stands for one surface, and its normal says which (`meScreenSurfaceNormal`). At an edge that normal lay halfway between the two sides:
+
+- **The plane came from both sides.** It is made of the pixel's neighbors to the side and above or below, of each pair the one nearer in depth. A floor seen at a grazing angle goes away faster than the kerb below it: the nearer neighbor is the one around the corner. A neighbor whose drawn normal is another one now counts only when both do (`meScreenDrawnPlane`), and the plane is blended with the normal drawn at the pixel, as three depths side by side are too coarse to say more.
+- **An edge was taken for leaves.** Where hardly anything lies in the plane, the texel gets the mean of all normals around it. Leaves face all ways; what is beside an edge faces one way, and then the texel keeps its own.
+
+Light asked for a direction between a wall and the ground comes from behind both: a dark dot. In motion the history carried each dot along, a streak. The patches of the surface cache found theirs with a normal made the same way (`livePixelNormal`), without even leaving out what is around the corner.
+
+What is narrower than a texel, like the lower side of a ledge or a window's frame, may have none that faces its way. The light of those around it, turned to its side, comes from behind as well, and every such edge had a black line. It gets as much light as they do now, from the front (`meSsgiSample`).
+
+That alone made ledges dashed on a lit wall (seen on an RTX 3070, not in the tests before): where a texel happens to lie on the ledge it knows the ledge's own light, which was right against the path tracer, and between those the wall's light took over, 0.8 stops darker. So a pixel none of whose four texels faces its way first looks along both directions of the grid, up to four texels, for some that do, near in depth. Only those pixels pay for it. The lower side of such a ledge at the lowest quality of the surface cache, in stops against the path tracer (`livelight_tests --only ledge`; the darkest twentieth, the middle, the brightest twentieth): -0.87, -0.78, -0.68 before all this, evenly too dark; -0.88, -0.16, -0.02 dashed; -0.17, -0.08, 0.01 now. A ledge where no texel within reach lies on it stays as dark as it was, and the side of a window's frame turned away from the lamp gets about twice its light (a third of it before).
+
+On an RTX 3070 at 2560x1440, driving through a town at night, the change without the search along ledges costs 0.0 to 0.2 ms, and the search 0.1 to 0.2 ms more (the lighting pass 0.90 to 1.02 ms in the street, 1.03 to 1.25 ms from the cabin). Cornices are even there with the surface cache; with ray traced light a dark line under them still has a few brighter gaps.
+
+In stops below the light around them, the darkest places along a kerb at the lowest quality of the surface cache (`livelight_tests --only headlights`): -0.39 to -0.16 at rest, -0.46 to -0.10 while driving.
+
+Two leaves in a row can look like an edge, so leaves are a little less calm than before: along the path of leaves of `gi_motion` a tenth of them flicker by more than 10.2 % with SSGI at *Medium* (9.3 before) and 27 % with the surface cache at its lowest quality (24 before), at *Medium* by 7.0 % as before. Cloth did not change.
+
+Two things stay, and are the price of averages, not faults. Walls that a beam has just left go dark over a second or two, and the light an object kept from a wall comes back over some seconds when it has gone: a change that is smaller than the noise of the rays is followed slowly, or every wall would flicker. And what is see-through, like rain, writes neither depth nor motion: TAA takes it for a part of what is behind it and smears it a little.

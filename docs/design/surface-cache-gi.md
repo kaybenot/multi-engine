@@ -386,3 +386,5 @@ In about one of eight runs along the arcade ([in motion](gi-in-motion.md)), a pi
 ### Light from behind
 
 While the camera turned, the shaded sides of pillars and columns went black in a band beside the lit side: 30 pixels wide at 1440p on *Medium*, 50 to 60 at an eighth of the resolution. A thin black line stood there at rest as well. This is as old as the passes of screen-space GI that the surface cache uses ([ssgi.md, section 33](ssgi.md#33-light-carried-around-a-corner)), the lower resolution only made it wider. The patches mix their light with those around them in the same way, and turn it the same way now.
+
+A last cause of black lines and dots at edges, which a moving camera drew out into streaks, was the normal of the texels there: [ssgi.md, section 35](ssgi.md#35-a-texel-at-an-edge-takes-one-of-its-sides).
