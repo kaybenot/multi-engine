@@ -49,6 +49,29 @@ float3 rpWorld(int2 pixel, float depth)
     float4 p = mul(rpColumns(rp.invViewProj), float4((float2(pixel) + 0.5) * rp.source.zw * 2.0 - 1.0, depth, 1.0));
     return p.xyz / p.w;
 }
+// How far the points of other pixels lie off the plane through a point: the matrix and the plane in one, so that each of them costs two dots.
+struct RpPlane
+{
+    float4 off, w;  // of a point of the depth buffer (x, y, depth, 1): off / w = its distance from the plane, 1 / w = its view depth
+    float4 seen;    // the same from a view depth instead: view depth * dot(xyz, (x, y, 1)) + w
+};
+RpPlane rpPlane(float3 p, float3 n)
+{
+    const float4x4 m = rpColumns(rp.invViewProj);
+    RpPlane plane;
+    plane.off = mul(float4(n, -dot(n, p)), m);
+    plane.w = m[3];
+    plane.seen.w = abs(plane.w.z) > 1e-12 ? plane.off.z / plane.w.z : 0.0;
+    plane.seen.xyz = plane.off.xyw - plane.seen.w * plane.w.xyw;
+    return plane;
+}
+float2 rpClip(int2 pixel) { return (float2(pixel) + 0.5) * rp.source.zw * 2.0 - 1.0; }
+float rpOff(RpPlane plane, int2 pixel, float depth)
+{
+    const float4 at = float4(rpClip(pixel), depth, 1.0);
+    return dot(plane.off, at) / dot(plane.w, at);
+}
+float rpOffSeen(RpPlane plane, int2 pixel, float viewDepth) { return viewDepth * dot(plane.seen.xyz, float3(rpClip(pixel), 1.0)) + plane.seen.w; }
 float rpLuminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 // How much a ray counts: what is many times brighter than white (a sunny wall seen from a dark room) counts for less, or the few rays that find
@@ -156,6 +179,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
         }
         const RpKernel k = rpKernel(pixel, p, n, viewDepth, alpha, seen, 0.35, 1.5, 12.0);
         const float turn = rpTurn(texel, rp.params.x), tolerance = 0.006 * viewDepth + 0.01;
+        const RpPlane plane = rpPlane(p, n);
         const int count = int(rp.params1.y);
         for (int i = 0; i < count; ++i)
         {
@@ -166,7 +190,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
             const float4 m = normals.Load(int3(q, 0));
             if (m.a <= 1.0)
                 continue;
-            const float off = dot(rpWorld(q, depthTexture.Load(int3(q, 0)).r) - p, n) / tolerance;
+            const float off = rpOff(plane, q, depthTexture.Load(int3(q, 0)).r) / tolerance;
             const float4 hit = rays.Load(int3(t, 0)), found = rpRay(hit, alpha);
             const float w = exp(-off * off) * saturate(dot(normalize(m.xyz * 2.0 - 1.0), n) * 2.0 - 0.6) * rpWeight(found);
             sum += found * w;
@@ -264,6 +288,7 @@ void csReflectionsFilter(uint3 id : SV_DispatchThreadID)
     const float3 n = normalize(normal.xyz * 2.0 - 1.0), p = rpWorld(pixel, depthTexture.Load(int3(pixel, 0)).r);
     const RpKernel k = rpKernel(pixel, p, n, state.y, alpha, state.w, 0.5, 1.0, 20.0);
     const float turn = rpTurn(texel, 0.0), tolerance = 0.006 * state.y + 0.01;
+    const RpPlane plane = rpPlane(p, n);
     float weights = 1.0;
     float4 sum = float4(own.rgb * state.z, state.z);
     const int count = int(rp.params1.w);
@@ -277,7 +302,8 @@ void csReflectionsFilter(uint3 id : SV_DispatchThreadID)
         const float4 m = normals.Load(int3(q, 0));
         if (light.w > -1.5 || abs(m.a - normal.a) > 0.15)
             continue;
-        const float confidence = motion.Load(int3(t, 0)).z, off = dot(rpWorld(q, depthTexture.Load(int3(q, 0)).r) - p, n) / tolerance;
+        const float4 other = motion.Load(int3(t, 0));  // (its view depth is kept there: the depth buffer need not be read again)
+        const float confidence = other.z, off = rpOffSeen(plane, q, other.y) / tolerance;
         const float w = exp(-off * off) * saturate(dot(normalize(m.xyz * 2.0 - 1.0), n) * 2.0 - 0.6) * (1.0 - 0.6 * (float(i) + 0.7) / float(count));
         sum += float4(light.rgb * confidence, confidence) * w;
         weights += w;

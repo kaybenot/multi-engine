@@ -103,8 +103,8 @@ The Road at night, in front of a bar with neon signs (2026-12-29). In Forward th
 |---|---:|---:|---:|
 | Low | 1/4 | 24 | 5, 8 |
 | Medium | 1/2 | 24 | 8, 8 |
-| High (default) | 1/2 | 48 | 8, 12 |
-| Ultra | 1 | 64 | 8, 12 |
+| High (default) | 1/2 | 48, rough surfaces 32 | 8, 12 |
+| Ultra | 1 | 64, rough surfaces 43 | 8, 12 |
 
 The presets Low, Medium and Ultra take the level of their name.
 

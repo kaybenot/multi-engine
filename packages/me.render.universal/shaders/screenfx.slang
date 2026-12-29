@@ -289,9 +289,11 @@ bool fxReflects(float2 uv)
 // The view depth (m) of the depth buffer at a uv (the texel's center), and whether it is the sky.
 float fxViewDepth(float2 uv, out bool sky)
 {
-    float d = fxDepth(uv);
+    const float d = fxDepth(uv);
     sky = meDepthIsFar(d);
-    return mul(fxColumns(fx.viewProj), float4(fxWorld(uv, d), 1.0)).w;
+    // (the last row of the inverse gives one over it: a ray asks for this at every step, so not the whole way to the world and back)
+    const float2 at = (floor(clamp(uv, 0.0, 0.9999) * fx.source.xy) + 0.5) * fx.source.zw * 2.0 - 1.0;
+    return 1.0 / dot(float4(fx.invViewProj[0].w, fx.invViewProj[1].w, fx.invViewProj[2].w, fx.invViewProj[3].w), float4(at, d, 1.0));
 }
 
 // The view depth last frame's image has at a uv (its alpha).
@@ -390,7 +392,9 @@ void csSSR(uint3 id : SV_DispatchThreadID)
         outImage.Store(id.xy, 0);
         return;
     }
-    int steps = clamp(int(lengthPx * 0.25), 8, int(fx.params1.w));
+    // (many rays are averaged where the cone is wide: a third fewer steps find the same light there, a hundredth of it apart)
+    const float most = lerp(fx.params1.w, max(fx.params1.w * 0.667, min(fx.params1.w, 24.0)), saturate((alpha - 0.03) / 0.07));
+    int steps = clamp(int(lengthPx * 0.25), 8, int(most + 0.5));
     float tStart = min(1.5 / lengthPx, 0.5);  // past the pixel itself
     float jitter = fxNoise(float2(id.xy) + fx.params1.x * 5.588238);  // (another one every frame: an upscaler keeps what stays)
     float thickness = fx.params0.y;
