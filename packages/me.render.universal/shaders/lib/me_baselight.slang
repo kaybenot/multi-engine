@@ -209,6 +209,21 @@ struct MEBasePlace
     bool mapped;  // its light is in the lightmaps
 #endif
 };
+// Without the probes' answer.
+MEBasePlace meUnknownPlace(MEBaseLight b)
+{
+    MEBasePlace place;
+    place.light = b;
+#if ME_OBJECT_LIGHT
+    place.mapped = false;
+    place.map.light = place.map.bend = 0.0;
+    place.map.open = 0.0;
+    place.map.occlusion = false;
+#endif
+    place.probes.l0 = place.probes.l1x = place.probes.l1y = place.probes.l1z = 0.0;
+    place.probes.weight = 0.0;
+    return place;
+}
 // `side`: 1: the camera sees it, there is free air towards it; 0: a place that a ray met; -1: the other side of something thin that
 // the camera sees (what shines through it), the free air is away from the camera.
 MEBasePlace meBasePlace(MEBaseLight b, float3 positionWS, float3 normalWS, float side = 1.0)

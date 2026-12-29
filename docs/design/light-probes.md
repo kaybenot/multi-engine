@@ -101,7 +101,37 @@ The scene comes from `collectBakeScene`, the sky from what the renderer drew las
 - **Screen-space GI** brings the near surroundings with their occlusion; the probes fill the directions the screen says nothing about, in place of the sky. No light counts twice.
 - **Lights by mode**: *Baked* lights are in the probes entirely, *Mixed* ones with what surfaces reflect of them, *Live* ones not at all.
 
-## 8. Not covered
+## 8. Asked once for the screen
+
+Asking is dear where something stands between the probes of a cell: a pixel there reads up to eight visibility maps. On an RTX 3070 at 1440p the tech demo's probes cost 2.4 to 3.5 ms with the deferred path and 8 to 13 ms with Forward+, 60 % of it for that test; what they hold is read in 0.2 to 0.5 ms. Forward+ asked for every layer of every curtain, the deferred path for every pixel.
+
+So a compute pass (*Light Probes*, `probescreen.slang`, `ProbeScreen.cpp`) asks after the prepass or the G-buffer, once or twice for every block of 2 x 2 pixels, and surfaces only read what it was told:
+
+- It stores the answer itself (the light and its direction, the weight), not a finished color: each pixel still evaluates it for its own normal, so normal maps stay sharp.
+- The first question is that of the block's first pixel, with its place and the normal of its shape. The second is asked where another pixel of the block lies on another surface (the edge of something), and where the blocks beside it were told clearly different things (the end of a volume, a wall's foot): then by its last pixel, so that hard borders stay within a pixel of where they were.
+- A pixel takes the answer whose plane and normal fit it best. Only what is not in the prepass asks the probes itself.
+- Not covered: transparent surfaces and hair-thin things that are not in the prepass, light from behind leaves, objects with a record of their own (they never ask), the Compat tier, and views with screen-space GI, whose own passes ask at their own resolution.
+
+**No pixel of a surface may ask.** The first version let pixels at edges, and those between different answers, ask the probes themselves, and mixed up to four answers for the others. The picture was nearly exact (0.0052 off on average, 0.09 % of the pixels by more than 10 of 255), and on the RTX 3070 it saved nothing: one to twenty pixels in a hundred asked, but the card shades them in groups that wait for each other, and in a courtyard with a tree almost half of the groups had one that did. Taking the walls out of those questions was fast and let light through walls.
+
+`lightprobes_tests --gpu` compares the drawn house with the CPU's answers for every pixel: 0.0061 off on average with the pass, 0.0051 without; 0.33 % of the pixels differ by more than 10 of 255, nearly all where the light changes hard, by a pixel. In the tech demo by day single pixels of leaves and edges differ, with both paths.
+
+The weight is stored as what it lacks to 1: a half float knows nothing between 0.9995 and 1, and that much of a noon sky is grain on the walls of a dark room.
+
+Measured on the RTX 3070 at 1440p (the tech demo, High, probes as the only GI; median card time of a frame in ms, two runs each):
+
+| Place | Deferred before | with the pass | Forward+ before | with the pass |
+|---|---|---|---|---|
+| 3, noon (a tree close by) | 12.05 / 11.85 | 12.79 / 11.62 | 19.08 / 19.23 | 18.09 / 17.20 |
+| 6, noon (the courtyard) | 11.05 / 11.29 | 11.25 / 10.50 | 18.61 / 18.59 | 17.31 / 16.47 |
+| 4, night | 11.21 / 11.40 | 11.68 / 10.78 | 12.88 / 12.90 | 12.83 / 12.11 |
+| the door, noon | 6.06 / 6.17 | 6.79 / 6.00 | 6.17 / 6.21 | 6.39 / 5.91 |
+
+The first run with the pass was slower than the second everywhere, and nobody found out why. Forward+ gains 1 to 2 ms where it is dear; with the deferred path the lighting gets 0.4 to 1.4 ms cheaper and the pass costs 0.35 to 0.9 ms, so little is left. The leaves' second question (what shines through from behind) is most of what surfaces still ask: about 0.5 ms beside a tree.
+
+Tried before and dropped, at most 0.1 to 0.2 ms each: fewer reads of the brick table, skipping probes that the map hides anyway, two rows of the table packed in one.
+
+## 9. Not covered
 
 - **Pictures in reflections.** Where probes stand, `meBaseReflection` keeps the sky's reflection as far as the sky is as bright as what the probes measured from there, and fills the rest with the probes' light: a dark room no longer reflects the sky, but a mirror in it shows soft light, not the room. That is what reflection probes and screen-space reflections are for.
 - **Grass** does not shadow the bake (see light baking).

@@ -90,7 +90,8 @@ struct MEFrame
     float4 wind2;         // x = 2 pi / size of the gusts (1/m), y = how far they have come (radians)
     // light probes (me_probes.slang): [0] xyz = render space -> the table's space, w = 1 / size of a cell of the coarse grid;
     // [1] xyz = the coarse grid's corner, w = its cells (x + 256 y + 65536 z); [2] x = 1 on, y = bricks a side of the textures'
-    // layers, z = 1 / (4 y), w = 1 / depth of the light's texture; [3] x = 1 / (52 y), y = the table's row of the coarse grid's first cell
+    // layers, z = 1 / (4 y), w = 1 / depth of the light's texture; [3] x = 1 / (52 y), y = the table's row of the coarse grid's first cell,
+    // z = 1: they were asked for the screen (me_probescreen.slang; binding 21)
     float4 probes[4];
     // reflection probes (me_reflectionprobes.slang; binding 29)
     float4 reflectionProbes; // x = 1 there are some, y = from the cubes' values to pre-exposed luminance, z = their last mip; w = 1 there are decals

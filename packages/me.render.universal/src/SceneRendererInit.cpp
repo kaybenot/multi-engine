@@ -408,6 +408,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     }
     probes_ = std::make_unique<ProbeLights>();
     if (!probes_->init(context, error)) return false;
+    probes_->screen().init(context, effects_.get(), frameSetLayout_);
     clouds_ = std::make_unique<Clouds>();
     {
         std::string cloudError;

@@ -151,6 +151,7 @@ void ProbeLights::shutdown() {
     if (!device_) return;
     for (Image* i : {&table_, &light_, &visibility_}) destroyImage(*i);
     dropGrown();
+    screen_.shutdown();
     tiles_.clear();
     grids_.clear();
     targets_.clear();
