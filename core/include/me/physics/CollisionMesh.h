@@ -76,11 +76,8 @@ inline bool readCollisionMesh(const std::filesystem::path& path, CollisionMesh& 
     }
     mesh.vertices.resize(vc);
     mesh.indices.resize(ic);
-    for (Vec3& v : mesh.vertices) {
-        float f[3];
-        in.read(reinterpret_cast<char*>(f), sizeof(f));
-        v = {f[0], f[1], f[2]};
-    }
+    static_assert(sizeof(Vec3) == 3 * sizeof(float));
+    if (vc) in.read(reinterpret_cast<char*>(mesh.vertices.data()), static_cast<std::streamsize>(vc * sizeof(Vec3)));
     if (ic) in.read(reinterpret_cast<char*>(mesh.indices.data()), static_cast<std::streamsize>(ic * sizeof(uint32_t)));
     if (!in) {
         if (error) *error = path.string() + ": truncated";

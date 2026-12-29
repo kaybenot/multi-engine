@@ -107,8 +107,9 @@ public partial struct Collider : IComponent
     /// <summary>
     /// Mesh, ConvexHull: 1 = the shape is made in the background and the body comes a moment later, when it is ready. 0 (default) =
     /// the tick that first sees the collider waits for its shape: milliseconds for a large model, which players see as a hitch. For
-    /// level geometry added while the game runs. The tick still waits where a character or a moving body is right at
-    /// the shape, so nothing falls through; queries do not see the shape until it is ready (<see cref="Physics.IsLoaded"/>).
+    /// level geometry added while the game runs. Where a character or a moving body is right at the shape, the
+    /// triangles around it are there at once, so nothing falls through; queries do not see the rest until it is ready
+    /// (<see cref="Physics.IsLoaded"/>).
     /// </summary>
     /// <example>
     /// <code>

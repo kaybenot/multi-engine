@@ -24,6 +24,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/assets/RuntimeMeshes.h"
 #include "me/core/Hash.h"
@@ -53,6 +54,21 @@ bool isIdentity(const Quat& q) { return std::abs(q.x) <= 1e-6f && std::abs(q.y) 
 // (me/assets/AssetManager.h): the triangle mesh and the convex hull of a file are two of them, each made
 // when a body first needs it, and the box around its vertices is a third (ColliderShapes.h).
 
+// The triangles of a mesh; null with `error` when there are none that count.
+JPH::RefConst<JPH::Shape> trianglesOf(const CollisionMesh& mesh, std::string* error) {
+    const JPH::MeshShapeSettings settings = physics::meshSettings(mesh);
+    if (settings.mIndexedTriangles.empty()) {
+        if (error) *error = "no triangles";
+        return nullptr;
+    }
+    const JPH::ShapeSettings::ShapeResult result = settings.Create();
+    if (result.HasError()) {
+        if (error) *error = result.GetError().c_str();
+        return nullptr;
+    }
+    return result.Get();
+}
+
 // The triangles of a collision file (hull: their convex hull, for dynamic bodies).
 JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool hull, std::string* error) {
     ensureJolt();  // (a job thread may be the first to make a shape after a file changed)
@@ -62,20 +78,15 @@ JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool
         if (error) *error = file.filename().string() + " has no triangles";
         return nullptr;
     }
-    JPH::ShapeSettings::ShapeResult result;
-    if (hull) {
-        JPH::Array<JPH::Vec3> points;
-        points.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z));
-        result = JPH::ConvexHullShapeSettings(points).Create();
-    } else {
-        const JPH::MeshShapeSettings settings = physics::meshSettings(mesh);
-        if (settings.mIndexedTriangles.empty()) {
-            if (error) *error = file.filename().string() + " has no triangles";
-            return nullptr;
-        }
-        result = settings.Create();
+    if (!hull) {
+        auto shape = trianglesOf(mesh, error);
+        if (!shape && error) *error = "mesh collider of " + file.filename().string() + ": " + *error;
+        return shape;
     }
+    JPH::Array<JPH::Vec3> points;
+    points.reserve(mesh.vertices.size());
+    for (const Vec3& v : mesh.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z));
+    const JPH::ShapeSettings::ShapeResult result = JPH::ConvexHullShapeSettings(points).Create();
     if (result.HasError()) {
         if (error) *error = "mesh collider of " + file.filename().string() + ": " + result.GetError().c_str();
         return nullptr;
@@ -190,6 +201,12 @@ JPH::Vec3 safeScale(Vec3 scale) {
     return JPH::Vec3(safe(scale.x), safe(scale.y), safe(scale.z));
 }
 
+JoltShape scaledShape(JoltShape shape, JPH::Vec3 scale) {
+    if (scale.IsClose(JPH::Vec3::sReplicate(1.0f), 1e-12f)) return shape;
+    auto scaled = JPH::ScaledShapeSettings(shape, scale).Create();
+    return scaled.HasError() ? shape : scaled.Get();
+}
+
 // A shape moved and turned; the shape itself when it stays where it is.
 JoltShape placed(JoltShape shape, Vec3 position, const Quat& rotation) {
     if (isZero(position) && isIdentity(rotation)) return shape;
@@ -282,10 +299,7 @@ JoltShape colliderShape(const Collider& c, Vec3 scale, ShapeUse use) {
     ensureJolt();
     if (usesModel(c)) {  // (shared by file)
         if (const JoltShape shape = meshShape(c.mesh, wantsHull(c, use))) {
-            const JPH::Vec3 s = safeScale(scale);
-            if (s.IsClose(JPH::Vec3::sReplicate(1.0f), 1e-12f)) return shape;
-            auto scaled = JPH::ScaledShapeSettings(shape, s).Create();
-            return scaled.HasError() ? shape : scaled.Get();
+            return scaledShape(shape, safeScale(scale));
         }
         return colliderShape(Collider{}, scale, use);  // no collision file (yet): a 1 m box, like a missing mesh draws a cube
     }
@@ -296,6 +310,41 @@ JoltShape colliderShape(const Collider& c, Vec3 scale, ShapeUse use) {
     JoltShape shape = makePrimitive(c, scale, use);
     g_primitiveShapes.emplace(key, shape);
     return shape;
+}
+
+CutResult cutMeshShape(const ColliderPart& part, const std::vector<JPH::AABox>& boxes, JoltShape& out) {
+    ensureJolt();
+    constexpr size_t kSmall = 1024;  // triangles: the whole shape takes about half a millisecond
+    const uint64_t id = part.collider.mesh;
+    const AssetDatabase* assets = activeAssets();
+    CollisionMesh mesh;
+    if (!isRuntimeMesh(id) && !assets) return CutResult::Whole;
+    if (!readCollisionMesh(isRuntimeMesh(id) ? RuntimeMeshes::file(id, ".col") : assets->importedPath(id, ".col"), mesh)) return CutResult::Whole;
+    if (mesh.indices.size() / 3 <= kSmall) return CutResult::Whole;
+
+    const JPH::Vec3 scale = safeScale(part.scale);
+    CollisionMesh cut;
+    std::vector<uint32_t> at(mesh.vertices.size(), UINT32_MAX);
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+        JPH::AABox box;
+        for (size_t k = 0; k < 3; ++k) box.Encapsulate(toJ(mesh.vertices[mesh.indices[i + k]]) * scale);
+        if (std::none_of(boxes.begin(), boxes.end(), [&](const JPH::AABox& b) { return b.Overlaps(box); })) continue;
+        for (size_t k = 0; k < 3; ++k) {
+            uint32_t& to = at[mesh.indices[i + k]];
+            if (to == UINT32_MAX) {
+                to = static_cast<uint32_t>(cut.vertices.size());
+                cut.vertices.push_back(mesh.vertices[mesh.indices[i + k]]);
+            }
+            cut.indices.push_back(to);
+        }
+    }
+    if (cut.indices.empty()) return CutResult::Nothing;
+    if (cut.indices.size() * 2 > mesh.indices.size()) return CutResult::Whole;
+    std::string error;
+    const JoltShape shape = trianglesOf(cut, &error);
+    if (!shape) return CutResult::Whole;  // (says what is wrong with it)
+    out = scaledShape(shape, scale);
+    return CutResult::Made;
 }
 
 JoltShape compoundShape(const std::vector<ColliderPart>& parts, ShapeUse use) {

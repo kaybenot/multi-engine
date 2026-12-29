@@ -229,6 +229,89 @@ void testWaitsWhereNeeded() {
     }
 }
 
+// Large pieces of ground: at once there is the part around what moves, and it goes along with it until the whole is there.
+void testParts() {
+    const uint64_t large = ground(256, 128);  // 32768 triangles, one every 2 m
+    {
+        // the same roll over the ground, whole from the start and in parts: along the whole piece and past where the first part ends
+        Scene whole, parts;
+        whole.tick();  // (the events are known then)
+        parts.tick();
+        const Vec3 start{-50, 0.55f, 3}, push{25, 0, 0};
+        const uint64_t copy = ground(256, 128);
+        whole.mesh({0, 0, 0}, copy, 0);
+        const EntityId a = whole.ball(start, push);
+        const EntityId b = parts.ball(start, push);
+        parts.world.get<RigidBody>(b)->reportContacts = whole.world.get<RigidBody>(a)->reportContacts = 1;
+        int touched[2] = {}, left[2] = {};
+        const auto count = [&](World& world, int i) {
+            world.events().subscribe<CollisionStarted>([&touched, i](const CollisionStarted&) { ++touched[i]; }, "test");
+            world.events().subscribe<CollisionEnded>([&left, i](const CollisionEnded&) { ++left[i]; }, "test");
+        };
+        count(whole.world, 0);
+        count(parts.world, 1);
+        EntityId piece = kInvalidEntity;
+        float apart = 0.0f, lowest = 1.0f;
+        const auto roll = [&](int ticks) {
+            for (int i = 0; i < ticks; ++i) {
+                whole.tick();
+                parts.tick();
+                const Vec3 pa = whole.world.get<Transform>(a)->position, pb = parts.world.get<Transform>(b)->position;
+                apart = std::max(apart, std::sqrt(lengthSq(pa - pb)));
+                lowest = std::min(lowest, pb.y);
+            }
+        };
+        {
+            const BusyWorkers busy;
+            piece = parts.mesh({0, 0, 0}, large);
+            roll(1);
+            CHECK(parts.physics.bodyCount() == 2 && !collisionLoaded(large));
+            CHECK(parts.below({-54, 0, 3}) == piece);
+            CHECK(parts.below({100, 0, 3}) == kInvalidEntity);
+            roll(60);
+            CHECK(!collisionLoaded(large));
+            CHECK(parts.world.get<Transform>(b)->position.x > -20.0f);  // (past the first part)
+            CHECK(parts.below({-54, 0, 3}) == kInvalidEntity);
+        }
+        AssetManager::instance().waitIdle();
+        CHECK(collisionLoaded(large));
+        roll(60);
+        CHECK(parts.below({100, 0, 100}) == piece && parts.below({-54, 0, 3}) == piece);
+        CHECK(parts.physics.bodyCount() == 2);
+        std::printf("  a ball on parts of the ground: at most %.4f m from where the whole takes it, touched %d/%d times, left %d/%d\n", apart, touched[0], touched[1], left[0],
+                    left[1]);
+        CHECK(apart < 0.05f && lowest > 0.3f);
+        CHECK(touched[1] >= 1 && std::abs(touched[0] - touched[1]) <= 1 && std::abs(left[0] - left[1]) <= 1);
+    }
+    {  // a character stands on it, scaled and turned; something else on another part of it; nothing where there are no triangles
+        Scene s;
+        const BusyWorkers busy;
+        const uint64_t id = ground(128, 64, {400, 0, 0});  // (its triangles far from its entity)
+        const EntityId e = s.mesh({0, 0, 0}, id);
+        s.world.get<Transform>(e)->rotation = axisAngle({0, 1, 0}, 3.14159265f / 2.0f);  // x goes to -z
+        s.world.get<Transform>(e)->scale = {2, 1, 2};
+        const EntityId walker = s.character({20, 0.1f, -800});
+        const EntityId ball = s.ball({-60, 0.6f, -750});
+        const EntityId flies = s.ball({0, 0.6f, -100});  // beside the ground: falls
+        for (int i = 0; i < 30; ++i) {
+            const auto* cc = s.world.get<CharacterController>(walker);
+            s.physics.moveCharacter(walker, *cc, {}, kDt);
+            s.tick();
+        }
+        CHECK(!collisionLoaded(id));
+        CHECK(s.below({24, 0, -800}) == e && s.below({-64, 0, -750}) == e && s.below({100, 0, -700}) == kInvalidEntity);
+        CHECK(s.physics.characterState(walker).position.y > -0.2f);
+        CHECK(s.world.get<Transform>(ball)->position.y > 0.2f);
+        CHECK(s.world.get<Transform>(flies)->position.y < -2.0f);
+        // the mesh of a body that has only a part of the old one: the new one when it is there
+        const uint64_t other = ground(128, 64, {400, 1, 0});
+        s.world.get<Collider>(e)->mesh = other;
+        s.tick();
+        CHECK(!collisionLoaded(other) && s.below({24, 0, -800}) == e);
+    }
+    AssetManager::instance().waitIdle();
+}
+
 void testChanges() {
     Scene s;
     const uint64_t first = ground(20), second = ground(60), hull = ground(20);
@@ -305,6 +388,23 @@ void testTime() {
         }
     }
     std::printf("  a tick with a new mesh of 20000 triangles: at most %.2f ms, in the background %.2f ms\n", worst[0], worst[1]);
+    // under something that rolls over it
+    double under[2] = {};
+    for (uint32_t background = 0; background < 2; ++background)
+        for (int i = 0; i < kPieces; ++i) {
+            Scene s;
+            s.ball({0, 0.6f, 0}, {30, 0, 0});
+            s.tick();
+            s.mesh({0, 0, 0}, ground(400, 100), background);
+            for (int t = 0; t < 5; ++t) {
+                const auto start = std::chrono::steady_clock::now();
+                s.physics.sync(s.world, kDt);
+                under[background] = std::max(under[background], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+                s.physics.step(s.world, kDt);
+            }
+            AssetManager::instance().waitIdle();
+        }
+    std::printf("  the same under something that moves: at most %.2f ms, in the background %.2f ms\n", under[0], under[1]);
 }
 
 }  // namespace
@@ -322,6 +422,8 @@ int main() {
         std::printf("bodies come when their shapes are ready\n");
         testWaitsWhereNeeded();
         std::printf("the tick waits where something moves\n");
+        testParts();
+        std::printf("large ground comes in parts\n");
         testChanges();
         std::printf("changed meshes, dynamic bodies, zones\n");
         testPreload();
