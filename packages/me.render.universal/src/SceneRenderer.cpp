@@ -1452,8 +1452,13 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         effects_->recordContactShadows(graph_, current_, frameIndex, contact, wantContact && depth ? quality_.contactShadowSteps : 0, fxCamera,
                                        inverse(projection), view.lighting.sunDirection, depth, normals, temporal);
     };
+    // Light probes: asked once for the screen, not by every pixel and layer of the surfaces (not beside screen-space GI, whose
+    // passes ask them already and whose light has the place in the frame set)
+    ProbeScreen& probeScreen = probes_->screen();
+    probeScreen.beginView();
+    const bool wantProbes = probeScreen.ready() && !wantSSGI && probes_->frameData()[8] > 0.5f;
     lastDepthPrepass_ = false;
-    if ((wantAO || wantSSR || wantContact || wantSSGI || wantTraced) && !prepassSpirv_.empty() && anyOpaque) {
+    if ((wantAO || wantSSR || wantContact || wantSSGI || wantTraced || wantProbes) && !prepassSpirv_.empty() && anyOpaque) {
         // one sample per pixel for the effects: the target drawn into, with MSAA sample 0 of it
         const RGTexture depthTarget = msaa ? msDepth : build_.depth;
         const RGTexture normals =
@@ -1552,6 +1557,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             si.memoryReady = traced.memoryReady;
             ssgi_->record(si);
         }
+        if (wantProbes) probeScreen.record({&graph_, current_, frameIndex, build_.depth, normals, &build_.frameSet, &build_.frameOffset, readEnvironment});
         // without AO / SSR the prepass is there for contact shadows alone: the calls below then only
         // reset what those effects left from earlier frames (their passes need the flags)
         // (SSGI on: its visibility bitmask gives the ambient occlusion, GTAO does not run. A surface cache and live light know
@@ -1603,6 +1609,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (const RGTexture t = effects_->reflectionsTexture()) b.read(t);
         if (const RGTexture t = effects_->reflectionHistoryTexture()) b.read(t);
         if (const RGTexture t = effects_->contactShadowTexture()) b.read(t);
+        if (const RGTexture t = probes_->screen().texture()) b.read(t);
         if (ssgi_ && ssgi_->lightTexture()) {
             b.read(ssgi_->lightTexture());
             b.read(ssgi_->chromaTexture());
@@ -2150,6 +2157,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.wind2[1] = static_cast<float>(std::fmod(static_cast<double>(view.time) * speed / size * kTurn, kTurn));
         }
         std::memcpy(fd.probes, probes_->frameData(), sizeof(fd.probes));
+        if (probes_->screen().texture()) fd.probes[14] = 1.0f;
         if (effects_ && effects_->occlusionTexture()) {
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
@@ -2437,7 +2445,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(16, ResourceType::SampledTexture, effects_->occlusionView(current_)),
                 rhi::textureWrite(17, ResourceType::SampledTexture, effects_->reflectionsView(current_)),
                 rhi::textureWrite(20, ResourceType::SampledTexture, effects_->contactShadowView(current_)),
-                rhi::textureWrite(21, ResourceType::SampledTexture, ssgi_->lightView(current_)),
+                rhi::textureWrite(21, ResourceType::SampledTexture, probes_->screen().texture() ? probes_->screen().view(current_) : ssgi_->lightView(current_)),
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
