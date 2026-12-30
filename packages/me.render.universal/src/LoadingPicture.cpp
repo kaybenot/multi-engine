@@ -1,13 +1,11 @@
 #include "me/render/LoadingPicture.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <format>
 
 #include <imgui.h>
 
+#include "ScreenArt.h"
 #include "me/packages/Package.h"
 
 #ifdef _WIN32
@@ -58,37 +56,22 @@ std::string loadingStepText(const PackageSet* packages, const std::string& step)
 
 namespace {
 
-ImU32 faded(ImU32 color, float alpha) {
-    const uint32_t a = (color >> IM_COL32_A_SHIFT) & 0xFFu;
-    return (color & ~IM_COL32_A_MASK) | (static_cast<uint32_t>(std::lround(static_cast<float>(a) * std::clamp(alpha, 0.0f, 1.0f))) << IM_COL32_A_SHIFT);
-}
-
-// A dark picture with a line of text and a bar.
+// The engine's own picture: the game's look (Project Settings > Player > Look), what loads now and a bar.
 void drawPlain(const LoadingPicture& p) {
     const LoadingScreen& s = *p.screen;
-    const float alpha = s.alpha();
-    ImDrawList* draw = p.draw;
-    draw->AddRectFilled(ImVec2(p.x, p.y), ImVec2(p.x + p.width, p.y + p.height), faded(IM_COL32(8, 10, 14, 255), alpha));
-    auto text = [&](const std::string& t, float cx, float y, ImU32 color) {
-        if (t.empty()) return;
-        const ImVec2 size = ImGui::CalcTextSize(t.c_str());
-        draw->AddText(ImVec2(std::floor(cx - size.x * 0.5f), std::floor(y)), faded(color, alpha), t.c_str());
-    };
-    const float cx = p.x + p.width * 0.5f, cy = p.y + p.height * 0.5f, line = ImGui::GetTextLineHeight();
-    text(p.step.empty() ? loadingStepText("Loading") : p.step, cx, cy - line * 2.4f, IM_COL32(230, 230, 230, 255));
-    const float w = std::min(p.width * 0.5f, 520.0f), h = 8.0f;
-    const ImVec2 from(cx - w * 0.5f, cy - h * 0.5f), to(cx + w * 0.5f, cy + h * 0.5f);
-    draw->AddRectFilled(from, to, faded(IM_COL32(40, 44, 52, 255), alpha), h * 0.5f);
-    const ImU32 blue = faded(IM_COL32(110, 170, 255, 255), alpha);
-    if (s.progress() > 0.0f) draw->AddRectFilled(from, ImVec2(from.x + std::max(w * s.progress(), h), to.y), blue, h * 0.5f);
-    if (s.busy()) {  // nobody knows how long: a light that runs along the bar
-        const float at = static_cast<float>(std::fmod(s.time() * 0.6, 1.0)) * (w + w * 0.2f) - w * 0.2f;
-        draw->AddRectFilled(ImVec2(from.x + std::max(at, 0.0f), from.y), ImVec2(from.x + std::min(at + w * 0.2f, w), to.y),
-                            faded(IM_COL32(110, 170, 255, 120), alpha), h * 0.5f);
-    } else {
-        text(std::format("{:.0f}%", std::floor(s.progress() * 100.0f)), cx, cy + line, IM_COL32(170, 170, 170, 255));
-    }
-    text(p.note, cx, cy + line * 3.0f, IM_COL32(130, 130, 130, 255));
+    const ScreenLook& look = s.settings().look;
+    const ScreenArea area{p.draw, p.x, p.y, p.width, p.height, p.renderer, p.preview};
+    const int first = p.draw->VtxBuffer.Size;
+    drawScreenBackground(area, look, s.upFor());
+    const int content = p.draw->VtxBuffer.Size;
+    const bool picture = pictureState(p.renderer, look.picture) != PictureState::None;
+    if (picture) drawScreenPicture(area, look, s.upFor(), 0.46f);
+    ScreenBar bar{p.step.empty() ? loadingStepText("Loading") : p.step, p.note, s.easedProgress(), s.busy(), s.time()};
+    if (!picture && look.background == 0) bar.y = 0.5f;
+    drawScreenBar(area, look, bar);
+    // a change of map covers the old picture at once: what is written on the screen still comes up softly
+    fadeDrawn(*p.draw, content, smoothStep(static_cast<float>(s.upFor()) / 0.3f));
+    fadeDrawn(*p.draw, first, smoothStep(s.alpha()));
 }
 
 }  // namespace
@@ -98,7 +81,8 @@ void drawLoadingPicture(const PackageSet* packages, LoadingPicture picture) {
     if (picture.width < 1.0f || picture.height < 1.0f) return;
     bool drawn = false;
     picture.step = loadingStepText(packages, picture.screen->step());
-    if (packages && picture.screen->document() != 0)
+    if (picture.document == 0) picture.document = picture.screen->document();
+    if (packages && picture.document != 0)
         packages->each<LoadingScreenHooks>([&](LoadingScreenHooks& hooks) { drawn = drawn || hooks.drawLoadingScreen(picture); });
     if (!drawn) drawPlain(picture);
 }

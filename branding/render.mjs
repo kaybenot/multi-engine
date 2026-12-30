@@ -112,30 +112,76 @@ await browser.close();
 
 // The start screen of games draws the logo from its outlines (sharp in every size, no picture file next to the game):
 // packages/me.render.universal/src/EngineLogo.inl. The drawing uses only straight lines: M, L, H, V, Z.
-const outlines = [];
-for (const [, fill, d] of svg("made-with-on-dark").matchAll(/<path fill="#(\w{6})" d="([^"]+)"/g)) {
-    let points = [], x = 0, y = 0;
-    for (const [, command, rest] of d.matchAll(/([A-Za-z])([^A-Za-z]*)/g)) {
-        const values = (rest.match(/-?[\d.]+/g) ?? []).map(Number);
-        if (command === "Z") {
-            // drawn clockwise: a shape; the other way round: a hole in the shape before it
-            const area = points.reduce((sum, [ax, ay], i) => { const [bx, by] = points[(i + 1) % points.length]; return sum + ax * by - bx * ay; }, 0);
-            points = points.filter(([ax, ay], i) => { const [bx, by] = points[(i + 1) % points.length]; return ax !== bx || ay !== by; });
-            if (area < 0) points.reverse();
-            outlines.push({ fill, hole: area < 0, points });
-            points = [];
-        } else if (command === "H") for (x of values) points.push([x, y]);
-        else if (command === "V") for (y of values) points.push([x, y]);
-        else if (command === "M" || command === "L") for (let i = 0; i < values.length; i += 2) points.push([x = values[i], y = values[i + 1]]);
-        else throw new Error("made-with-on-dark.svg: " + command + " is not a straight line");
+const area = (points) => points.reduce((sum, [ax, ay], i) => { const [bx, by] = points[(i + 1) % points.length]; return sum + ax * by - bx * ay; }, 0) / 2;
+
+// The shapes of an SVG: { fill, outline, hole }, the outline clockwise and the hole in it (or null) the other way round.
+function shapes(name) {
+    const out = [];
+    for (const [, fill, d] of svg(name).matchAll(/<path fill="#(\w{6})" d="([^"]+)"/g)) {
+        let points = [], x = 0, y = 0;
+        for (const [, command, rest] of d.matchAll(/([A-Za-z])([^A-Za-z]*)/g)) {
+            const values = (rest.match(/-?[\d.]+/g) ?? []).map(Number);
+            if (command === "Z") {
+                points = points.filter(([ax, ay], i) => { const [bx, by] = points[(i + 1) % points.length]; return ax !== bx || ay !== by; });
+                if (area(points) > 0) out.push({ fill, outline: points, hole: null });
+                else if (!out.at(-1).hole) out.at(-1).hole = points;
+                else throw new Error(name + ".svg: a shape with two holes");
+                points = [];
+            } else if (command === "H") for (x of values) points.push([x, y]);
+            else if (command === "V") for (y of values) points.push([x, y]);
+            else if (command === "M" || command === "L") for (let i = 0; i < values.length; i += 2) points.push([x = values[i], y = values[i + 1]]);
+            else throw new Error(name + ".svg: " + command + " is not a straight line");
+        }
     }
+    return out;
 }
+
+// Triangles that fill a shape, as indices into its outline and then its hole: ears are cut off one after another. A hole is
+// joined to the outline by the shortest line between two of their points that crosses neither of them.
+function triangles({ outline, hole }) {
+    const points = [...outline, ...(hole ?? [])];
+    const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+    let ring = outline.map((_, i) => i);
+    if (hole) {
+        const edges = [outline, hole].flatMap((r) => r.map((p, i) => [p, r[(i + 1) % r.length]]));
+        const crosses = (a, b) => edges.some(([c, d]) => cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0);
+        const pairs = outline.flatMap((a, i) => hole.map((b, j) => ({ i, j, length: Math.hypot(a[0] - b[0], a[1] - b[1]), clear: !crosses(a, b) })));
+        const { i, j } = pairs.filter((p) => p.clear).sort((a, b) => a.length - b.length)[0];
+        const inner = hole.map((_, k) => outline.length + ((j + k) % hole.length));
+        ring = [...ring.slice(0, i + 1), ...inner, inner[0], ...ring.slice(i)];
+    }
+    const out = [];
+    while (ring.length > 2) {
+        const ear = ring.findIndex((_, i) => {
+            const [a, b, c] = [-1, 0, 1].map((k) => points[ring[(i + k + ring.length) % ring.length]]);
+            if (cross(a, b, c) <= 1e-9) return false;
+            return !ring.some((r) => { const p = points[r]; return !same(p, a) && !same(p, b) && !same(p, c) && cross(a, b, p) >= 0 && cross(b, c, p) >= 0 && cross(c, a, p) >= 0; });
+        });
+        // (three points in a line, all that is left of a side: no triangle)
+        const flat = ear >= 0 ? -1 : ring.findIndex((_, i) => Math.abs(cross(...[-1, 0, 1].map((k) => points[ring[(i + k + ring.length) % ring.length]]))) <= 1e-9);
+        if (ear < 0 && flat < 0) throw new Error("a shape cannot be cut into triangles");
+        const i = ear >= 0 ? ear : flat;
+        if (ear >= 0) out.push([-1, 0, 1].map((k) => ring[(i + k + ring.length) % ring.length]));
+        ring.splice(i, 1);
+    }
+    const filled = out.reduce((sum, t) => sum + area(t.map((k) => points[k])), 0), wanted = area(outline) + (hole ? area(hole) : 0);
+    if (Math.abs(filled - wanted) > 0.01) throw new Error(`triangles cover ${filled} instead of ${wanted}`);
+    return out;
+}
+
+const onDark = shapes("made-with-on-dark"), onLight = shapes("made-with-on-light");
+if (JSON.stringify(onDark.map((s) => [s.outline, s.hole])) !== JSON.stringify(onLight.map((s) => [s.outline, s.hole]))) throw new Error("the two made-with pictures differ in more than their colors");
 const number = (v) => (Number.isInteger(v) ? v + ".0f" : +v.toFixed(2) + "f");
-const lines = ["// Made by branding/render.mjs from branding/made-with-on-dark.svg: do not edit.", "constexpr float kLogoWidth = 470.0f, kLogoHeight = 112.0f;",
-               "constexpr float kLogoPoints[][2] = {"];
-for (const o of outlines) lines.push("    " + o.points.map(([a, b]) => `{${number(a)}, ${number(b)}}`).join(", ") + ",");
-lines.push("};", "struct LogoShape {", "    uint32_t color;  // 0xRRGGBB", "    bool hole;       // in the shape before it", "    int points;", "};",
+const cut = onDark.map(triangles);
+const lines = ["// Made by branding/render.mjs from branding/made-with-on-dark.svg and made-with-on-light.svg: do not edit.",
+               "constexpr float kLogoWidth = 470.0f, kLogoHeight = 112.0f;",
+               "// Shape by shape: the outline clockwise, then its hole the other way round.", "constexpr float kLogoPoints[][2] = {"];
+for (const s of onDark) lines.push("    " + [...s.outline, ...(s.hole ?? [])].map(([a, b]) => `{${number(a)}, ${number(b)}}`).join(", ") + ",");
+lines.push("};", "// Shape by shape: triangles that fill it, indices into its points.", "constexpr uint8_t kLogoTriangles[][3] = {");
+for (const t of cut) lines.push("    " + t.map((k) => `{${k.join(", ")}}`).join(", ") + ",");
+lines.push("};", "struct LogoShape {", "    uint32_t onDark, onLight;  // its color, 0xRRGGBB", "    int outline, hole;         // points", "    int triangles;", "};",
            "constexpr LogoShape kLogoShapes[] = {");
-for (const o of outlines) lines.push(`    {0x${o.fill}, ${o.hole}, ${o.points.length}},`);
+onDark.forEach((s, i) => lines.push(`    {0x${s.fill}, 0x${onLight[i].fill}, ${s.outline.length}, ${s.hole?.length ?? 0}, ${cut[i].length}},`));
 lines.push("};", "");
 writeFileSync(join(here, "../packages/me.render.universal/src/EngineLogo.inl"), lines.join("\n"));

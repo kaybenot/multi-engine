@@ -2,11 +2,15 @@
 
 A **loading screen** covers the picture while something takes a moment: a map loads, the player is moved far away, a city is built. The engine shows it for every change of map, and your code shows it whenever it wants one. It has one progress for everything it waits for, and it goes when the player can see a finished picture.
 
-The very first screen of a built game shows [the engine's logo](engine-logo.md) for two seconds while the game loads; your loading screen takes over from it.
+The very first screen of a built game is the [start screen](engine-logo.md): your picture or the engine's logo, for two seconds while the game loads. Your loading screen takes over from it.
 
-## The game's own picture
+## Your picture and colors
 
-Make a UI document (Project window → *Create → UI document*) and choose it in Project Settings → Player → **Loading screen**. A map can have another one (Project Settings → Maps → *Loading screen*). There is no code to write: the document reads what happens.
+Without any document, Project Settings → Player → **Look of the start and loading screens** gives the engine's screen your picture, background and colors, with a preview. The [start screen](engine-logo.md#with-your-own-picture) has the same look.
+
+## The game's own document
+
+For full control, make a UI document (Project window → *Create → UI document*) and choose it in Project Settings → Player → **Loading screen**. A map can have another one (Project Settings → Maps → *Loading screen*). There is no code to write: the document reads what happens.
 
 | Variable | |
 |---|---|
@@ -17,7 +21,7 @@ Make a UI document (Project window → *Create → UI document*) and choose it i
 
 Your own values come from [LoadingScreen.SetVar](api:LoadingScreen.SetVar): `LoadingScreen.SetVar("tip", "Rain hides your steps.")` is `$tip` in the document. The package [me.ui](package:me.ui) has a sample to start from (*Loading Screen*).
 
-Without a document there is a dark screen with the step and a bar. A game that wants to draw everything itself turns **Draw the engine's screen** off and reads [LoadingScreen.IsShown](api:LoadingScreen.IsShown), [Progress](api:LoadingScreen.Progress) and [Opacity](api:LoadingScreen.Opacity).
+A game that wants to draw everything itself turns **Draw the engine's screen** off and reads [LoadingScreen.IsShown](api:LoadingScreen.IsShown), [Progress](api:LoadingScreen.Progress) and [Opacity](api:LoadingScreen.Opacity).
 
 The document lives outside of the client's world, because the world ends when a player goes from the menu into a game. So `Ui.*` does not reach it, and its buttons send no events. For "press any key" there is [LoadingScreen.AnyKeyPressed](api:LoadingScreen.AnyKeyPressed).
 

@@ -7,14 +7,34 @@ Multi Engine is free, and your game is yours: closed source or open, sold or giv
 
 ## The start screen
 
-There is nothing to do: a built game shows the logo when it starts. The game loads behind it, and at the first launch it prepares its shaders there, with a bar that says how far it is. When the game has a [loading screen of its own](loading-screens.md) and still loads after two seconds, that one takes over; otherwise the logo stays until the game is ready.
+There is nothing to do: a built game shows the logo when it starts. The game loads behind it, and at the first launch it prepares its shaders there, with a bar that says how far it is. When the game has a [loading screen of its own](loading-screens.md) and still loads after two seconds, that one takes over; otherwise the start screen stays until the game is ready.
+
+### With your own picture
+
+The start screen can be yours. Project Settings → Player → **Look of the start and loading screens** shows both screens as players will see them, and changes them at once:
+
+| Setting | |
+|---|---|
+| **Your picture** | your game's logo or title in the middle, best a PNG with a transparent background. "Made with Multi Engine" is then a small one in the bottom right corner |
+| **Size**, **Movement** | how much of the screen it fills at most, and whether it stands still, comes closer, rises from below or breathes. It fades in and out with all of them |
+| **Background picture** | covers the whole screen and comes slowly closer (*Comes slowly closer*) |
+| **Background color** | without a picture, and where the picture gets darker towards the bar. Texts and the engine's logo are dark on a light color |
+| **Accent color**, **Glow** | the bar, and the light in the middle of a plain background |
+| **Progress**, **Say what loads** | a bar, a line along the lower edge or nothing; the text over it |
+
+The engine's [loading screen](loading-screens.md) has the same look, so the game shows one style from its start to its last map.
 
 Project Settings → Player → **Start screen**:
 
 | Setting | |
 |---|---|
-| **Show the engine's logo** | on by default. Off: put the logo in your menu (below) |
+| **Show the engine's logo** | on by default. Off: no start screen; put the logo in your menu (below) |
+| **UI document** | a document of yours instead of the picture: animations, tips, anything a [loading screen's document](loading-screens.md) can do. The engine's logo stays in its corner: leave that free |
+| **Engine's logo**, **Size of the engine's logo** | its corner, and its width as a part of the screen's (16 %, at least 10 %). Only with a picture or a document of yours |
 | **Shown for at least** | 2 s by default, 1 s or more. Loading counts, so a game that takes longer starts no later |
+| **Fade in**, **Fade out** | how softly it comes and goes |
+
+If your picture is missing or takes too long to load, the engine's logo is shown in the middle, and the log says so.
 
 While the logo is up, the game waits as behind any loading screen: input actions read as released, a local game stands still, and [LoadingScreenHidden](api:LoadingScreenHidden) comes when the player sees the game. Play mode in the editor does not show it, and neither do games that AI assistants run in the background or that measure their speed (`--benchmark`).
 
@@ -29,7 +49,7 @@ With [me.ui](package:me.ui): Package Manager → UI → Samples → **Engine Log
 
 The same pictures are in the engine's folder, in `branding/`, as PNG and SVG files, for a menu made in another way.
 
-Scale it and fade it as you like, but leave its colors, proportions and text as they are, and keep it easy to see and to read.
+Scale it, and animate it as it appears and disappears, but leave its colors, proportions and text as they are, and keep it easy to see and to read.
 
 A build with the start screen off says in the Console that the logo belongs in the menu.
 

@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "PanelContext.h"
+#include "ScreenPreview.h"
 #include "me/editor/Undo.h"
 #include "me/render/GameWarmup.h"
 #include "me/rendering/RenderingSettings.h"
@@ -57,7 +58,8 @@ private:
     bool materialField(const char* label, uint64_t& assetId);            // a .mat / .shadergraph picker
     bool drawIcon(uint64_t& icon);                                       // Player > Icon
     bool drawLoadingScreen(LoadingScreenSettings& s);                    // Player > Loading screen
-    bool drawStartScreen(StartScreenSettings& s);                        // Player > Start screen
+    bool drawStartScreen(StartScreenSettings& s, const ScreenLook& look);  // Player > Start screen
+    bool drawScreenLook(ScreenLook& s);                                  // Player > Look of the start and loading screens
 
     MapsPanel& maps_;  // the Maps page
     AssetPicker& assets_;
@@ -67,6 +69,7 @@ private:
     bool dirty_ = false;  // changed, not written yet (the mouse is still down)
     std::unique_ptr<render::GameWarmup> warmup_;
     std::chrono::steady_clock::time_point warmupStart_{};
+    ScreenPreview screenPreview_;
     SnapshotUndo undo_{"Project Settings", [this] { return state(); }, [this](const nlohmann::json& s) { restore(s); }};
 };
 

@@ -37,7 +37,8 @@ bool LoadingScreen::stagesDone() const {
 void LoadingScreen::rise(bool atOnce) {
     if (phase_ == Phase::Hidden || phase_ == Phase::FadingOut) {
         // a new wait: also when the last screen is still fading, its bar was full
-        progress_ = 0.0f;
+        progress_ = eased_ = 0.0f;
+        if (phase_ == Phase::Hidden) upSince_ = time_;
         doneWeight_ = 0.0f;
         step_.clear();
         drawn_ = false;
@@ -183,6 +184,7 @@ void LoadingScreen::update(float dt) {
     anyKey_ = false;
     if (presented_ > 0) --presented_;
     if (phase_ == Phase::Hidden) return;
+    eased_ = std::min(eased_ + (progress_ - eased_) * (1.0f - std::exp(-10.0f * dt)) + 0.05f * dt, progress_);
     if (covers() && alpha_ < 1.0f) alpha_ = settings_.fadeIn > 0.0f ? std::min(alpha_ + dt / settings_.fadeIn, 1.0f) : 1.0f;
     nameLongWaits();
     // the server's first view and the models: the engine's own waits end some time

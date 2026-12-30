@@ -1,7 +1,10 @@
 #include "me/runtime/ProjectSettings.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <format>
+#include <limits>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
@@ -38,8 +41,78 @@ bool startModeFromName(std::string_view name, StartMode& out) {
 
 namespace {
 
+// ---- the look of the start and loading screens
+
+constexpr const char* kMotions[] = {"still", "zoom", "rise", "breathe"};
+constexpr const char* kProgress[] = {"bar", "edge", "off"};
+constexpr const char* kCorners[] = {"bottomRight", "bottomLeft", "topRight", "topLeft"};
+
+template <typename E, size_t N>
+void readName(const json& j, const char* key, const char* const (&names)[N], E& out) {
+    std::string name;
+    jsonRead(j, key, name);
+    for (size_t i = 0; i < N; ++i)
+        if (name == names[i]) out = static_cast<E>(i);
+}
+void readAsset(const json& j, const char* key, uint64_t& out) {
+    std::string id = out ? AssetDatabase::idToString(out) : std::string();
+    jsonRead(j, key, id);
+    out = id.empty() ? 0 : AssetDatabase::idFromString(id);
+}
+std::string assetName(uint64_t id) { return id ? AssetDatabase::idToString(id) : std::string(); }
+
+std::string colorName(uint32_t rgb) { return std::format("#{:06x}", rgb & 0xFFFFFF); }
+void readColor(const json& j, const char* key, uint32_t& out) {
+    std::string text;
+    jsonRead(j, key, text);
+    uint32_t value = 0;
+    if (text.size() != 7 || text[0] != '#') return;
+    const char* end = text.data() + text.size();
+    if (const auto r = std::from_chars(text.data() + 1, end, value, 16); r.ec == std::errc() && r.ptr == end) out = value;
+}
+void readNumber(const json& j, const char* key, float& value, float least, float most = std::numeric_limits<float>::max()) {
+    float read = value;
+    jsonRead(j, key, read);
+    if (std::isfinite(read)) value = std::clamp(read, least, most);
+}
+
+json lookJson(const ScreenLook& s) {
+    return {{"picture", assetName(s.picture)}, {"pictureSize", s.pictureSize}, {"motion", kMotions[static_cast<size_t>(s.motion)]},
+            {"background", assetName(s.background)}, {"backgroundDrift", s.backgroundDrift}, {"backgroundColor", colorName(s.backgroundColor)},
+            {"accentColor", colorName(s.accentColor)}, {"glow", s.glow}, {"progress", kProgress[static_cast<size_t>(s.progress)]}, {"texts", s.texts}};
+}
+void lookFrom(const json& j, ScreenLook& s) {
+    if (!j.is_object()) return;
+    readAsset(j, "picture", s.picture);
+    readNumber(j, "pictureSize", s.pictureSize, 0.05f, 1.0f);
+    readName(j, "motion", kMotions, s.motion);
+    readAsset(j, "background", s.background);
+    jsonRead(j, "backgroundDrift", s.backgroundDrift);
+    readColor(j, "backgroundColor", s.backgroundColor);
+    readColor(j, "accentColor", s.accentColor);
+    readNumber(j, "glow", s.glow, 0.0f, 1.0f);
+    readName(j, "progress", kProgress, s.progress);
+    jsonRead(j, "texts", s.texts);
+}
+
+json startScreenJson(const StartScreenSettings& s) {
+    return {{"engineLogo", s.engineLogo}, {"seconds", s.seconds}, {"fadeIn", s.fadeIn}, {"fadeOut", s.fadeOut},
+            {"document", assetName(s.document)}, {"corner", kCorners[static_cast<size_t>(s.corner)]}, {"logoSize", s.logoSize}};
+}
+void startScreenFrom(const json& j, StartScreenSettings& s) {
+    if (!j.is_object()) return;
+    jsonRead(j, "engineLogo", s.engineLogo);
+    readNumber(j, "seconds", s.seconds, 1.0f);
+    readNumber(j, "fadeIn", s.fadeIn, 0.0f);
+    readNumber(j, "fadeOut", s.fadeOut, 0.0f);
+    readAsset(j, "document", s.document);
+    readName(j, "corner", kCorners, s.corner);
+    readNumber(j, "logoSize", s.logoSize, 0.1f, 1.0f);
+}
+
 json loadingScreenJson(const LoadingScreenSettings& s) {
-    return {{"document", s.document ? AssetDatabase::idToString(s.document) : std::string()},
+    return {{"look", lookJson(s.look)},
+            {"document", s.document ? AssetDatabase::idToString(s.document) : std::string()},
             {"builtIn", s.builtIn}, {"fadeIn", s.fadeIn}, {"fadeOut", s.fadeOut}, {"longestWait", s.longestWait},
             {"pauseLocalGame", s.pauseLocalGame}, {"shareScreen", s.shareScreen},
             {"frameMs", s.frameMs}, {"coveredFrameMs", s.coveredFrameMs}, {"tickShare", s.tickShare},
@@ -47,6 +120,7 @@ json loadingScreenJson(const LoadingScreenSettings& s) {
 }
 void loadingScreenFrom(const json& j, LoadingScreenSettings& s) {
     if (!j.is_object()) return;
+    if (auto it = j.find("look"); it != j.end()) lookFrom(*it, s.look);
     std::string document;
     jsonRead(j, "document", document);
     s.document = document.empty() ? 0 : AssetDatabase::idFromString(document);
@@ -81,18 +155,13 @@ json playerJson(const PlayerSettings& s) {
               {"webThreads", s.webThreads},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)},
               {"hostCoop", s.hostCoop}, {"loadingScreen", loadingScreenJson(s.loadingScreen)},
-              {"startScreen", {{"engineLogo", s.startScreen.engineLogo}, {"seconds", s.startScreen.seconds}}}};
+              {"startScreen", startScreenJson(s.startScreen)}};
     if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
     return j;
 }
 void playerFrom(const json& j, PlayerSettings& s) {
     if (auto it = j.find("loadingScreen"); it != j.end()) loadingScreenFrom(*it, s.loadingScreen);
-    if (auto it = j.find("startScreen"); it != j.end() && it->is_object()) {
-        jsonRead(*it, "engineLogo", s.startScreen.engineLogo);
-        float seconds = s.startScreen.seconds;
-        jsonRead(*it, "seconds", seconds);
-        if (std::isfinite(seconds)) s.startScreen.seconds = std::max(seconds, 1.0f);
-    }
+    if (auto it = j.find("startScreen"); it != j.end()) startScreenFrom(*it, s.startScreen);
     jsonRead(j, "productName", s.productName);
     jsonRead(j, "company", s.company);
     jsonRead(j, "version", s.version);

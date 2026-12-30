@@ -28,7 +28,9 @@ refuse such places.
 ## The engine's logo
 
 The engine's license asks every published game to show "Made with Multi Engine", on its start screen or in its main menu.
-The start screen (Project Settings > Player > Start screen) does it by default. Do not turn it off on your own. When the user
+The start screen (Project Settings > Player > Start screen) does it by default. The game's own
+picture can take its middle (`Player.loadingScreen.look.picture`, or a UI document: `Player.startScreen.document`); the engine's
+logo is then a small one in a corner. Do not turn the start screen off on your own. When the user
 turns it off, the main menu has to show the logo, easy to see and unchanged; credits are not enough
 (`packages_import_sample`: me.ui, "Engine Logo"; details: `docs_read` `manual/19-engine-logo`).
 

@@ -4386,6 +4386,48 @@ static void testStartScreen() {
             CHECK(!start.shown() && !s.shown());
         }
     }
+    {  // the game's picture is missing: the engine's logo takes its place and is seen in full for a second at least
+        LoadingScreen s;
+        LoadingScreenSettings settings;
+        settings.look.picture = 42;
+        s.setSettings(settings);
+        StartScreen start;
+        s.present();
+        start.begin({true, 1.0f}, s);
+        const float up = seconds(start, s, [&] { return !start.covers() || !s.covers(); });
+        CHECK(up >= 1.0f + kLogoArrives && up < 3.0f);
+    }
+    {  // the logo's parts come one after another, stay within the place they get, and leave the holes of the letters open
+        ImGui::NewFrame();
+        ImDrawList* draw = ImGui::GetForegroundDrawList();
+        const auto logo = [&](float age, LogoInk ink) {
+            const int from = draw->VtxBuffer.Size, triangle = draw->IdxBuffer.Size;
+            drawEngineLogo(draw, 500.0f, 300.0f, 470.0f, 200.0f, ink, 1.0f, age);
+            float filled = 0.0f;
+            for (int i = triangle; i + 2 < draw->IdxBuffer.Size; i += 3) {
+                const ImDrawVert* v[3];
+                bool full = true;
+                for (int k = 0; k < 3; ++k) {
+                    v[k] = &draw->VtxBuffer[static_cast<int>(draw->IdxBuffer[i + k])];
+                    full = full && (v[k]->col & IM_COL32_A_MASK) == IM_COL32_A_MASK;
+                    CHECK(static_cast<int>(draw->IdxBuffer[i + k]) >= from);
+                }
+                const ImVec2 a = v[0]->pos, b = v[1]->pos, c = v[2]->pos;
+                if (full) filled += std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * 0.5f;
+            }
+            for (int i = from; i < draw->VtxBuffer.Size; ++i) {
+                const ImVec2 p = draw->VtxBuffer[i].pos;
+                CHECK(p.x >= 264.0f && p.x <= 736.0f && p.y >= 243.0f && p.y <= 357.0f);
+            }
+            return std::pair(draw->VtxBuffer.Size - from, filled);
+        };
+        const auto [none, nothing] = logo(0.0f, LogoInk::OnDark);
+        const auto [some, part] = logo(0.35f, LogoInk::OnDark);
+        const auto [all, whole] = logo(kLogoArrives, LogoInk::OnDark);
+        CHECK(none == 0 && some > 0 && some < all && part < whole);
+        CHECK(whole > 7000.0f && whole < 12000.0f && logo(60.0f, LogoInk::OnLight) == std::pair(all, whole));
+        ImGui::EndFrame();
+    }
     {  // off, and taken away while it is up: the loading screen is not held
         LoadingScreen s;
         StartScreen start;
@@ -4400,7 +4442,7 @@ static void testStartScreen() {
         for (const ImVec2 size : {ImVec2(672, 216), ImVec2(120, 400)}) {
             ImGui::NewFrame();
             ImDrawList* draw = ImGui::GetForegroundDrawList();
-            drawEngineLogo(draw, 800, 450, size.x, size.y, 0x0b0e14, 1.0f, 1.0f);
+            drawEngineLogo(draw, 800, 450, size.x, size.y, LogoInk::OnDark, 1.0f);
             float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
             for (const ImDrawVert& v : draw->VtxBuffer) {
                 minX = std::min(minX, v.pos.x), maxX = std::max(maxX, v.pos.x);

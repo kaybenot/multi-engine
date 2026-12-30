@@ -1,6 +1,7 @@
 #pragma once
 // Drawing a loading screen (me/runtime/LoadingScreen.h, docs/design/loading-screens.md): the game's own document through
-// the package that knows how (LoadingScreenHooks: me.ui), else the engine's plain picture. render::ClientFrame calls it.
+// the package that knows how (LoadingScreenHooks: me.ui), else the engine's, with the
+// game's pictures and colors (ScreenLook). render::ClientFrame calls it.
 #include <string>
 
 #include "me/packages/Package.h"
@@ -21,10 +22,12 @@ struct LoadingPicture {
     float width = 0.0f, height = 0.0f;
     SceneRenderer* renderer = nullptr;  // images (by asset id)
     float dt = 0.0f;                    // seconds since the last frame
-    int32_t place = 0;                  // which of several pictures of this frame: each keeps its animations
+    int32_t place = 0;                  // which of several pictures of this frame: each keeps its animations (< 0: not a player's)
+    bool preview = false;               // a small preview in the editor: everything keeps its proportions
+    uint64_t document = 0;              // the game's document; 0 = the screen's, LoadingScreen::document()
 };
 
-// A package whose runtime object also derives from this draws the game's document (LoadingScreen::document()).
+// A package whose runtime object also derives from this draws the game's document (LoadingPicture::document).
 class LoadingScreenHooks {
 public:
     virtual ~LoadingScreenHooks() = default;

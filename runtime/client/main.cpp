@@ -983,7 +983,7 @@ ClientRun runClient(int argc, char** argv) {
             frame.drawLoadingScreens(area);
             if (startScreen.shown())
                 startScreen.draw({ImGui::GetForegroundDrawList(), vp->Pos.x, vp->Pos.y, vp->Size.x, vp->Size.y, &game.packages(),
-                                  warmup.firstLaunchBlocking() ? render::firstLaunchNote() : std::string()});
+                                  warmup.firstLaunchBlocking() ? render::firstLaunchNote() : std::string(), &renderer});
         }
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that

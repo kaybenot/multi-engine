@@ -28,11 +28,11 @@
       "id": "startScreen",
       "name": "Start screen with the engine's logo",
       "area": "Graphics",
-      "what": "\"Made with Multi Engine\" while a built game starts and prepares its shaders.",
+      "what": "While a built game starts: its own picture or UI document with a small \"Made with Multi Engine\" in a corner, or the engine's logo. Player.loadingScreen.look: picture, background, colors and movement of the start and loading screens.",
       "when": "Every game: the engine's license asks for the logo here or, with this off, in the main menu (the me.ui sample Engine Logo).",
       "cost": "Two seconds at start, in which the game loads.",
       "on": {"Player.startScreen.engineLogo": true},
-      "settings": ["Player.startScreen"],
+      "settings": ["Player.startScreen", "Player.loadingScreen.look"],
       "docs": ["manual/19-engine-logo"]
     },
     {

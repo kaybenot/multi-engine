@@ -2792,6 +2792,21 @@ static void testGameTypeSettings() {
     CHECK(!coopRead.player.startScreen.engineLogo && coopRead.player.startScreen.seconds == 12.5f);
     coopRead.fromJson(nlohmann::json{{"Player", {{"startScreen", {{"seconds", 0.01}}}}}});
     CHECK(!coopRead.player.startScreen.engineLogo && coopRead.player.startScreen.seconds == 1.0f);
+    // ... with a picture or a document of the game's own, and the look it shares with the loading screen
+    coop.player.startScreen = {true, 3.0f, 0.0f, 1.5f, 0x1234u, ScreenCorner::TopLeft, 0.25f};
+    coop.player.loadingScreen.look = {0xabcdu, 0.3f, ScreenMotion::Rise, 0xef01u, false, 0xf0e1d2u, 0x00ff07u, 0.0f, ScreenProgress::Edge, false};
+    coopRead.fromJson(coop.toJson());
+    CHECK(coopRead.toJson() == coop.toJson());
+    CHECK(coopRead.player.startScreen.document == 0x1234u && coopRead.player.startScreen.corner == ScreenCorner::TopLeft && coopRead.player.startScreen.logoSize == 0.25f);
+    CHECK(coopRead.player.loadingScreen.look.picture == 0xabcdu && coopRead.player.loadingScreen.look.backgroundColor == 0xf0e1d2u &&
+          coopRead.player.loadingScreen.look.accentColor == 0x00ff07u && coopRead.player.loadingScreen.look.motion == ScreenMotion::Rise &&
+          coopRead.player.loadingScreen.look.progress == ScreenProgress::Edge);
+    // what makes no sense changes nothing, and the engine's logo stays large enough to read
+    coopRead.fromJson(nlohmann::json{{"Player", {{"startScreen", {{"logoSize", 0.001}, {"corner", "middle"}, {"fadeOut", -2}}},
+                                                 {"loadingScreen", {{"look", {{"backgroundColor", "red"}, {"motion", 7}, {"pictureSize", 9}}}}}}}});
+    CHECK(coopRead.player.startScreen.logoSize == 0.1f && coopRead.player.startScreen.corner == ScreenCorner::TopLeft && coopRead.player.startScreen.fadeOut == 0.0f);
+    CHECK(coopRead.player.loadingScreen.look.backgroundColor == 0xf0e1d2u && coopRead.player.loadingScreen.look.motion == ScreenMotion::Rise &&
+          coopRead.player.loadingScreen.look.pictureSize == 1.0f);
     // the frame rate limit: none unless set, any value, a negative one counts as none
     CHECK(coopRead.player.frameRateLimit == 0);
     coop.player.frameRateLimit = 1000;

@@ -17,5 +17,19 @@ Considered and left out: licenses that ask for a notice in the documentation or 
 - **It holds the player's [loading screen](loading-screens.md)** for as long as it has to be seen. The game waits behind it as behind any other one, so no game code needs to know about it, and the time is used: the first map loads and the first launch prepares its shaders.
 - **After that time** it looks at what still loads. With a loading screen of the game's own it leaves to that one; without, it stays with its bar until the loading screen ends. The engine's last look at the surroundings of the camera takes a few frames and does not count: the game's own screen would only flash.
 - **Time counts from the first picture**, not from the start of the process, and a long first frame counts as a quarter of a second at most.
-- **The logo is drawn from outlines** (`EngineLogo.inl`, made by `branding/render.mjs` from the SVG): sharp in every size, no file next to the game and no texture to load before the first frame. The letters' holes are painted in the color of the background, so the logo fades by mixing its colors with the background's, and only then the background fades.
+- **The logo is drawn from outlines** (`EngineLogo.inl`, made by `branding/render.mjs` from the SVG): sharp in every size, no file next to the game and no texture to load before the first frame. The outlines come cut into triangles, with the letters' holes left out, and get a rim that fades to nothing: ImGui fills no shapes with holes, and this way the logo can lie over any picture and fade. The first version painted the holes in the color of the background, which only worked on a plain one.
 - Not shown with `--background`, `--automation` and `--benchmark`: tools and measurements go straight to the game. Not in Play mode either, where it would cost two seconds at every start.
+
+## The game's own picture
+
+Added on 2026-12-30: a start screen that shows only the engine's logo says nothing about the game, and developers would turn it off for that.
+
+- **The middle belongs to the game**, if it wants it: a picture (`ScreenLook::picture`) or a UI document (`StartScreenSettings::document`). The engine's logo then moves to a corner and gets small, 16 % of the screen's width. It is never below 10 %, or 120 pixels, and always seen in full for a second, so the license is kept with every setting. The license says so, and allows the logo to be animated and to stand next to pictures of the game.
+- **One look for two screens.** `ScreenLook` (picture, background, colors, movement, bar) is part of `LoadingScreenSettings`, and the start screen takes it from the loading screen it holds. Players see both one after the other, so two sets of settings would mostly be a way to make them differ by accident. Who wants different screens has documents for both.
+- **Simple settings first, documents for the rest.** A picture and a color need no knowledge of the UI Builder. A document can do everything else, and the engine only adds its logo on top. The same document can be the start screen and the loading screen: then it keeps running as the start screen leaves, and only the logo fades.
+- **Movement is small and never waits for anything**: parts of the logo arrive one after another (0.8 s), pictures come a little closer, the bar runs after the real progress instead of jumping. All of it eases in and out.
+- **The game's picture may be late** (it is a texture like any other): the plain background is up until it is there, three seconds at most, and the time on the screen counts from the picture. A missing one gives way to the engine's logo, with a line in the log.
+- **Text on any background picture** can be read because the background color comes up from the edge where the text is.
+- **The preview** in Project Settings runs the same code with a loading that is only played.
+
+Left out: a choice of fonts and texts for the engine's screen (a document does that), and a sequence of several logos, which a document's timeline does too.
