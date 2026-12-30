@@ -29,6 +29,7 @@
 #include "EngineUpdate.h"
 #include "FontFiles.h"
 #include "GameIcon.h"
+#include "LayeredLit.h"
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
@@ -1946,6 +1947,99 @@ static void testScenePalette() {
     CHECK(!palette.activate("bad.tool"));
 }
 
+// Standard Skin and Layered Lit had one id up to 0.11.0: each has its own now, and a project's materials keep the graph they point at.
+void testSkinBesideLayeredLit() {
+    namespace fs = std::filesystem;
+    using me::AssetDatabase;
+    using me::AssetId;
+    using me::shadergraph::ensureLayeredLit;
+    using me::shadergraph::kLayeredLitId;
+    using me::shadergraph::layeredLitId;
+    constexpr me::SurfaceType kSkin = me::SurfaceType::Skin;
+    const fs::path root = fs::temp_directory_path() / "me_skin_layered_test", shaders = root / "Assets/Shaders";
+    const fs::path skinFile = shaders / "Standard Skin.shadergraph", layeredFile = shaders / "Layered Lit.shadergraph";
+    std::error_code ec;
+    std::string error;
+    const auto setId = [](const fs::path& file, AssetId id) {
+        fs::path meta = file;
+        meta += ".meta";
+        std::ofstream(meta, std::ios::binary) << nlohmann::json{{"guid", AssetDatabase::idToString(id)}, {"type", "shader graph"}}.dump();
+    };
+    const auto write = [&](AssetDatabase& assets, bool skin) { CHECK(skin ? ensureSurfaceGraph(assets, kSkin, &error) : ensureLayeredLit(assets, &error)); };
+    // An empty project, or one of an earlier engine: with one of the graphs, which has the id both had.
+    enum class Earlier { None, Skin, Layered };
+    const auto project = [&](AssetDatabase& assets, Earlier earlier) {
+        assets.close();
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "Assets", ec);
+        CHECK(assets.open(root, &error));
+        if (earlier == Earlier::None) return;
+        write(assets, earlier == Earlier::Skin);
+        setId(earlier == Earlier::Skin ? skinFile : layeredFile, kStandardSkinId);
+        assets.refresh();
+    };
+    // Both graphs are in the project and each kind of material points at its own, also after the project was opened again.
+    const auto apart = [&](AssetDatabase& assets, const char* skinName = "Standard Skin", const char* layeredName = "Layered Lit") {
+        const AssetId skin = surfaceGraphId(assets, kSkin), layered = layeredLitId(assets);
+        for (int i = 0; i < 2; ++i) {
+            const me::AssetInfo *s = assets.find(skin), *l = assets.find(layered);
+            CHECK(skin != layered && s && l && s->path.stem() == skinName && l->path.stem() == layeredName);
+            CHECK(surfaceGraphId(assets, kSkin) == skin && layeredLitId(assets) == layered);
+            CHECK(surfaceTypeOfGraph(assets, skin) == kSkin && !surfaceTypeOfGraph(assets, layered));
+            bool written = false;
+            CHECK(ensureSurfaceGraph(assets, kSkin, &error, &written) && ensureLayeredLit(assets, &error, &written) && !written);
+            assets.close();
+            CHECK(assets.open(root, &error));
+        }
+    };
+    AssetDatabase assets;
+    for (const bool skinFirst : {true, false}) {  // a new project
+        project(assets, Earlier::None);
+        write(assets, skinFirst);
+        write(assets, !skinFirst);
+        apart(assets);
+        CHECK(surfaceGraphId(assets, kSkin) == kStandardSkinId && layeredLitId(assets) == kLayeredLitId);
+    }
+    project(assets, Earlier::Skin);
+    CHECK(surfaceGraphId(assets, kSkin) == kStandardSkinId && surfaceTypeOfGraph(assets, kStandardSkinId) == kSkin);
+    write(assets, false);
+    apart(assets);
+    CHECK(surfaceGraphId(assets, kSkin) == kStandardSkinId);
+
+    project(assets, Earlier::Layered);
+    CHECK(layeredLitId(assets) == kStandardSkinId && !surfaceTypeOfGraph(assets, kStandardSkinId));
+    write(assets, false);  // (not a second one)
+    CHECK(layeredLitId(assets) == kStandardSkinId && !assets.find(kLayeredLitId));
+    write(assets, true);
+    apart(assets);
+    CHECK(layeredLitId(assets) == kStandardSkinId);
+    const AssetId skin = surfaceGraphId(assets, kSkin);
+    CHECK(assets.remove(layeredFile, &error) && surfaceGraphId(assets, kSkin) == skin && surfaceTypeOfGraph(assets, skin) == kSkin);  // its materials stay
+
+    // renamed: known by its nodes
+    project(assets, Earlier::Layered);
+    CHECK(assets.move(layeredFile, shaders / "Ground.shadergraph", &error));
+    write(assets, true);
+    apart(assets, "Standard Skin", "Ground");
+    project(assets, Earlier::Skin);
+    CHECK(assets.move(skinFile, shaders / "Face.shadergraph", &error));
+    write(assets, false);
+    apart(assets, "Face");
+
+    // both files with the same id, brought together from two projects: one got a new id, which materials may use by now
+    project(assets, Earlier::None);
+    write(assets, true);
+    write(assets, false);
+    setId(skinFile, kStandardSkinId);
+    setId(layeredFile, kStandardSkinId);
+    assets.refresh();
+    const AssetId skinHas = assets.ensure(skinFile), layeredHas = assets.ensure(layeredFile);
+    apart(assets);
+    CHECK(surfaceGraphId(assets, kSkin) == skinHas && layeredLitId(assets) == layeredHas);
+    assets.close();
+    fs::remove_all(root, ec);
+}
+
 // Standard Lit: written once with its fixed id; an edited file stays as it is.
 void testStandardLit() {
     namespace fs = std::filesystem;
@@ -1997,7 +2091,7 @@ void testStandardLit() {
     {
         fs::create_directories(root / "Assets", ec);
         me::AssetDatabase types;
-        CHECK(types.open(root, &error) && surfaceGraphId(me::SurfaceType::Standard) == kStandardLitId && !surfaceTypeOfGraph(5));
+        CHECK(types.open(root, &error) && surfaceGraphId(types, me::SurfaceType::Standard) == kStandardLitId && !surfaceTypeOfGraph(types, 5));
         const struct {
             me::SurfaceType type;
             const char *file, *property;
@@ -2006,8 +2100,8 @@ void testStandardLit() {
                       {me::SurfaceType::Glass, "Standard Glass", "_Transmission"}};
         for (const auto& g : graphs) {
             bool written = false;
-            CHECK(ensureSurfaceGraph(types, g.type, &error, &written) && written && surfaceTypeOfGraph(surfaceGraphId(g.type)) == g.type);
-            const me::AssetInfo* asset = types.find(surfaceGraphId(g.type));
+            CHECK(ensureSurfaceGraph(types, g.type, &error, &written) && written && surfaceTypeOfGraph(types, surfaceGraphId(types, g.type)) == g.type);
+            const me::AssetInfo* asset = types.find(surfaceGraphId(types, g.type));
             CHECK(asset && asset->path.stem() == g.file);
             if (!asset) continue;
             const nlohmann::json graph = nlohmann::json::parse(std::ifstream(asset->path, std::ios::binary));
@@ -2591,6 +2685,7 @@ int main() {
                           {"curve view: selecting, moving keys, tangents", testCurveView},
                           {"font files: families, fixed width, damaged files, the list", testFontFiles},
                           {"Standard Lit graph of a project", testStandardLit},
+                          {"Standard Skin beside Layered Lit", testSkinBesideLayeredLit},
                           {"textures by their names", testTextureNames},
                           {"ORM maps", testOrmMaps},
                           {"icon of a game", testGameIcon},
