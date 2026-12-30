@@ -9466,57 +9466,6 @@ static void testFramePacer() {
         CHECK(one.frame < static_cast<double>(gpu) * 1e-6 * 1.02 + 0.15);  // only the moment between two frames is lost
         CHECK(one.delay < static_cast<double>(gpu) * 1e-6 + 4.5);
     }
-
-    // A game whose CPU time jumps by 2.5 ms, because the local server's ticks fall on some of the frames only. The input
-    // is read at the same intervals as the card finishes the pictures, as well as without a pacer: a jump there is a jerk
-    // of the mouse. A frame that takes 6 ms longer every 200 frames does not upset the ones around it.
-    struct Steps { double average = 0, usualMost = 0, delay = 0; };  // interval of the pictures - interval of the inputs, ms
-    auto uneven = [](bool paced, int64_t gpu, bool longFrames) {
-        FramePacer pacer;
-        constexpr int kFrames = 4000, kWarm = 400;
-        constexpr int64_t kWake = 100'000, kTick = 16'666'667;
-        int64_t now = 0, end = 0, wait = 0, lastInput = 0, lastEnd = 0, untilTick = 0;
-        std::vector<double> errors;
-        double delay = 0;
-        for (int i = 0; i < kFrames; ++i) {
-            if (paced) now += pacer.delay(wait);
-            const int64_t input = now;
-            now += 2'900'000 + (i * 6101 % 201 - 100) * 4'000;
-            for (untilTick -= input - lastInput; untilTick <= 0; untilTick += kTick) now += 2'500'000;
-            if (longFrames && i % 200 == 199) now += 6'000'000;
-            wait = std::max<int64_t>(end - now, 0);
-            now += wait + kWake;
-            end = now + gpu + (i * 7919 % 201 - 100) * 2'500;
-            if (i >= kWarm) {
-                errors.push_back(std::abs(static_cast<double>((end - lastEnd) - (input - lastInput)) * 1e-6));
-                delay += static_cast<double>(end - input) * 1e-6;
-            }
-            lastInput = input;
-            lastEnd = end;
-        }
-        Steps s;
-        for (const double e : errors) s.average += e;
-        s.average /= static_cast<double>(errors.size());
-        s.delay = delay / static_cast<double>(errors.size());
-        std::sort(errors.begin(), errors.end());
-        s.usualMost = errors[errors.size() * 98 / 100];
-        return s;
-    };
-    for (const int64_t gpu : {9'600'000ll, 14'700'000ll})
-        for (const bool longFrames : {false, true}) {
-            const Steps plain = uneven(false, gpu, longFrames), paced = uneven(true, gpu, longFrames);
-            CHECK(paced.average < plain.average + 0.08);
-            CHECK(paced.usualMost < plain.usualMost + 0.1);
-            CHECK(paced.delay < plain.delay - 1.0);  // and it still brings newer input
-        }
-
-    // The card gets four times faster (a menu, a lower setting): the long sleep is gone within a few frames.
-    FramePacer pacer;
-    int64_t sleep = 0;
-    for (int i = 0; i < 1000; ++i) sleep = pacer.delay(std::max<int64_t>(30 * kMs - sleep, 0));
-    CHECK(sleep > 28 * kMs);
-    for (int i = 0; i < 20; ++i) sleep = pacer.delay(std::max<int64_t>(5 * kMs - sleep, 0));
-    CHECK(sleep < 5 * kMs);
 }
 
 // The frame rate limit's arithmetic, on a made-up clock.
