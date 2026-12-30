@@ -4,6 +4,19 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.1] - 2026-12-30
+
+- Skin and layered materials no longer get each other's shader in a project with both (#283)
+- Games can read and change every value of a quality level (#282)
+- Fix dark patches that jumped in the fog around far trees (#286)
+- Shorter frames: fewer texture reads in TAA, bloom, ambient occlusion and reflections (#278)
+- Walking is smooth when frames are uneven: the camera no longer trails the character by a frame (#281)
+- Stop the picture flickering when neon signs leave it (#287)
+- Games show the engine's logo: new license and a start screen the game can make its own (#279)
+- Packages with C++ code must be built again for this version (package ABI 136) (#288)
+- Reliefs from height maps: parallax occlusion mapping with silhouettes (#280)
+- F3 shows what every effect takes on the graphics card, and its numbers add up (#285)
+
 ## [0.11.0] - 2026-12-29
 
 Cheaper global illumination, smoother frames in worlds that are built while you play, cleaner pictures at night, and Steam and Discord.
