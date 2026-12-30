@@ -859,7 +859,8 @@ ClientRun runClient(int argc, char** argv) {
         const bool infoLine = project.player.infoLineInBuilds || debugOverlay != 0;
         if (infoLine || recording) {
             ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + 10, vp->Pos.y + 10));
-            ImGui::SetNextWindowBgAlpha(0.45f);
+            ImGui::SetNextWindowBgAlpha(debugOverlay != 0 ? 0.8f : 0.45f);  // (much text, also over a bright sky)
+            if (debugOverlay != 0) ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.75f, 0.75f, 0.75f, 1));
             ImGui::Begin("##overlay", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings);
             if (infoLine) {
@@ -901,6 +902,7 @@ ClientRun runClient(int argc, char** argv) {
                 if (debugOverlay == 2) ImGui::TextDisabled("F3 again: what every effect takes on the graphics card");
             }
             ImGui::End();
+            if (debugOverlay != 0) ImGui::PopStyleColor();
         }
         if (debugOverlay >= 2) render::drawFrameGraphs(ImGui::GetForegroundDrawList(), ImVec2(vp->Pos.x + 10, vp->Pos.y + vp->Size.y - 10));
         if (debugOverlay == 3)

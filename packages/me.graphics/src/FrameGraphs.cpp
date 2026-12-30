@@ -371,13 +371,13 @@ void drawGpuCosts(ImDrawList* d, ImVec2 corner, float height, std::string_view v
         const float w = (barEnd - nameEnd) * std::min(average / most, 1.0f), top = y + fs * (stage ? 0.25f : 0.4f), bottom = y + fs * (stage ? 0.9f : 0.75f);
         d->AddRectFilled(ImVec2(left + nameEnd, top), ImVec2(left + nameEnd + std::max(w, 1.0f), bottom), bar);
         number(first, stage ? kText : kDim, average);
-        if (longest >= 0.0f) number(width, kDim, longest);
+        number(width, kDim, longest);
         y += line;
     };
     for (const CostLine& l : lines) entry(l.name, l.average, l.longest, l.stage, l.stage ? kBlue : kAqua);
     d->AddLine(ImVec2(left, y), ImVec2(left + width, y), kGrid);
-    entry("Outside the passes: copies, UI in textures", r.rest, -1.0f, true, kIdle);
-    entry("UI on the screen", r.ui, -1.0f, true, kOrange);
+    entry("Outside the passes: copies, UI in textures", r.rest, r.restLongest, true, kIdle);
+    entry("UI on the screen", r.ui, r.uiLongest, true, kOrange);
     text(0, kText, std::format("Together {:.2f} ms", r.whole()));
     y += line;
     text(0, kDim, std::format("{} {:.2f} ms", FrameGeneration::instance().active() ? "then generated frames and idle" : "then idle for", r.idle));

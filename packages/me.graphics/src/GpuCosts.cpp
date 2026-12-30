@@ -105,10 +105,15 @@ GpuCostReport GpuCosts::report(double seconds) const {
         if (c.stageLongest == 0.0f) c.stageLongest = longestOf([&](const GpuCost& o) { return o.view == c.view && o.stage == c.stage; });
         r.costs.push_back(std::move(c));
     }
-    r.ui = over(perf::id(perf::Stat::GpuUi), nullptr);
+    r.ui = over(perf::id(perf::Stat::GpuUi), &r.uiLongest);
     r.idle = over(perf::id(perf::Stat::GpuIdle), nullptr);
     // (an API without the times of the whole frame: only the passes are known)
     r.rest = std::max(over(perf::id(perf::Stat::GpuTotal), nullptr) - r.ui - r.passes, 0.0f);
+    for (uint64_t f = end - frames; f < end; ++f) {
+        float outside = perf::valueAt(perf::Stat::GpuTotal, f) - perf::valueAt(perf::Stat::GpuUi, f);
+        for (const Part* p : order) outside -= perf::valueAt(p->metric, f);
+        r.restLongest = std::max(r.restLongest, outside);
+    }
     return r;
 }
 

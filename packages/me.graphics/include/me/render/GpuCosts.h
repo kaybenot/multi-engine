@@ -37,6 +37,7 @@ struct GpuCostReport {
     float passes = 0;            ///< the sum of the costs, ms per frame
     float rest = 0;              ///< work of the frame outside the passes: copies, the game's UI drawn into textures
     float ui = 0, idle = 0;      ///< Stat::GpuUi, Stat::GpuIdle
+    float restLongest = 0, uiLongest = 0;  ///< in the frames they took longest in
     float whole() const { return passes + rest + ui; }
 };
 

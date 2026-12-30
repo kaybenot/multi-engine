@@ -848,6 +848,7 @@ void testGpuCosts(AppWindow& app, SceneRenderer& renderer) {
         whole /= r.frames;
         std::printf("GPU costs: %zu parts, passes %.2f + others %.2f + UI %.2f of %.2f ms\n", r.costs.size(), r.passes, r.rest, r.ui, whole);
         CHECK(std::abs(r.whole() - whole) < whole * 0.01 + 0.05);
+        CHECK(r.uiLongest >= r.ui * 0.999f && r.restLongest >= r.rest * 0.999f);
     }
     // another view instead: after its frames the first one is gone
     draw("Costs 2", 16);
