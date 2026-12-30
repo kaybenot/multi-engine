@@ -3,6 +3,7 @@
 #include "me/packages/Package.h"
 #include "me/rendering/BlendShapes.h"
 #include "me/rendering/PlacedDecals.h"
+#include "me/rendering/QualityOptions.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/RenderingSettings.h"
@@ -17,7 +18,11 @@ class RenderingPackage final : public Package, public WorldHooks {
 public:
     RenderingPackage() { registerRenderingAssetLoaders(); }
     ~RenderingPackage() override { unregisterRenderingAssetLoaders(); }
-    void configure(const ProjectSettings& settings) override { PlacedDecals::instance().setLimit(settings.get<RenderingSettings>().maxPlacedDecals); }
+    void configure(const ProjectSettings& settings) override {
+        const RenderingSettings& rendering = settings.get<RenderingSettings>();
+        PlacedDecals::instance().setLimit(rendering.maxPlacedDecals);
+        setProjectQuality(rendering.qualityLevels, rendering.defaultQuality);
+    }
     void onClientWorldDestroyed(WorldHost& client) override {
         PlacedDecals::instance().forget(&client.hostWorld());
         BlendShapeWeights::instance().forget(&client.hostWorld());

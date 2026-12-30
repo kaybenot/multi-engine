@@ -81,10 +81,10 @@ void applyGameQuality(SceneRenderer& renderer, const RenderingSettings& settings
 
 void applyTextureStreaming(SceneRenderer& renderer, const RenderingSettings& settings) {
     // (the quality level the game has chosen, for the edited scene too: both show the same textures)
-    const int chosen = activeQualityLevel(), memory = textureStreamingOverride().memoryMB;
+    const int chosen = activeQualityLevel();
     SceneRenderer::TextureStreaming streaming;
     streaming.enabled = settings.textureStreaming;
-    streaming.memoryMB = memory >= 0 ? static_cast<uint32_t>(memory) : settings.quality(chosen >= 0 ? static_cast<uint32_t>(chosen) : settings.defaultQuality).textureMemoryMB;
+    streaming.memoryMB = withQualityOverrides(settings.quality(chosen >= 0 ? static_cast<uint32_t>(chosen) : settings.defaultQuality)).textureMemoryMB;
     streaming.uploadMB = settings.textureUploadMB;
     renderer.setTextureStreaming(streaming);
 }

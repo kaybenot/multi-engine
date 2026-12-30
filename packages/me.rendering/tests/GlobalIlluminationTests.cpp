@@ -1,10 +1,17 @@
 // Which way finds the light from the surroundings: the map, the quality level and the player (globalIlluminationOf).
+#include <cctype>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <string>
 
 #include <nlohmann/json.hpp>
 
 #include "me/rendering/Environment.h"
+#include "me/rendering/QualityOptions.h"
 #include "me/rendering/RenderingSettings.h"
+#include "me/rendering/TextureStreaming.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -152,6 +159,79 @@ void testSettings() {
     CHECK(saved("{}").surfaceCacheQuality == QualityLevel{}.surfaceCacheQuality);
 }
 
+// Every value of a quality level can be read and changed by a game's menu, or a preset changes something nobody can see.
+void testOptions() {
+    std::printf("every value of a level\n");
+    std::set<std::string> names;
+    for (const QualityOption& o : qualityOptions()) CHECK(names.insert(o.name).second);
+    const nlohmann::json written = QualityLevel{}.write();
+    for (const auto& [key, value] : written.items()) {
+        if (key == "name" || key == "upscaler" || key == "frameGenerator" || key == "screenSpaceReflections") continue;  // texts; part of ssrQuality
+        if (!names.count(key)) std::printf("  no QualityOption for %s\n", key.c_str());
+        CHECK(names.count(key));
+    }
+    for (const std::string& name : names) CHECK(written.contains(name));
+
+#ifdef ME_QUALITY_OPTIONS_CS
+    // C# has the same names, with a capital first letter
+    std::ifstream file(ME_QUALITY_OPTIONS_CS);
+    std::string source((std::istreambuf_iterator<char>(file)), {});
+    source = source.substr(0, source.find("class GraphicsSettings"));
+    size_t values = 0;
+    for (size_t at = 0; (at = source.find(",\n", at)) != std::string::npos; ++at) ++values;
+    CHECK(values == names.size());
+    for (std::string name : names) {
+        name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+        if (source.find("\n    " + name + ",\n") == std::string::npos) std::printf("  C# has no %s\n", name.c_str());
+        CHECK(source.find("\n    " + name + ",\n") != std::string::npos);
+    }
+#endif
+
+    // Taking every value of another level by itself gives that level: The Road's Low with everything set as in Ultra was not Ultra.
+    const auto levels = RenderingSettings::defaultQualityLevels();
+    for (const QualityOption& o : qualityOptions()) {
+        CHECK(!qualityChoice(o));
+        setQualityChoice(o, o.get(levels[3]));
+        CHECK(qualityChoice(o) == o.get(levels[3]));
+    }
+    nlohmann::json changed = withQualityOverrides(levels[0]).write(), wanted = levels[3].write();
+    changed.erase("name");
+    wanted.erase("name");
+    CHECK(changed == wanted);
+    upscalingOverrides().upscaler = "fsr";
+    resetQualityChoices();
+    CHECK(withQualityOverrides(levels[0]).write() == levels[0].write());
+
+    // the calls C# had before say the same as the options
+    const QualityOption& reflections = *findQualityOption("ssrQuality");
+    shadowOverrides().ssrQuality = 2;
+    CHECK(qualityChoice(reflections) == 2.0f && reflections.get(withQualityOverrides(levels[0])) == 2.0f);
+    CHECK(reflections.get(levels[0]) == 0.0f);  // off there
+    setQualityChoice(*findQualityOption("textureMemoryMB"), 777.0f);
+    CHECK(textureStreamingOverride().memoryMB == 777);
+    setQualityChoice(reflections, std::nullopt);
+    CHECK(shadowOverrides().ssrQuality == -1);
+    resetQualityChoices();
+    CHECK(textureStreamingOverride().memoryMB == -1);
+
+    // what the renderer cannot take becomes what it can
+    setQualityChoice(*findQualityOption("fogSlices"), 1.0f);
+    setQualityChoice(*findQualityOption("cloudsQuality"), 1e12f);
+    setQualityChoice(*findQualityOption("decalResolution"), 700.0f);
+    const QualityLevel odd = withQualityOverrides(levels[2]);
+    CHECK(odd.fogSlices == 16 && odd.cloudsQuality == 3 && odd.decalResolution == 512);
+    resetQualityChoices();
+    CHECK(!findQualityOption("name") && !findQualityOption("nothing"));
+
+    // the level in use
+    CHECK(currentQualityLevel() == 2);
+    setProjectQuality({levels[0], levels[3]}, 0);
+    CHECK(currentQualityLevel() == 0);
+    setActiveQualityLevel(7);
+    CHECK(currentQualityLevel() == 1 && projectQualityLevels()[1].name == "Ultra");
+    setActiveQualityLevel(-1);
+}
+
 }  // namespace
 
 int main() {
@@ -159,5 +239,6 @@ int main() {
     testLevel();
     testPlayer();
     testSettings();
+    testOptions();
     return me::testing::report("global_illumination_tests");
 }
