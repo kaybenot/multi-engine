@@ -453,6 +453,12 @@ void ClientHost::update(float dt) {
         lastCenter_ = streamingCenter();
         streamer_->update(world_, lastCenter_);
     }
+    {  // The own character first, by this frame's time and what the player last wanted: the game code that puts the camera
+       // on it then sees it where this frame shows it. Moved after the game code, the camera stood where the frame before
+       // had been, and its steps had the lengths of other frames than the pictures: a jerk at every uneven frame.
+        ME_PROFILE_SCOPE("Prediction");
+        predict(dt);
+    }
     showPredicted();  // snapshots may have overwritten the own character with older server state
     systems_.each([&](HostSystem& system) { system.preUpdate(world_, dt); });  // e.g. the UI takes its clicks first
     if (listener_) {
@@ -464,11 +470,7 @@ void ClientHost::update(float dt) {
         ME_PROFILE_SCOPE("Events");
         world_.events().dispatch();
     }
-    {
-        ME_PROFILE_SCOPE("Prediction");
-        predict(dt);
-        if (!predictedEntities_.empty()) decayPredictionOffsets(dt);
-    }
+    if (!predictedEntities_.empty()) decayPredictionOffsets(dt);
     placeOwnAttached(*this, attachmentId_, transformId_);
     ME_PROFILE_SCOPE("Network: send");
     flush();

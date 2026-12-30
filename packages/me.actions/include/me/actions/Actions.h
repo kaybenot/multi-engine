@@ -277,7 +277,7 @@ private:
         uint32_t count = 0;
     };
     std::unordered_map<EntityId, Shown> shown_;
-    NetTime shownNow_ = 0;  // netNow() of the previous frame: the time its own entities' poses were shown at
+    NetTime shownNow_ = 0;  // netNow() of the previous frame: when its own entities other than the character were shown
     struct Seen {
         uint16_t sequence = 0;
         int64_t start = 0, end = 0;

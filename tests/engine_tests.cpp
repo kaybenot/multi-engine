@@ -5652,7 +5652,19 @@ public:
         server = l.get();
         return l;
     }
-    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    class Client final : public IClientListener {  // the client's game code
+    public:
+        Client(ClientHost& host, const std::function<void(ClientHost&, float)>& tick) : host_(host), tick_(tick) {}
+        void onTick(float dt) override {
+            if (tick_) tick_(host_, dt);
+        }
+
+    private:
+        ClientHost& host_;
+        const std::function<void(ClientHost&, float)>& tick_;
+    };
+    std::unique_ptr<IClientListener> createClientListener(ClientHost& client, int) override { return std::make_unique<Client>(client, clientTick); }
+    std::function<void(ClientHost&, float)> clientTick;
     const WorldPosition origin;
     Server* server = nullptr;
 };
@@ -5736,6 +5748,43 @@ static void predictCharacter(const WorldPosition& origin) {
     Transform seen;
     CHECK(other.predictedEntity() != own && other.sampleTransform(own, seen));
     CHECK(std::sqrt(distanceSq(seen.position, serverPos())) < 0.2f);
+}
+
+// A camera on the walking character, put there by game code like in a game of the first person: in every frame it goes as
+// far as the character walks in that frame's time, however uneven the frames are.
+static void testCameraOnOwnCharacter() {
+    PredictionTestModule module({});
+    PlaySettings ps;
+    ps.clientCount = 1;
+    PackageSet modules;  // default project: physics on
+    modules.load(ProjectSettings{}, kContextServer | kContextClient);
+    WorldPosition camera;
+    bool turned = false;
+    module.clientTick = [&](ClientHost& client, float) {
+        Transform pose;
+        if (client.predictedEntity() != kInvalidEntity && client.sampleTransform(client.predictedEntity(), pose)) camera = pose.position;
+        client.setMoveIntent(0, turned ? -1.0f : 0.0f, false);  // (away from the wall)
+    };
+    PlaySession session(module, ps, &modules);
+    CHECK(session.start());
+    for (int i = 0; i < 60; ++i) session.update(1.0f / 60);  // connect, spawn, land
+    ClientHost& client = session.client(0);
+    const EntityId own = client.predictedEntity();
+    CHECK(own != kInvalidEntity);
+    if (own == kInvalidEntity) return;
+    const float speed = client.world().get<CharacterController>(own)->moveSpeed;
+    turned = true;
+    for (int i = 0; i < 30; ++i) session.update(1.0f / 60);
+    float worst = 0;
+    for (int i = 0; i < 400; ++i) {
+        const float dt = 0.0104f + static_cast<float>(i * 7919 % 201 - 100) * 0.00003f + (i % 50 == 49 ? 0.012f : 0.0f);  // 7 to 14 ms, some 25
+        const WorldPosition before = camera;
+        session.update(dt);
+        worst = std::max(worst, std::abs((before - camera).z - speed * dt));
+    }
+    std::printf("  the camera's steps differ from the frames' by %.2f mm at most\n", worst * 1000);
+    CHECK(worst < 0.001f);
+    CHECK(client.predictionStats().corrections == 0);
 }
 
 // A modified client sends movement commands much faster than real time: over time it gets as many steps as anybody else.
@@ -9748,6 +9797,7 @@ int main(int argc, char** argv) {
         {"several colliders on one body, on clients", testColliderPartsOnClients},
         {"movement commands faster than real time", testCommandRate},
         {"character prediction and correction", testCharacterPrediction},
+        {"camera on the own character", testCameraOnOwnCharacter},
         {"character prediction 1200 km from the origin", testCharacterPredictionFarAway},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
