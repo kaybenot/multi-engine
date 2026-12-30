@@ -148,6 +148,11 @@ struct EngineInput {
 const std::vector<EngineInput>& engineInputs();
 const EngineInput* findEngineInput(const std::string& id);
 
+// Parallax Occlusion Mapping (me_relief.slang, docs/design/parallax-relief.md): the node's type, and the helper code whose presence
+// makes the generator compile a graph with ME_RELIEF.
+inline constexpr const char* kReliefNode = "uv.relief";
+inline constexpr const char* kReliefInclude = "me_relief";
+
 // Registration of the built-in node groups (NodesXxx.cpp).
 void registerInputNodes(NodeLibrary& lib);
 void registerMathNodes(NodeLibrary& lib);

@@ -45,6 +45,7 @@ if(ME_BUILD_TESTS)
     # every node through code generation and slangc
     add_executable(shadergraph_tests tests/ShaderGraphTests.cpp)
     target_link_libraries(shadergraph_tests PRIVATE me_shadergraph_core)
+    target_include_directories(shadergraph_tests PRIVATE ${PROJECT_SOURCE_DIR}/editor/src)  # SurfaceGraphs.h
     me_warnings(shadergraph_tests)
     add_test(NAME shadergraph_tests COMMAND shadergraph_tests ${ME_SLANGC} ${ME_SHADER_LIB_DIR} ${CMAKE_BINARY_DIR}/shadergraph_tests)
 endif()

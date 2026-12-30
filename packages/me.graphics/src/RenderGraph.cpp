@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/render/FrameCapture.h"
 #include "me/rhi/Debug.h"
@@ -209,6 +210,7 @@ void RGBuilder::setDepth(RGTexture t, RGLoad load, float clear, bool write, uint
 }
 
 void RGBuilder::sideEffects() { graph_.passes_[pass_].sideEffects = true; }
+void RGBuilder::costPerLabel() { graph_.passes_[pass_].costPerLabel = true; }
 
 const RGTextureDesc& RGBuilder::desc(RGTexture t) const { return graph_.textures_[t.id].desc; }
 
@@ -290,6 +292,8 @@ void RenderGraph::begin(uint32_t frameIndex) {
     if (slot.frame == frameNumber) return;
     readTimings(frameIndex);
     slot.frame = frameNumber;
+    slot.statistics = perf::frames();
+    slot.costs = gpuCosts().wanted();
     slot.count = 0;
     slot.reset = false;
     // (passes past the most the device's pool can have are not timed: WebGPU's query sets are small)
@@ -792,15 +796,28 @@ void RenderGraph::readTimings(uint32_t slot) {
     if (!device_->timestamps(timestamps_, base, static_cast<uint32_t>(s.count * 2), timestampScratch_.data())) return;
     // the results replace the previous ones (vectors and strings keep their memory)
     size_t n = 0;
+    uint64_t done = 0;                // when the passes before were done
+    const TimedPass* before = nullptr;
     for (size_t i = 0; i < s.count; ++i) {
-        const uint64_t a = timestampScratch_[i * 2], b = timestampScratch_[i * 2 + 1];
+        uint64_t a = timestampScratch_[i * 2];
+        const uint64_t b = timestampScratch_[i * 2 + 1];
         if (b < a) continue;
+        if (const TimedPass& p = s.passes[i]; p.depth == 0) {
+            // A pass takes the time from the end of the ones before it to its own: what of it ran beside them took no time of its
+            // own, and what the card waited for in between are the pass's barriers.
+            const bool next = before && before->execution == p.execution && before->label == p.label;
+            a = std::min(next ? done : std::max(a, done), b);
+            done = std::max(done, b);
+            before = &p;
+        }
         if (n == lastTimes_.size()) lastTimes_.emplace_back();
         Measured& m = lastTimes_[n++];
         m.label = s.passes[i].label;
         m.name = s.passes[i].name;
+        m.execution = s.passes[i].execution;
         m.occurrence = s.passes[i].occurrence;
         m.depth = s.passes[i].depth;
+        m.cost = s.passes[i].cost;
         m.groups = s.passes[i].groups;
         m.beginNs = static_cast<uint64_t>(static_cast<double>(a) * timestampPeriodNs_);
         m.endNs = static_cast<uint64_t>(static_cast<double>(b) * timestampPeriodNs_);
@@ -808,6 +825,25 @@ void RenderGraph::readTimings(uint32_t slot) {
     }
     lastTimes_.resize(n);
     if (profiling::gpuTimeline()) sendGpuZones(slot);
+    if (s.costs) sendCosts(s.statistics);
+}
+
+// What each stage and effect took (GpuCosts). The label groups of a pass come right after it.
+void RenderGraph::sendCosts(uint64_t frame) {
+    for (size_t i = 0; i < lastTimes_.size();) {
+        const Measured& pass = lastTimes_[i++];
+        float inside = 0.0f;
+        for (; i < lastTimes_.size() && lastTimes_[i].depth != 0; ++i) {
+            const Measured& label = lastTimes_[i];
+            if (label.depth != 1 || !label.cost) continue;
+            std::string_view name = label.name;  // "Cascade 2": all of them together
+            if (const size_t end = name.find_last_not_of("0123456789"); end != std::string_view::npos && end + 1 < name.size() && name[end] == ' ') name = name.substr(0, end);
+            costs_.add(label.label, label.groups, name, label.ms);
+            inside += label.ms;
+        }
+        costs_.add(pass.label, pass.groups, pass.name, std::max(pass.ms - inside, 0.0f));
+    }
+    costs_.finish(frame);
 }
 
 // The profiler records: the slot's passes and label groups as GPU zones on the CPU's clock.
@@ -879,7 +915,7 @@ void RenderGraph::sendGpuZones(uint32_t slot) {
 
 // Copies a pass's commands and puts timestamps around its label groups (not the pass's own label,
 // timed already). Groups past the pool's room stay untimed; the pool grows for the next frame.
-void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase, const std::string& groups) {
+void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase, const std::string& groups, bool cost) {
     labelStack_.clear();
     int depth = 0;
     rhi::CommandList::Reader reader(from);
@@ -900,6 +936,8 @@ void RenderGraph::spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to
             if (slot.count == slot.passes.size()) slot.passes.emplace_back();
             TimedPass& tp = slot.passes[slot.count];
             tp.label = label_;
+            tp.execution = 0;
+            tp.cost = cost;
             tp.name.assign(reinterpret_cast<const char*>(data + sizeof l), l.length);
             tp.occurrence = 0;
             tp.depth = static_cast<uint16_t>(depth - 1);
@@ -982,6 +1020,8 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
     ME_PROFILE_SCOPE("Render graph: execute");
     if (!compiled_) compile();
 
+    uint32_t execution = 0;  // the same label earlier in this frame (previews)
+    for (size_t i = 0; i < currentCount_; ++i) execution += current_[i].label == label_;
     // this execution's record (reused between frames)
     if (currentCount_ == current_.size()) current_.emplace_back();
     RGExecutionInfo& info = current_[currentCount_++];
@@ -1039,7 +1079,7 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             if (!passes_[j].culled && passes_[j].name.size() == p.name.size() && passes_[j].name == p.name) ++occurrence;
         for (size_t k = 0; k < lastTimes_.size(); ++k) {
             const Measured& m = lastTimes_[(timeCursor + k) % lastTimes_.size()];
-            if (m.depth == 0 && m.occurrence == occurrence && m.name == p.name && m.label == label_) {
+            if (m.depth == 0 && m.occurrence == occurrence && m.execution == execution && m.name == p.name && m.label == label_) {
                 pi.gpuMs = m.ms;
                 pi.gpuBeginNs = m.beginNs;
                 pi.gpuEndNs = m.endNs;
@@ -1061,7 +1101,7 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
         const profiling::Scope passZone(profiling::sink() ? profiling::intern(p.name) : "");
         // the profiler's GPU track: label groups inside non-raster passes get timestamps (Vulkan:
         // timestamps may sit anywhere; WebGPU only at pass boundaries)
-        const bool timeLabels = !capture_ && timing && profiling::gpuTimeline() && p.type != RGPassType::Raster &&
+        const bool timeLabels = !capture_ && timing && (profiling::gpuTimeline() || (slot.costs && p.costPerLabel)) && p.type != RGPassType::Raster &&
                                 device_->caps().backend == rhi::Backend::Vulkan;
         if (timeLabels) labelList_.reset();
         rhi::CommandList& out = capture_ ? passList_ : timeLabels ? labelList_ : cmd;
@@ -1161,15 +1201,17 @@ void RenderGraph::execute(rhi::CommandList& cmd) {
             TimedPass& tp = slot.passes[slot.count++];
             tp.label = label_;
             tp.name = p.name;
+            tp.execution = execution;
             tp.occurrence = occurrence;
             tp.depth = 0;
-            // the path only for the profiler's GPU track (the timestamps come back a few frames later)
-            if (profiling::gpuTimeline()) tp.groups = groupPathOf(p.group);
+            tp.cost = false;
+            // the path only for the profiler's GPU track and the costs (the timestamps come back a few frames later)
+            if (profiling::gpuTimeline() || slot.costs) tp.groups = groupPathOf(p.group);
             else tp.groups.clear();
         }
         out.endLabel();
         if (timeLabels) {
-            spliceTimedLabels(labelList_, cmd, slot, queryBase, groupPathOf(p.group));
+            spliceTimedLabels(labelList_, cmd, slot, queryBase, groupPathOf(p.group), p.costPerLabel);
         }
         if (capture_) captureAfter(cmd, static_cast<uint32_t>(passIndex));
     }

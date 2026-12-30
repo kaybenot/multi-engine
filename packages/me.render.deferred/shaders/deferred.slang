@@ -23,6 +23,7 @@
 //   set 1, 4   the light records of the objects (the pass Surface Lights, me_baselight.slang)
 // psDeferredLightingMsaa reads the same five with several samples.
 #define ME_MATERIAL_TEXTURES 5  // (me_tier.slang)
+#define ME_RELIEF 1             // surfaces with a relief may be in its shadow (me_gbuffer.slang)
 #include "me_core.slang"
 #include "me_lighting.slang"
 #include "me_gbuffer.slang"

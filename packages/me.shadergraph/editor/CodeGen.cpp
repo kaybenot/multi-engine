@@ -353,6 +353,18 @@ public:
         outExpr.clear();
     }
 
+    // Whether a relief of the graph (the node Parallax Occlusion Mapping) can cut the surface at its outline: not with the switch
+    // off on the node itself.
+    bool cutsSilhouettes() const {
+        constexpr int kSilhouettes = 3;  // the node's input
+        if (!globals.count(kReliefInclude)) return false;
+        return std::any_of(graph.nodes.begin(), graph.nodes.end(), [&](const Node& n) {
+            if (n.type != kReliefNode || !emitted.count(n.id)) return false;
+            const auto value = n.values.find(kSilhouettes);
+            return options.liveConstants || graph.linkTo(n.id, kSilhouettes) || value == n.values.end() || value->second[0] != 0.0f;
+        });
+    }
+
     // Offsets of the properties (one float4 each) and the slots of the textures.
     void layoutProperties() {
         int slots = 0;
@@ -491,6 +503,7 @@ public:
         src << "#define ME_HAS_NORMAL " << (hasNormal ? 1 : 0) << "\n";
         src << "#define ME_NORMAL_SPACE " << static_cast<int>(s.normalSpace) << "\n";
         if (surfaceType != SurfaceType::Standard) src << "#define ME_SURFACE_TYPE " << static_cast<int>(surfaceType) << "\n";
+        if (globals.count(kReliefInclude)) src << "#define ME_RELIEF 1\n";
         src << "#define ME_FULLSCREEN " << (fullScreen ? 1 : 0) << "\n";
         src << "#include \"me_core.slang\"\n#include \"me_lighting.slang\"\n";
         if (fullScreen) src << "#include \"me_fullscreen.slang\"\n";
@@ -825,6 +838,7 @@ CodeGenResult generate(const Graph& graph, const CodeGenOptions& options) {
     sh.state.depthWrite = s.depthWrite == 1 || (s.depthWrite == 0 && !sh.state.transparent);
     sh.state.depthTest = s.depthTest;
     sh.state.alphaClip = s.alphaClip;
+    sh.state.silhouettes = gen.cutsSilhouettes();
     sh.state.queue = s.queue;
     // a connected vertex position may change every frame (wind, waves): shadow caching must not trust it
     const NodeId vertexMaster = graph.master(true);
@@ -834,6 +848,7 @@ CodeGenResult generate(const Graph& graph, const CodeGenOptions& options) {
         sh.state.depthWrite = false;
         sh.state.cull = CullMode::Off;
         sh.state.alphaClip = false;
+        sh.state.silhouettes = false;
         sh.state.vertexOffset = false;
     }
     sh.state.instancedMaterials = !sh.state.fullScreen;

@@ -84,6 +84,12 @@ public enum QualityOption
     ReflectionProbeFaces,
     /// <summary>How many times a frame the picture is copied for what shows through glass.</summary>
     RefractionLayers,
+    /// <summary>The most steps the view takes through a relief (also <see cref="GraphicsSettings.ReliefSteps"/>); 0: those surfaces are flat.</summary>
+    ReliefSteps,
+    /// <summary>Switch: the outline of reliefs (also <see cref="GraphicsSettings.ReliefSilhouettes"/>).</summary>
+    ReliefSilhouettes,
+    /// <summary>Switch: shadows reliefs throw on themselves (also <see cref="GraphicsSettings.ReliefShadows"/>).</summary>
+    ReliefShadows,
     /// <summary>The most decals in a view, the nearest ones; 0: none.</summary>
     MaxDecals,
     /// <summary>Pixels along a side of the decals' pictures, a power of two, 16 and more.</summary>

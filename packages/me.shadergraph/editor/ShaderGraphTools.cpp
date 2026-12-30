@@ -225,13 +225,16 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
             "colors), for ground and roads: _BaseMap, _BaseColor, _NormalMap, _NormalStrength, _OrmMap (height in alpha), _Smoothness, _Size "
             "(meters per repeat), _HeightOffset, _ThreeSides (cliffs), _MeshUv, the same with 1 to 4 after the name for the layers, and "
             "_HeightBlend, _FarTiling, _FarDistance for all. "
+            "Shader 'Standard Relief' (created when missing) is Standard Lit with real depth from a height map (parallax occlusion mapping): _HeightMap "
+            "(red: white lies on the mesh, black _ReliefDepth meters below it), _ReliefDepth, _Silhouettes (0: no outline at curved edges, cheaper), _CutEdges and "
+            "_Edges (min u, min v, max u, max v of the mesh: the relief also ends there, for walls), _ReliefShadows. "
             "Put it on an entity through the Model component's 'material' field (scene_update_entity). 'type' picks a sibling of Standard Lit with the same "
             "properties and more: skin (_Subsurface, _SubsurfaceColor, _Thickness: 0 thin like an ear, 1 solid), leaves (_Translucency, "
             "_TranslucencyColor, _Cutoff; two-sided), clearCoat (_Coat, _CoatSmoothness), cloth (_SheenColor, _SheenRoughness), glass "
             "(_Transmission, _Ior, _GlassThickness in meters, _AbsorptionColor, _AbsorptionDistance; _BaseColor tints it, _Smoothness below 1 frosts it).",
         .input = ToolSchema()
                      .string("path", "New file under Assets/, e.g. 'Assets/Materials/Red.mat'", true)
-                     .string("shader", "A .shadergraph path or asset id, or 'Layered Lit' (default: Assets/Shaders/Standard Lit.shadergraph, the engine's lit shader, created when missing)")
+                     .string("shader", "A .shadergraph path or asset id, or 'Layered Lit' or 'Standard Relief' (default: Assets/Shaders/Standard Lit.shadergraph, the engine's lit shader, created when missing)")
                      .choice("type", "Instead of a shader: what it is made of (default standard)", kSurfaceTypeChoices)
                      .object("values", "Property reference -> [x, y, z, w], e.g. {\"_BaseColor\": [1, 0, 0, 1]}")
                      .object("textures", "Property reference -> texture path or asset id"),
@@ -252,6 +255,9 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                 } else if (shader == kLayeredLitName) {
                     if (!ensureLayeredLit(ctx.assets(), &error)) throw ToolError(error);
                     m.shader = layeredLitId(ctx.assets());
+                } else if (shader == kStandardReliefName) {
+                    if (!ensureReliefGraph(ctx.assets(), &error)) throw ToolError(error);
+                    m.shader = kStandardReliefId;
                 } else if (!shader.empty()) {
                     m.shader = assetOf(ctx, shader);
                 } else {

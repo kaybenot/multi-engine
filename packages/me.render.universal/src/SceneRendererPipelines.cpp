@@ -260,7 +260,7 @@ rhi::Pipeline PipelineCache::shadowPipelineFor(ShaderHandle handle, bool backgro
     s.shadowFormat = format;
     const CompiledShader& meta = *s.meta;
     // alpha clip needs the graph's fragment stage (psShadow); everything else is depth only
-    const bool clip = meta.state.alphaClip && !meta.shadowSpirv.empty();
+    const bool clip = meta.state.clips() && !meta.shadowSpirv.empty();
     rhi::ShaderModule vs = createModule(device, clip ? meta.vertexSpirv : withConstant(meta.vertexSpirv, kDepthOnlyConstant, true), meta.name + " (vertex)");
     rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
     PipelineDesc d;
@@ -305,7 +305,7 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
     GpuShader& s = shaders_[handle];
     // alpha-clipped shaders: the graph's psShadow (the same clip as the shadow maps), which writes the normal too
     // (docs/design/ssgi.md §2.2). Without them here the effects would see what is behind these surfaces.
-    const bool clip = s.meta->state.alphaClip;
+    const bool clip = s.meta->state.clips();
     const uint32_t slot = sampleSlot(samples);
     if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
     const CompiledShader& meta = *s.meta;
@@ -349,11 +349,11 @@ rhi::Pipeline PipelineCache::depthPipelineFor(ShaderHandle handle, uint32_t samp
     s.depthFailed[slot] = true;
     // (the opaque pass draws the surface again where it is the nearest: its test has to pass at the same depth)
     const bool sameDepthPasses = state.depthTest == DepthTest::LessEqual || state.depthTest == DepthTest::Equal;
-    if (state.transparent || state.fullScreen || state.vertexSource != 0 || !state.depthWrite || !sameDepthPasses || (state.alphaClip && meta.shadowSpirv.empty())) return {};
+    if (state.transparent || state.fullScreen || state.vertexSource != 0 || !state.depthWrite || !sameDepthPasses || (state.clips() && meta.shadowSpirv.empty())) return {};
     rhi::Device& device = *ctx_;
     rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
-    rhi::ShaderModule ps = state.alphaClip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
-    if (vs && (ps || !state.alphaClip)) {
+    rhi::ShaderModule ps = state.clips() ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
+    if (vs && (ps || !state.clips())) {
         PipelineDesc d;
         d.name = meta.name + " (depth)";
         d.asset = s.asset;
@@ -399,7 +399,7 @@ rhi::Pipeline PipelineCache::surfaceLightPipelineFor(ShaderHandle handle, uint32
         d.depth = kDepthFormat;
         d.depthWrite = 0;
         // the depth has the holes of alpha-clipped surfaces, this fragment stage does not make them
-        d.depthTest = static_cast<int>(meta.state.alphaClip ? DepthTest::Equal : DepthTest::LessEqual);
+        d.depthTest = static_cast<int>(meta.state.clips() ? DepthTest::Equal : DepthTest::LessEqual);
         d.samples = 1u << slot;
         if (background) d.mode = rhi::PipelineMode::Background;
         s.lightPipeline[slot] = createPipeline(d);

@@ -16,6 +16,7 @@
 #include "LayeredLit.h"
 #include "NodeLibrary.h"
 #include "Subgraph.h"
+#include "SurfaceGraphs.h"
 
 using namespace me;
 using namespace me::shadergraph;
@@ -316,6 +317,29 @@ int main(int argc, char** argv) {
         node->texts["Body"] = "Mask = Amount;\nOut = Color * Tex.Sample(float2(0.5, 0.5)).rgb * Mask;";
         check(g.connect(n, 0, g.master(false), 0), "custom function connects");
         check(generateAndCompile(g, "custom_inline"), "custom function (inline)");
+    }
+
+    // --- reliefs from height maps: Standard Relief, and when a graph cuts the surface at the relief's outline
+    {
+        Graph g, back;
+        std::string error;
+        check(fromJson(me::editor::reliefGraph(), g, &error), "Standard Relief: " + error);
+        check(fromJson(toJson(g), back) && toJson(back) == toJson(g), "Standard Relief: JSON round trip");
+        const CodeGenResult r = generate(g, {"standard_relief"});
+        check(r.ok() && r.shader.state.silhouettes && !r.shader.state.alphaClip && r.shader.state.clips() && r.shader.find(kSilhouettesReference), "Standard Relief cuts its outline");
+        check(r.source.find("#define ME_RELIEF 1") != std::string::npos, "Standard Relief tells the shader library");
+        check(r.source.find(".Sample(") == std::string::npos && r.source.find(".SampleGrad(") != std::string::npos, "every map is read with the surface's own slopes");
+        check(generateAndCompile(g, "standard_relief"), "Standard Relief compiles");
+        for (const bool on : {true, false}) {  // the switch on the node itself
+            Graph own = makeDefaultGraph(MaterialModel::Lit);
+            const NodeId relief = own.add(kReliefNode, 0, 0), color = own.add("texture.sample", 0, 0);
+            own.find(relief)->values[3] = {on ? 1.0f : 0.0f, 0, 0, 0};
+            check(own.connect(relief, 0, color, 1) && own.connect(color, 0, own.master(false), 0), "a relief's UV goes into Sample Texture 2D");
+            const CodeGenResult o = generate(own, {"own_relief"});
+            check(o.ok() && o.shader.state.silhouettes == on, std::string("a relief with its outline ") + (on ? "on" : "off"));
+        }
+        const CodeGenResult plain = generate(makeDefaultGraph(MaterialModel::Lit), {"plain"});
+        check(!plain.shader.state.clips() && plain.source.find("ME_RELIEF") == std::string::npos, "a graph without a relief is as it was");
     }
 
     // --- Layered Lit: the engine's graph of layers, the same file in every project

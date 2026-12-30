@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdio>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -129,6 +130,38 @@ inline nlohmann::json surfaceGraph(SurfaceType type) {
             break;
     }
     b.graph["notes"].push_back({{"id", 2}, {"rect", {-420.0, 1180.0 - 80.0, 700.0, 110.0}}, {"text", note}});
+    return b.graph;
+}
+
+// Standard Relief (docs/design/parallax-relief.md): Standard Lit whose maps are read where the view meets a height map.
+inline nlohmann::json reliefGraph() {
+    surfacegraph::Builder b;
+    std::vector<int> samples;
+    for (const nlohmann::json& n : b.graph["nodes"])
+        if (n["type"] == "texture.sample") samples.push_back(n["id"].get<int>());
+    b.y = 1300;
+    const int map = b.addProperty("Height Map", "_HeightMap", "texture2d", {0, 0, 0, 0}, false, 1, 0, -1100);
+    const auto put = [&](const char* name, const char* reference, const char* type, std::array<float, 4> value, bool slider = false, float most = 1.0f) {
+        b.y += 100;
+        return b.addProperty(name, reference, type, value, slider, most, 0, -1100);
+    };
+    const int depth = put("Relief Depth", "_ReliefDepth", "float", {0.05f, 0, 0, 0}, true, 0.5f);
+    const int silhouettes = put("Silhouettes", kSilhouettesReference, "bool", {1, 0, 0, 0});
+    const int cut = put("Cut Edges", "_CutEdges", "bool", {0, 0, 0, 0});
+    const int edges = put("Edges", "_Edges", "vector4", {0, 0, 1, 1});
+    const int shadows = put("Relief Shadows", "_ReliefShadows", "float", {1, 0, 0, 0}, true);
+    b.y = 1300;
+    const int relief = b.addNode("uv.relief", -800, {{"Channel", 0}, {"Default", 0}, {"Filter", 2}, {"Wrap", 0}});
+    b.link(map, 0, relief, 0);
+    b.link(depth, 0, relief, 2);
+    b.link(silhouettes, 0, relief, 3);
+    b.link(cut, 0, relief, 4);
+    b.link(edges, 0, relief, 5);
+    b.link(shadows, 0, relief, 6);
+    for (const int sample : samples) b.link(relief, 0, sample, 1);
+    b.graph["notes"].push_back({{"id", 2}, {"rect", {-1100.0, 1120.0, 700.0, 130.0}}, {"text",
+        "Height Map (red): white lies on the mesh, black is Relief Depth meters below it. Silhouettes: the relief stands out at the edge of curved surfaces "
+        "(off: cheaper). Cut Edges: also at the sides of Edges, a rectangle in the mesh's UVs (min x, min y, max x, max y), for walls and tiles that end there."}});
     return b.graph;
 }
 

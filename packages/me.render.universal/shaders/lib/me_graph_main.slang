@@ -9,7 +9,7 @@
 // and optionally these switches (0/1 unless noted):
 //   ME_UNLIT, ME_ALPHA_CLIP, ME_TRANSPARENT, ME_PREMULTIPLY, ME_TWO_SIDED (flip normals of back
 //   faces), ME_HAS_NORMAL (the surface normal is connected), ME_NORMAL_SPACE (0 tangent,
-//   1 object, 2 world).
+//   1 object, 2 world), ME_RELIEF (the graph has a relief from a height map: me_relief.slang).
 //
 // The vertex stage of a graph only says where a vertex is in object space (default: unchanged);
 // the object -> world -> clip transform is always done here, so a graph never has to build it.
@@ -21,7 +21,7 @@
 // With ME_TEXTURE_TABLE=1 the textures come from the renderer's table (set 3), at places the values hold.
 //
 // Shadow maps are drawn with the same vsMain (meFrame then describes the light's view, see
-// meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs are also
+// meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs, and those whose relief has silhouettes, are also
 // compiled with psShadow, which clips (and writes the normal for the depth prepass): opaque ones need no
 // fragment stage in shadow maps.
 //
@@ -58,6 +58,12 @@
 #endif
 #ifndef ME_MATERIAL_OVERRIDES
 #define ME_MATERIAL_OVERRIDES 0
+#endif
+#ifndef ME_RELIEF
+#define ME_RELIEF 0
+#endif
+#if ME_RELIEF
+#include "me_relief.slang"
 #endif
 
 struct MEVertexInput
@@ -257,9 +263,21 @@ float4 psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 {
     float3 t, b;
     MEGraphInput g = meFragmentInput(v, frontFace, t, b);
+#if ME_RELIEF
+    meReliefOutline = !ME_ALPHA_CLIP;  // (without alpha nothing else of the surface counts here)
+#endif
     SGSurface s = sgSurface(g);
+#if ME_RELIEF
+    if (meReliefCut)
+        discard;
+#if ME_ALPHA_CLIP
     if (s.alpha < s.alphaClip)
         discard;
+#endif
+#else
+    if (s.alpha < s.alphaClip)
+        discard;
+#endif
     float3 n = g.normalWS;
 #if !ME_TWO_SIDED
     if (!frontFace)  // (meFragmentInput turns it for two-sided graphs only)
@@ -330,6 +348,9 @@ MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b, uint lay
 #if ME_SURFACE_TYPE
     surface.type = meSurfaceTypeOf(s, g);
 #endif
+#if ME_RELIEF
+    surface.reliefSun = meReliefSun;
+#endif
     meApplyDecals(surface, g.positionWS, g.normalWS, layers);
     return surface;
 }
@@ -341,8 +362,15 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
     MEGraphInput g = meFragmentInput(v, frontFace, t, b);
     MEInstance inst = g.instance;
 
+#if ME_RELIEF
+    meReliefSunWanted = !ME_UNLIT;
+#endif
     SGSurface s = sgSurface(g);
 
+#if ME_RELIEF
+    if (meReliefCut)
+        discard;
+#endif
 #if ME_ALPHA_CLIP
     if (s.alpha < s.alphaClip)
         discard;
@@ -392,7 +420,14 @@ MEGBufferOutput psGBuffer(MEVaryings v, bool frontFace : SV_IsFrontFace)
 {
     float3 t, b;
     MEGraphInput g = meFragmentInput(v, frontFace, t, b);
+#if ME_RELIEF
+    meReliefSunWanted = true;
+#endif
     SGSurface s = sgSurface(g);
+#if ME_RELIEF
+    if (meReliefCut)
+        discard;
+#endif
 #if ME_ALPHA_CLIP
     if (s.alpha < s.alphaClip)
         discard;

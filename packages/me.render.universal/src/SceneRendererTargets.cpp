@@ -33,7 +33,10 @@ void SceneRenderer::setShadowSettings(const ShadowSettings& settings) {
     shadowsConfigured_ = true;
 }
 
-void SceneRenderer::setQuality(const QualityLevel& quality) { quality_ = tierLimits(quality, ctx_ ? ctx_->caps().tier : rhi::Tier::Full); }
+void SceneRenderer::setQuality(const QualityLevel& quality) {
+    quality_ = tierLimits(quality, ctx_ ? ctx_->caps().tier : rhi::Tier::Full);
+    if (useSilhouettes(quality_.reliefSilhouettes && quality_.reliefSteps > 0)) clearShadowCaches();  // (they show the outlines too)
+}
 
 void SceneRenderer::setTextureMipBias(float bias) {
     if (!ctx_ || ctx_->caps().backend != rhi::Backend::Vulkan) return;  // (WebGPU's samplers have none)

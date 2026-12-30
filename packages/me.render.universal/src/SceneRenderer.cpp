@@ -1187,6 +1187,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         bool anyCascade = false, anyTile = false;
         for (const ShadowDraw& d : shadowDraws_) (d.layer >= 0 ? anyCascade : anyTile) = true;
         graph_.addPass("Shadows", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+            b.costPerLabel();  // the sun's cascades, the tiles of lamps
             if (anyCascade) {
                 // a cascade kept from an earlier frame must survive the pass: read-write keeps the layers' content
                 bool kept = false;
@@ -1224,6 +1225,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         if (lateCascades || lateTiles) {
             graph_.addPass("Shadows (Disoccluded)", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+                b.costPerLabel();
                 if (lateCascades) b.readWrite(build_.cascades, RGUsage::DepthAttachment);
                 if (lateTiles) {
                     b.readWrite(build_.atlas, RGUsage::DepthAttachment);
@@ -2174,6 +2176,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.extensionLights[1] = static_cast<float>(extensionLights.binStride - 1);
         }
         if (build_.keepSmoothness) fd.extensionLights[2] = 1.0f;
+        fd.relief[0] = static_cast<float>(quality_.reliefSteps);
+        fd.relief[1] = quality_.reliefSilhouettes ? 1.0f : 0.0f;
+        fd.relief[2] = quality_.reliefShadows ? 1.0f : 0.0f;
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = effects_->shadowsTraced() ? 2.0f : 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
             std::memcpy(fd.ssgi, ssgi_->frameData(), sizeof(fd.ssgi));

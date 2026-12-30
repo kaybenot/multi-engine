@@ -7,6 +7,7 @@
 //   target 0  RGBA8 unorm   rgb = base color, sRGB-encoded         a = occlusion
 //   target 1  RGBA16 float  rgb = normal in 0..1                   a = 1 + smoothness (at least 1/1024: the prepass writes 1); 0 = no normal
 //   target 2  RGBA16 float  rgb = emission (linear, not exposed)    a = 1 + metallic + 2 x highlight (0..15); 0 = no surface
+// A surface in the shadow of its own relief: target 2's alpha is 64 or more, metallic, highlight and that shadow packed (packRelief).
 // Leaves: target 2's alpha is that value below 0, its rgb what they let through instead of the emission. Leaves that glow
 // have both in there, packed, below 0 too.
 #include <algorithm>
@@ -44,6 +45,7 @@ struct GBufferSurface {
     float highlight = 0.0f;            // editor selection 0..1
     bool leaves = false;               // the material type Leaves
     Vec3 through{0.0f, 0.0f, 0.0f};    // leaves: translucency x its color
+    float reliefSun = 1.0f;            // the main light that reaches it past its own relief 0..1 (leaves do not keep it)
 };
 
 /// The three targets' texels as the GPU stores them (quantized to the formats).
@@ -88,6 +90,20 @@ inline void unpackGlow(float packed, float& emission, float& through) {
     through *= through;
 }
 
+/// meGBufferPackRelief, meGBufferUnpackRelief: 13 bits in a half float from 64 on.
+inline float packRelief(float metallic, float step, float sun) {
+    const uint32_t bits = static_cast<uint32_t>(std::nearbyint(saturate(metallic) * 15.0f)) | static_cast<uint32_t>(step) << 4u |
+                          static_cast<uint32_t>(std::nearbyint(saturate(sun) * 31.0f)) << 8u;
+    return std::ldexp(static_cast<float>(1024u + (bits & 1023u)), static_cast<int>(bits >> 10u) - 4);
+}
+inline void unpackRelief(float packed, float& metallic, float& step, float& sun) {
+    const int exponent = std::ilogb(packed);
+    const uint32_t bits = static_cast<uint32_t>(exponent - 6) << 10u | (static_cast<uint32_t>(std::nearbyint(std::ldexp(packed, 10 - exponent))) & 1023u);
+    metallic = static_cast<float>(bits & 15u) / 15.0f;
+    step = static_cast<float>(bits >> 4u & 15u);
+    sun = static_cast<float>(bits >> 8u) / 31.0f;
+}
+
 /// meEncodeGBuffer, then the targets' formats.
 inline GBufferTexels encodeGBuffer(const GBufferSurface& s) {
     GBufferTexels t;
@@ -98,6 +114,7 @@ inline GBufferTexels encodeGBuffer(const GBufferSurface& s) {
     auto emission = [](float e) { return roundToHalf(std::clamp(e, -kMaxEmission, kMaxEmission)); };
     t.target2 = {emission(s.emission.x), emission(s.emission.y), emission(s.emission.z),
                  roundToHalf(1.0f + saturate(s.metallic) + 2.0f * std::nearbyint(saturate(s.highlight) * kHighlightSteps))};
+    if (!s.leaves && s.reliefSun < 0.98f) t.target2[3] = roundToHalf(packRelief(s.metallic, std::nearbyint(saturate(s.highlight) * kHighlightSteps), s.reliefSun));
     if (s.leaves) {
         const Vec3 in{std::max(s.through.x, 0.0f), std::max(s.through.y, 0.0f), std::max(s.through.z, 0.0f)};
         const bool glows = s.emission.x > 0.0f || s.emission.y > 0.0f || s.emission.z > 0.0f;
@@ -117,8 +134,10 @@ inline bool decodeGBuffer(const GBufferTexels& t, GBufferSurface& s) {
     s.normal = normalize(Vec3{t.target1[0] * 2.0f - 1.0f, t.target1[1] * 2.0f - 1.0f, t.target1[2] * 2.0f - 1.0f});
     s.smoothness = saturate(t.target1[3] - 1.0f);
     const float mark = std::fabs(t.target2[3]);
-    const float step = std::clamp(std::floor((mark - 1.0f) * 0.5f), 0.0f, kHighlightSteps);
+    float step = std::clamp(std::floor((mark - 1.0f) * 0.5f), 0.0f, kHighlightSteps);
     s.metallic = saturate(mark - 1.0f - 2.0f * step);
+    s.reliefSun = 1.0f;
+    if (mark >= 48.0f) unpackRelief(mark, s.metallic, step, s.reliefSun);
     s.emission = {t.target2[0], t.target2[1], t.target2[2]};
     s.highlight = step / kHighlightSteps;
     s.leaves = t.target2[3] < 0.0f;

@@ -29,6 +29,9 @@ struct MESurface
 #if ME_SURFACE_TYPE
     MESurfaceType type; // what its material type adds (me_surface_types.slang)
 #endif
+#if defined(ME_RELIEF) && ME_RELIEF
+    float reliefSun;    // the main light that reaches it past its own relief (me_relief.slang)
+#endif
 };
 
 // ------------------------------------------------------------------------------ light data
@@ -1237,8 +1240,13 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
     const float3 facet = meFacetNormal(positionWS, b.v);  // (derivatives: before any branch)
 
     float4 mask = meBaseShadowMask(s.light);
+#if defined(ME_RELIEF) && ME_RELIEF
+    const float reliefSun = s.reliefSun;
+#else
+    const float reliefSun = 1.0;
+#endif
 #if ME_SURFACE_TYPE
-    float3 direct = meTypeMainLight(b, positionWS, mask);
+    float3 direct = meTypeMainLight(b, positionWS, mask, reliefSun);
 #else
     // main light (shadow looked up only where the surface faces it)
     float3 l = meMainLightDirection();
@@ -1256,7 +1264,7 @@ float3 meShadeLit(MESurface s, float3 positionWS, float3 viewDirWS)
 #endif
             shadow = min(shadow, meMainLightShadow(positionWS, b.n, lerp(1.0, meMaskChannel(mask, meFrame.sunColor.w), meFrame.shadowMain.y)));
 #endif
-        sun *= shadow * meCloudShadow(positionWS) * meMainLightPattern(positionWS);
+        sun *= min(shadow, reliefSun) * meCloudShadow(positionWS) * meMainLightPattern(positionWS);
     }
     float3 direct = meDirect(b, l, l, b.a, 1.0, sun);
 #endif

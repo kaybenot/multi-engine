@@ -29,6 +29,11 @@ bool ensureStandardLit(AssetDatabase& assets, std::string* error, bool* created 
 uint64_t surfaceGraphId(const AssetDatabase& assets, SurfaceType type);
 std::optional<SurfaceType> surfaceTypeOfGraph(const AssetDatabase& assets, uint64_t graph);  // none: not one of them
 bool ensureSurfaceGraph(AssetDatabase& assets, SurfaceType type, std::string* error, bool* created = nullptr);
+// Standard Relief: Standard Lit with a relief from a height map (_HeightMap, _ReliefDepth in m, _Silhouettes, _CutEdges, _Edges,
+// _ReliefShadows; docs/design/parallax-relief.md), Assets/Shaders/Standard Relief.shadergraph from its first material on.
+inline constexpr uint64_t kStandardReliefId = 0x5a17d1a700000080ull;
+inline constexpr const char* kStandardReliefName = "Standard Relief";
+bool ensureReliefGraph(AssetDatabase& assets, std::string* error, bool* created = nullptr);
 const char* surfaceTypeName(SurfaceType type);  // translated
 const char* surfaceTypeHint(SurfaceType type);
 const char* surfaceTypeId(SurfaceType type);    // "standard", "skin", "leaves", "clearCoat", "cloth", "glass": in files and tools

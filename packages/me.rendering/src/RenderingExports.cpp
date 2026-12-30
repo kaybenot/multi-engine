@@ -43,7 +43,8 @@ extern "C" ME_EXPORT void meRenderingSetQuality(int32_t level) { setActiveQualit
 // The player's shadow overrides (ShadowOverrides): which 0 contact shadows, 1 cascade updates, 2 fit to depth,
 // 3 sun direction step (degrees), 4 screen-space GI quality (0 off .. 3), 5 live light quality (0 off .. 3), 6 surface cache quality
 // (0 off .. 5), 7 global illumination method (0 = the map's), 8 anti-aliasing, 9 render path, 10 ambient occlusion, 11 depth of field,
-// 12 motion blur, 13 .. 17 the surface cache's patch pixels, rays, rays of a frame, resolution, updates, 18 screen-space reflections quality (0 off .. 4); value < 0 = the project's setting.
+// 12 motion blur, 13 .. 17 the surface cache's patch pixels, rays, rays of a frame, resolution, updates, 18 screen-space reflections quality (0 off .. 4),
+// 19 steps of reliefs, 20 their silhouettes, 21 their own shadows; value < 0 = the project's setting.
 extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
     const ShadowOverrides& o = shadowOverrides();
     switch (which) {
@@ -66,6 +67,9 @@ extern "C" ME_EXPORT float meRenderingGetShadowOverride(int32_t which) {
         case 16: return static_cast<float>(o.surfaceCacheResolution);
         case 17: return static_cast<float>(o.surfaceCacheFrames);
         case 18: return static_cast<float>(o.ssrQuality);
+        case 19: return static_cast<float>(o.reliefSteps);
+        case 20: return static_cast<float>(o.reliefSilhouettes);
+        case 21: return static_cast<float>(o.reliefShadows);
         default: return -1.0f;
     }
 }
@@ -92,6 +96,9 @@ extern "C" ME_EXPORT void meRenderingSetShadowOverride(int32_t which, float valu
         case 16: o.surfaceCacheResolution = flag; break;
         case 17: o.surfaceCacheFrames = flag; break;
         case 18: o.ssrQuality = flag; break;
+        case 19: o.reliefSteps = flag; break;
+        case 20: o.reliefSilhouettes = flag; break;
+        case 21: o.reliefShadows = flag; break;
         default: break;
     }
 }

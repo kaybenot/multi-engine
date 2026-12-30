@@ -50,6 +50,7 @@
 #include <string_view>
 #include <vector>
 
+#include "me/render/GpuCosts.h"
 #include "me/rhi/CommandList.h"
 #include "me/rhi/Rhi.h"
 
@@ -194,6 +195,8 @@ public:
 
     // The pass has effects outside the graph (e.g. it reads back data): never culled.
     void sideEffects();
+    // The label groups in its commands are different things (the sun's shadows, the lamps'): the GPU costs list each.
+    void costPerLabel();
 
     const RGTextureDesc& desc(RGTexture t) const;
 
@@ -216,8 +219,11 @@ struct RGPassInfo {
     bool culled = false;
     uint32_t group = UINT32_MAX;  // innermost group (RGExecutionInfo::groups), UINT32_MAX = none
     uint32_t occurrence = 0;      // earlier passes of the same name in the same group (0 = the first)
+    // What the pass added to the frame: from the end of the passes before it (or its begin, when that is later) to its own
+    // end. The GPU begins a pass while the ones before still run, so a pass's own begin to its end would count their work
+    // again, and the times of all passes would add up to more than the frame.
     float gpuMs = -1.0f;  // a few frames old; -1 = not measured
-    // GPU timestamps of the pass (ns in the device's timestamp domain; 0 = not measured)
+    // These two moments (ns in the device's timestamp domain; 0 = not measured)
     uint64_t gpuBeginNs = 0, gpuEndNs = 0;
     std::vector<std::string> reads, writes;  // resource names
     std::vector<RGResourceUse> uses;         // every declared use
@@ -350,6 +356,7 @@ private:
         Attachment depth;
         bool hasDepth = false;
         bool sideEffects = false;
+        bool costPerLabel = false;
         bool culled = false;
         // planned by compile()
         std::vector<rhi::TextureBarrier> imageBarriers;
@@ -453,11 +460,15 @@ private:
     struct TimedPass {
         std::string label, name;  // execution label, pass name (or a label group's text)
         std::string groups;       // the pass's groups, outermost first, separated by '\x1f' ("" = none)
+        uint32_t execution = 0;   // earlier executions of the frame with the same label
         uint32_t occurrence = 0;  // the same name earlier in the same execution
-        uint16_t depth = 0;       // 0: a pass; 1..: a label group inside it (profiler recording only)
+        uint16_t depth = 0;       // 0: a pass; 1..: a label group inside it (profiler recording, RGBuilder::costPerLabel)
+        bool cost = false;        // a label group with a cost of its own
     };
     struct TimedSlot {
         uint64_t frame = 0;  // device frame number + 1 (0 = never)
+        uint64_t statistics = 0;  // the same frame's number in the performance statistics (perf::frames())
+        bool costs = false;       // GpuCosts wants them
         std::vector<TimedPass> passes;
         size_t count = 0;
         bool reset = false;  // its queries were reset this frame
@@ -465,15 +476,19 @@ private:
     TimedSlot timed_[rhi::Device::kFramesInFlight];
     struct Measured {
         std::string label, name, groups;
+        uint32_t execution = 0;
         uint32_t occurrence = 0;
         uint16_t depth = 0;
+        bool cost = false;
         float ms = 0;
         uint64_t beginNs = 0, endNs = 0;
     };
     // the profiler's GPU track: a pass's label groups get timestamps of their own
-    void spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase, const std::string& groups);
+    void spliceTimedLabels(rhi::CommandList& from, rhi::CommandList& to, TimedSlot& slot, uint32_t queryBase, const std::string& groups, bool cost);
     void groupPath(uint32_t group, std::string& out) const;
     void sendGpuZones(uint32_t slot);
+    void sendCosts(uint64_t frame);
+    GpuCostSource costs_;
     rhi::CommandList labelList_;
     std::vector<int> labelStack_;
     std::vector<Measured> lastTimes_;  // the latest results (a few frames old)

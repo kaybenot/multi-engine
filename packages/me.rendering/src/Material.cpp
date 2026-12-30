@@ -111,7 +111,7 @@ std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
                      {"queue", s.queue},                       {"vertexOffset", s.vertexOffset},
                      {"fullScreen", s.fullScreen},             {"vertexSource", s.vertexSource},
                      {"instancedMaterials", s.instancedMaterials}, {"bindPose", s.bindPose},
-                     {"surface", static_cast<int>(s.surface)}};
+                     {"surface", static_cast<int>(s.surface)}, {"silhouettes", s.silhouettes}};
     json props = json::array();
     for (const ShaderProperty& p : shader.properties) {
         json j = {{"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -264,6 +264,7 @@ bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader&
     s.vertexSource = state.value("vertexSource", static_cast<uint8_t>(0));
     s.instancedMaterials = state.value("instancedMaterials", false);
     s.bindPose = state.value("bindPose", true);
+    s.silhouettes = state.value("silhouettes", false);
     const int surface = state.value("surface", 0);
     s.surface = surface >= 0 && surface < kSurfaceTypeCount ? static_cast<SurfaceType>(surface) : SurfaceType::Standard;
     shader.properties.clear();

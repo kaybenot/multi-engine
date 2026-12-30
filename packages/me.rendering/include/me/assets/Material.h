@@ -88,6 +88,12 @@ struct ShaderRenderState {
     // The shader reads the vertex before skinning (the Position and Normal nodes in bind pose). True when not known.
     bool bindPose = true;
     SurfaceType surface = SurfaceType::Standard;
+    // A relief from a height map cuts the surface at its outline (the Shader Graph node Parallax Occlusion Mapping,
+    // docs/design/parallax-relief.md). The renderer drops it where the quality level or the material (kSilhouettesReference) says so.
+    bool silhouettes = false;
+
+    // Pixels are left out, by the alpha or by the outline of a relief: psShadow does it in shadow maps and the depth prepass.
+    bool clips() const { return alphaClip || silhouettes; }
 };
 
 // ShaderRenderState::vertexSource
@@ -106,7 +112,7 @@ struct CompiledShader {
     uint32_t textureCount = 0;
     std::vector<uint32_t> vertexSpirv;    // entry point "vsMain"
     std::vector<uint32_t> fragmentSpirv;  // entry point "psMain"
-    std::vector<uint32_t> shadowSpirv;    // entry point "psShadow": alpha clip in shadow maps (alpha-clipped graphs only)
+    std::vector<uint32_t> shadowSpirv;    // entry point "psShadow": the clip in shadow maps (graphs that clip only: ShaderRenderState::clips)
     /// The same stages for the renderer's Compat tier (SPIR-V 1.3, compiled with ME_TIER_COMPAT=1,
     /// docs/design/rhi.md). Empty in files compiled before the tier existed: reimport them.
     std::vector<uint32_t> compatVertexSpirv, compatFragmentSpirv, compatShadowSpirv;
@@ -183,6 +189,10 @@ inline constexpr const char* kMaterialIdReference = "_MEMaterialId";
 // Hidden properties of shader graphs with textures: where the textures of slots 0-3, 4-7, ... are in the renderer's
 // texture table (CompiledShader::tableVertexSpirv; the reference is this + the number of the group of four).
 inline constexpr const char* kTextureIndicesReference = "_METextures";
+
+// The property of a relief's silhouettes (Bool), linked to the node's input: a material that has 0 there is drawn with a shader
+// without them.
+inline constexpr const char* kSilhouettesReference = "_Silhouettes";
 
 bool writeCompiledShader(const std::filesystem::path& path, const CompiledShader& shader, std::string* error = nullptr);
 bool readCompiledShader(const std::filesystem::path& path, CompiledShader& shader, std::string* error = nullptr);
