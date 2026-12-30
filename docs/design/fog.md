@@ -111,6 +111,8 @@ Test: `--lanterns-only` (`lamp_room_fog_test.inl`). The most a square of 20 pixe
 | The headlights are switched on | 0.623 | 0.025 |
 | The camera turns / and the lamps shake and grow | 0.017 / 0.015 | 0.017 / 0.015 |
 
+**Each view has its own lamps of the last frame.** All cameras of a frame wrote them to the same buffer, and the GPU read what the last one had written: a car's mirror, drawn before the screen, compared its lamps with those of the screen. Now every view of a frame has a buffer (the local fog volumes are in it too). The fog of a mirror in the test changed by 0.067 from one frame to the next, now by 0.009, as without a second camera.
+
 ## Far trees
 
 By day, looking at a wood far away through a narrow lens (The Road, 2026-12-30): dark patches with straight edges stood in the sky around the trees, and jumped while the camera turned. The sky itself is fog there, so the patches were places the fog took for closed ones. Two faults of the grid's openness (`csSsgiVolume`), with every GI method:
