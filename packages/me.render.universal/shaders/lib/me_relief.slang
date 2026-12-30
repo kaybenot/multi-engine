@@ -160,30 +160,44 @@ float2 meReliefMapping(MEGraphInput IN, Sampler2D map, float4 texel, float4 chan
     height = 1.0 - below;
     meReliefOffset = v * -now;
 
-    // The relief's own shadow: from the place found towards the main light, out of the layer
-    const float3 l = meMainLightDirection();
-    const float rise = dot(n, l);
-    if (meReliefSunWanted && meFrame.relief.z > 0.5 && shadows > 0.0 && rise > 0.0 && below > 0.0)
+    // The relief's own shadow: from the place found towards the main light, out of the layer. The surface bends away below this ray
+    // too, so the light still reaches the tops of the bumps a little past the line where the mesh turns away from it.
+    if (meReliefSunWanted && meFrame.relief.z > 0.5 && shadows > 0.0 && below > 0.0)
     {
-        const float3 lightAlong = l - n * rise;
+        const float3 l = meMainLightDirection();
+        const float3 there = normalize(n + (dn1 * pixels.x + dn2 * pixels.y) * now);  // the mesh's normal at the place found
+        const float rise = dot(there, l);
+        const float3 lightAlong = l - n * dot(n, l);
         const float2 lightPixels = float2(dot(lightAlong, across), dot(lightAlong, down));
-        const float2 lightStep = uvDx * lightPixels.x + uvDy * lightPixels.y;
-        const float lightWay = min(below * deep / rise, ME_RELIEF_SHADOW_REACH * deep);
-        const float lightTexels = length(lightStep * size) * lightWay * exp2(-lod);
-        const float lightLimit = max(maxSteps * 0.5, 2.0);
-        const float lightCount = clamp(ceil(lightTexels), 2.0, lightLimit);
-        const float lightLod = lod + 0.5 * log2(max(lightTexels / lightCount, 1.0));
-        // the penumbra widens with the way to what is in between, and is never narrower than what the map can show
-        const float narrow = max(pixel, lightWay / lightCount * rise) * inverseDeep;
-        float covered = 0.0;
-        for (int i = 1; i < int(lightCount) + 1; ++i)
+        const float lightBend = dot(lightAlong, dn1 * lightPixels.x + dn2 * lightPixels.y);
+        const float low = below * deep;                             // (m)
+        const float bent = rise * rise + 2.0 * lightBend * low;     // below 0: a hollow surface the light does not come out of
+        const float leaving = rise + sqrt(max(bent, 0.0));
+        if (rise <= 0.0 && (lightBend <= 1e-6 || rise * rise > 2.0 * lightBend * (deep - low)))
         {
-            const float at = lightWay * (float(i) - 0.5) / lightCount;
-            const float ray = below - rise * at * inverseDeep;
-            const float over = ray - (1.0 - meReliefHeight(map, channel, found + lightStep * at, lightLod));  // how far the heights stand above it
-            covered = max(covered, over / (narrow + 0.08 * at * inverseDeep));
+            meReliefSun = 1.0 - saturate(shadows);  // it would have to come from below the deepest place
         }
-        meReliefSun = 1.0 - saturate(covered) * saturate(shadows);
+        else
+        {
+            const float2 lightStep = uvDx * lightPixels.x + uvDy * lightPixels.y;
+            const float shadowReach = ME_RELIEF_SHADOW_REACH * deep;
+            const float lightWay = bent >= 0.0 && leaving > 1e-6 ? min(2.0 * low / leaving, shadowReach) : shadowReach;
+            const float lightTexels = length(lightStep * size) * lightWay * exp2(-lod);
+            const float lightLimit = max(maxSteps * 0.5, 2.0);
+            const float lightCount = clamp(ceil(lightTexels), 2.0, lightLimit);
+            const float lightLod = lod + 0.5 * log2(max(lightTexels / lightCount, 1.0));
+            // the penumbra widens with the way to what is in between, and is never narrower than what the map can show
+            const float narrow = max(pixel, lightWay / lightCount * max(rise + 0.5 * lightBend * lightWay, 0.0)) * inverseDeep;
+            float covered = 0.0;
+            for (int i = 1; i < int(lightCount) + 1; ++i)
+            {
+                const float at = lightWay * (float(i) - 0.5) / lightCount;
+                const float ray = below - meReliefDepth(at, rise, -lightBend) * inverseDeep;
+                const float over = ray - (1.0 - meReliefHeight(map, channel, found + lightStep * at, lightLod));  // how far the heights stand above it
+                covered = max(covered, over / (narrow + 0.08 * at * inverseDeep));
+            }
+            meReliefSun = 1.0 - saturate(covered) * saturate(shadows);
+        }
     }
     return found;
 }

@@ -2,6 +2,7 @@
 //
 //   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|plants|relief|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
+//                [--only <text>] (of the scenes, those whose name has it)
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--depth-prepass auto|off|on] [--caster-occlusion off|sun] [--light-assignment auto|off|on] [--no-prepass]
 //                [--lean off] (the full shaders also in scenes without light probes, decals, ...: docs/design/lean-pipelines.md)
@@ -737,7 +738,7 @@ std::string gpuDescription(rhi::Device& device) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string which = "all", copies = "dense", vfxDir, shaderDir = ME_SHADER_DIR;
+    std::string which = "all", only, copies = "dense", vfxDir, shaderDir = ME_SHADER_DIR;
     bool smallLeaves = false;
     int frames = 300, warmup = 120, runs = 1;
     int cascadeOverride = 0;     // --cascades N: every scene with N sun cascades (cost per cascade)
@@ -774,6 +775,7 @@ int main(int argc, char** argv) {
     ContextSettings graphics;  // --tier=compat: the Compat tier (its limits) on this card
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) which = argv[++i];
+        else if (std::strcmp(argv[i], "--only") == 0 && i + 1 < argc) only = argv[++i];
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = std::max(1, std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) warmup = std::max(0, std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--runs") == 0 && i + 1 < argc) runs = std::max(1, std::atoi(argv[++i]));
@@ -1014,6 +1016,7 @@ int main(int argc, char** argv) {
             scenes.push_back(std::move(moving));
         }
     }
+    if (!only.empty()) std::erase_if(scenes, [&](const Scene& s) { return s.name.find(only) == std::string::npos; });
     if (scenes.empty()) {
         std::printf("no scene to measure (vfx needs --vfx <dir of .vfxc files>)\n");
         return 2;

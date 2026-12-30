@@ -78,7 +78,7 @@ Create → **Relief Material** makes a material whose bricks, cobbles or bark ha
 | Cut Edges, Edges | `_CutEdges`, `_Edges` | it also ends in relief at the sides of a rectangle in the mesh's UVs (min x, min y, max x, max y): a wall whose UVs go from 0 to 2 has `0, 0, 2, 2`. On a pillar leave out the direction that goes around it: `-100, 0, 100, 2` |
 | Relief Shadows | `_ReliefShadows` | how dark the shadow of the main light on the relief itself is |
 
-**What it costs** follows the pixels it covers. Project Settings → Quality has **Relief steps** (0: flat), **Relief silhouettes** and **Relief shadows** for each level; Low and Medium come without silhouettes. A game's own menu uses [GraphicsSettings.ReliefSilhouettes](api:GraphicsSettings.ReliefSilhouettes), `ReliefShadows` and `ReliefSteps`.
+**What it costs** follows the pixels it covers. With the whole picture full of reliefs an RTX 3070 needs about 1 ms more per frame at 2560 x 1440 on High, and silhouettes 0.3 to 0.4 ms on top. Project Settings → Quality has **Relief steps** (0: flat), **Relief silhouettes** and **Relief shadows** for each level; Low and Medium come without silhouettes. A game's own menu uses [GraphicsSettings.ReliefSilhouettes](api:GraphicsSettings.ReliefSilhouettes), `ReliefShadows` and `ReliefSteps`.
 
 **What it cannot do:** things that stand in the relief meet it in a straight line, as they would the flat mesh, and collision is the mesh's. The relief goes inwards from the mesh, so place the mesh where the highest stones are.
 

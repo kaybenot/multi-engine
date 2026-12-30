@@ -259,8 +259,8 @@ void testRelief(AppWindow& app, SceneRenderer& scene, const std::string& outPref
         const Image bare = shot(fwd, pillar, noOutline, "no_outline"), unshaded = shot(fwd, pillar, noShadow, "no_shadow");
         std::printf("  lit, against real bumps: without %.2f, relief %.2f, deferred %.2f; without outlines %.2f, without its own shadow %.2f\n", apart(without, real), apart(seen, real),
                     apart(deferred, realDeferred), apart(bare, real), apart(unshaded, real));
-        CHECK(apart(seen, real) < apart(without, real) * 0.5f);
-        CHECK(apart(deferred, realDeferred) < apart(without, real) * 0.5f);
+        CHECK(apart(seen, real) < apart(without, real) * 0.25f);
+        CHECK(apart(deferred, realDeferred) < apart(without, real) * 0.25f);
         CHECK(apart(unshaded, real) > apart(seen, real) && apart(bare, real) > apart(seen, real));
         // off in the graphics settings is the same picture as off in the material
         for (const RenderPath path : {fwd, def}) {
@@ -287,6 +287,14 @@ void testRelief(AppWindow& app, SceneRenderer& scene, const std::string& outPref
         CHECK(apart(none, level) < 0.0005f && apart(none, without) < 0.1f);
         quality.reliefSteps = 32;
         scene.setQuality(quality);
+        // the shadow it throws on the ground, from above, and the side where the pillar turns away from the sun
+        look({-1.2f, 2.2f, 2.2f}, {-2.2f, -1.0f, -0.9f});
+        const Image thrownReal = shot(fwd, realPillar, flat, "thrown_real"), thrown = shot(fwd, pillar, full, "thrown"), thrownFlat = shot(fwd, pillar, flat, "thrown_flat");
+        look({-1.3f, 0.3f, 1.5f}, {0, 0, 0});
+        const Image turnReal = shot(fwd, realPillar, flat, "turn_real"), turn = shot(fwd, pillar, full, "turn"), turnFlat = shot(fwd, pillar, flat, "turn_flat");
+        std::printf("  its shadow on the ground: without %.2f, relief %.2f; where it turns away from the sun: without %.2f, relief %.2f\n", apart(thrownFlat, thrownReal), apart(thrown, thrownReal),
+                    apart(turnFlat, turnReal), apart(turn, turnReal));
+        CHECK(apart(turn, turnReal) < apart(turnFlat, turnReal) * 0.2f && apart(thrown, thrownReal) < apart(thrownFlat, thrownReal) * 0.5f);
     }
 
     app.device().waitIdle();

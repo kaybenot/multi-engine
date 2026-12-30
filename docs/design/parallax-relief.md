@@ -1,7 +1,7 @@
 # Reliefs from height maps (parallax occlusion mapping with silhouettes)
 
 A flat wall, pillar or ground shows bricks, stones or bark with real depth, a shadow of their own and a real outline, from a height map
-and without more triangles. Status: **implemented 2026-12-29**, not measured on a real graphics card.
+and without more triangles. Status: **implemented 2026-12-29**, measured on an RTX 3070 2026-12-30.
 
 ## What was missing
 
@@ -46,7 +46,8 @@ a flat outline. So the work was measured against meshes that really have the bum
   below two secant steps find the crossing. This is what removes the layers.
 - **Textures are read with the surface's slopes** (`SampleGrad`), because the UV jumps from stone to stone and the card would take a blurred mip there.
 - **The relief's own shadow** is a second, shorter march towards the main light, with half the steps; the penumbra widens with the way. It is combined with the
-  shadow map by the darker one. In the deferred path it travels in the metallic channel of the G-buffer (`meGBufferPackRelief`).
+  shadow map by the darker one. The surface bends away below this ray too, so past the line where a pillar turns away from the sun the light still
+  reaches the tops of the stones, and nothing else. In the deferred path it travels in the metallic channel of the G-buffer (`meGBufferPackRelief`).
 - **Far away** it fades out once *Depth* is about three pixels and costs nothing below one.
 
 Decals lie on the relief: they are placed at the point the view meets.
@@ -75,13 +76,38 @@ real bumps show within one pixel; 32 steps (High).
 
 - **Swimming:** while the camera goes from 75° to 12°, the mean shift of the whole surface against the real one stays between 0.0 and 0.2 mm.
 - **Outline:** the whole pillar's is more than a pixel off in 3 to 12 pixels of a 640 x 480 picture (without silhouettes 165 to 1500), from near in 90 to 190 (700 to 4000).
+- **Lit:** a pillar in low sun, mean difference to the one with real bumps in steps of 255: 0.7 with the relief, 3.5 without; around the line where it turns away
+  from the sun 0.6 and 4.3. The shadow it throws on the ground 0.3 and 0.7.
 - **Flicker:** in the film of `--relief-film` (270 pictures, TAA) the uneven change from picture to picture is 4.1 of 255 with the relief (the same without outlines) and 4.9 with real bumps.
 - **Steps:** bricks from 10°: 8 steps 8.5 % wrong, 16 3.6 %, 32 1.4 %, 64 0.7 %. From 40° on 16 are enough.
+
+## What it costs
+
+`render_bench --scene relief` on an RTX 3070, 2560 x 1440, no upscaling: a street of cobbles between brick walls with 16 stone pillars, and a wall seen from near at
+a flat angle. Reliefs cover nearly the whole picture, so this is close to the most they can cost; a scene pays for the pixels they cover. Milliseconds of
+the GPU's frame over the same scene with normal maps alone (2.3 forward, 2.2 deferred), street / near:
+
+| | Forward+ | Deferred |
+|---|---|---|
+| Low: 8 steps, no shadow of its own | +0.65 / +0.56 | +0.36 / +0.30 |
+| Medium: 16 steps | +0.89 / +0.68 | +0.62 / +0.47 |
+| High: 32 steps, silhouettes off | +1.15 / +0.84 | +0.85 / +0.67 |
+| High: 32 steps, with silhouettes | +1.50 / +1.25 | +1.12 / +0.98 |
+| Ultra: 64 steps, silhouettes off | +1.39 / +1.17 | +1.09 / +1.02 |
+| Ultra: 64 steps, with silhouettes | +1.81 / +1.65 | +1.40 / +1.37 |
+
+- **Silhouettes** cost 0.3 to 0.5 ms of that. About half is the shadow maps (two cascades drawn a frame: 0.06 to 0.23 ms in the street, 0.05 to 0.27 near),
+  because every caster runs `psShadow`, also the flat ones that nothing is cut from. In Forward+ the depth prepass adds 0.2 to 0.3 ms and gives
+  0.04 to 0.1 back in the opaque pass.
+- **The relief's own shadow** is 0.1 to 0.2 ms, twice the steps 0.2 to 0.4 ms. CPU time does not change.
+- Two rounds, each scene twice in each: the rounds differ by at most 0.05 ms.
+- Not done: flat casters in shadow maps could use the flat form when nothing can be cut from their mesh.
 
 ## Limits
 
 - **The depth buffer keeps the mesh.** Things that stand in a relief meet it in a straight line, as they would a flat wall, and ambient occlusion, screen space
   reflections and GI do not see the bumps.
+- **Shadow maps hold the mesh's outside** where the light meets something, so where the foot of a pillar is cut a line of ground beside it, a pixel or two wide, is in shadow.
 - **At the near edge** of a wall real bricks would stick out in front of the flat mesh's outline; the relief ends there.
 - **Steep sides at flat angles** (bricks below about 15°) are where single pixels are wrong; more so on Low and Medium.
 - A mesh that closes around (a pillar) must not cut its edges across the seam: give *Edges* a range beyond it in that direction (for U: -100 and 100).
