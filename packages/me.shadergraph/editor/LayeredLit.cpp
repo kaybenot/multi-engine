@@ -8,6 +8,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
+#include "me/editor/StandardLit.h"
 
 namespace me::shadergraph {
 namespace fs = std::filesystem;
@@ -101,15 +102,29 @@ Graph makeLayeredLitGraph() {
     return g;
 }
 
+namespace {
+fs::path layeredLitPath(const AssetDatabase& assets) { return assets.assetsDir() / "Shaders" / (std::string(kLayeredLitName) + ".shadergraph"); }
+}  // namespace
+
+uint64_t layeredLitId(const AssetDatabase& assets) {
+    if (assets.find(kLayeredLitId)) return kLayeredLitId;
+    if (!assets.find(editor::kStandardSkinId)) return kLayeredLitId;
+    if (editor::layeredLitHasSkinId(assets)) return editor::kStandardSkinId;
+    // both files were put into the project from others: it gave the second one a new id
+    const AssetInfo* file = assets.findByPath(layeredLitPath(assets));
+    return file ? file->id : kLayeredLitId;
+}
+
 bool ensureLayeredLit(AssetDatabase& assets, std::string* error, bool* created) {
-    if (assets.find(kLayeredLitId)) return true;
-    const fs::path path = assets.assetsDir() / "Shaders" / (std::string(kLayeredLitName) + ".shadergraph");
+    const AssetId id = layeredLitId(assets);
+    if (assets.find(id)) return true;
+    const fs::path path = layeredLitPath(assets);
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
     if (!fs::exists(path, ec) && !saveGraph(path, makeLayeredLitGraph(), error)) return false;
     fs::path meta = path;
     meta += ".meta";
-    scene::writeJson(meta, nlohmann::json{{"guid", AssetDatabase::idToString(kLayeredLitId)}, {"type", "shader graph"}});
+    scene::writeJson(meta, nlohmann::json{{"guid", AssetDatabase::idToString(id)}, {"type", "shader graph"}});
     assets.ensure(path);
     if (created) *created = true;
     return true;
