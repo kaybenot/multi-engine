@@ -121,7 +121,8 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     # GPU time per pass. Not a test (needs a GPU and takes a while): run it by hand.
     add_executable(render_bench tests/RenderBench.cpp)
     target_include_directories(render_bench PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
-                                                     ${PROJECT_SOURCE_DIR}/packages/me.vfx/render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src)
+                                                     ${PROJECT_SOURCE_DIR}/packages/me.vfx/render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src
+                                                     ${PROJECT_SOURCE_DIR}/editor/src)  # SurfaceGraphs.h
     target_link_libraries(render_bench PRIVATE me_render me_render_deferred me_terrain me_water me_vfx me_profiler me_shadergraph_core)
     target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
                                                     ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")

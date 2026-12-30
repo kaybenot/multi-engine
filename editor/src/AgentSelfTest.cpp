@@ -193,6 +193,8 @@ bool EditorApp::prepareAgentSelfTest() {
                   json{{"plain", plain}, {"empty", empty}, {"typed", typed}});
             const std::string layered = shaderOf({{"path", "Assets/Materials/AgentLayered.mat"}, {"shader", "Layered Lit"}});
             check("material_create: Layered Lit by name", layered.size() == 16 && layered != standard, layered);
+            const std::string relief = shaderOf({{"path", "Assets/Materials/AgentRelief.mat"}, {"shader", "Standard Relief"}});
+            check("material_create: Standard Relief by name", relief == AssetDatabase::idToString(kStandardReliefId), relief);
 
             // 7. the game's UI in play mode: ui_interact, play_pointer
             call("ui_document", {{"path", "Assets/UI/AgentSelfTest.meui"}, {"content", json::parse(kTestDocument)}});

@@ -185,6 +185,8 @@ public:
         }
         if (ImGui::MenuItem(tr("Layered Material"))) createLayeredMaterial(folder);
         ImGui::SetItemTooltip("%s", tr("Up to five sets of textures blended by the mesh's weights (MeshData.Layers in C#, or vertex colors): ground, roads, rocks."));
+        if (ImGui::MenuItem(tr("Relief Material"))) createReliefMaterial(folder);
+        ImGui::SetItemTooltip("%s", tr("Real depth from a height map (parallax occlusion mapping), with silhouettes at the edges: bricks, cobbles, bark."));
     }
 
     void drawFileContextMenu(const AssetInfo& asset) override {
@@ -412,6 +414,15 @@ private:
             return;
         }
         createMaterial(folder, layeredLitId(context_->assets()));
+    }
+
+    void createReliefMaterial(const fs::path& folder) {
+        std::string error;
+        if (!ensureReliefGraph(context_->assets(), &error)) {
+            logError("{}", error);
+            return;
+        }
+        createMaterial(folder, kStandardReliefId);
     }
 
     void createNodeLibrary(const fs::path& folder) {

@@ -105,6 +105,8 @@ struct MEFrame
     // [3] xyz = lower end of what is in it, w = how much it counts, [4] xyz = upper end, w = from probe to probe (0: there is none),
     // [5] xyz = its first probe
     float4 lightMemoryHome[6];
+    // relief from height maps (me_relief.slang)
+    float4 relief;           // x = steps of a ray at most (0: none, surfaces are flat), y = 1 silhouettes, z = 1 the relief's own shadow from the main light
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<MEFrame> meFrame;

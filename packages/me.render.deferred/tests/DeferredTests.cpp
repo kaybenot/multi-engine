@@ -240,6 +240,23 @@ void testPacking() {
         in.highlight = h;
         CHECK(decodeGBuffer(encodeGBuffer(in), out) && near(out.highlight, h, 0.5f / kHighlightSteps + 1e-6f));
     }
+    // in the shadow of its own relief: every combination comes back, and none is taken for a surface without one
+    for (int m = 0; m <= 15; ++m)
+        for (int h = 0; h <= 15; ++h)
+            for (int l = 0; l <= 30; ++l) {
+                GBufferSurface in, out;
+                in.metallic = static_cast<float>(m) / 15.0f;
+                in.highlight = static_cast<float>(h) / kHighlightSteps;
+                in.reliefSun = static_cast<float>(l) / 31.0f;
+                const GBufferTexels t = encodeGBuffer(in);
+                CHECK(t.target2[3] >= 64.0f && std::isfinite(t.target2[3]) && decodeGBuffer(t, out));
+                CHECK(near(out.metallic, in.metallic, 1e-6f) && near(out.highlight, in.highlight, 1e-6f) && near(out.reliefSun, in.reliefSun, 1e-6f) && !out.leaves);
+            }
+    {
+        GBufferSurface in, out;
+        in.metallic = in.highlight = 1.0f;  // the largest value without one
+        CHECK(encodeGBuffer(in).target2[3] < 48.0f && decodeGBuffer(encodeGBuffer(in), out) && out.reliefSun == 1.0f);
+    }
     // leaves: what they let through in place of the emission, exact unless they glow
     {
         GBufferSurface in, out;

@@ -171,7 +171,8 @@ bool SceneRenderer::prewarmRecipe(const PipelineRecipe& r) {
     if (!ctx_) return false;
     rhi::AsyncPipelines async(*ctx_);
     std::string error;
-    const ShaderHandle shader = shaderFor(r.shader, &error);  // Main: this is it
+    ShaderHandle shader = shaderFor(r.shader, &error);  // Main: this is it
+    if (shader && !silhouettes_) shader = flatFormOf(shader);
     if (!shader || shader >= shaders_.size() || !shaders_[shader].alive) return false;
     switch (r.kind) {
         case PipelineRecipe::Kind::Main: break;

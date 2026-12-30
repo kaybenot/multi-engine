@@ -253,7 +253,8 @@ float3 meTypeLight(MEBrdf b, MELight light, MELightSample s, float3 p)
 }
 
 // The main light, with its shadow. mask: meBaseShadowMask, its shadow beyond the shadow distance.
-float3 meTypeMainLight(MEBrdf b, float3 positionWS, float4 mask)
+// ownShadow: what of it reaches the surface past its own relief (me_relief.slang).
+float3 meTypeMainLight(MEBrdf b, float3 positionWS, float4 mask, float ownShadow)
 {
     MELightSample s;
     s.l = meMainLightDirection();
@@ -274,7 +275,7 @@ float3 meTypeMainLight(MEBrdf b, float3 positionWS, float4 mask)
 #endif
     shadow = min(shadow, lerp(1.0, meScreenShadow(positionWS), facing));
 #endif
-    s.radiance *= shadow * meCloudShadow(positionWS) * meMainLightPattern(positionWS);
+    s.radiance *= min(shadow, ownShadow) * meCloudShadow(positionWS) * meMainLightPattern(positionWS);
     MELightSample coat = s;
     coat.specularA = b.type.coatA;
     return meTypeDirect(b, s, coat);

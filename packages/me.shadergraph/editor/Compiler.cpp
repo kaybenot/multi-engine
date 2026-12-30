@@ -112,11 +112,11 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     }
     const fs::path slangc = slangcPath();
     const fs::path lib = shaderLibraryDir();
-    // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way), lit opaque ones psGBuffer.
+    // vsMain + psMain; graphs with alpha clip or silhouettes also get psShadow (clips the shadow maps the same way), lit opaque ones psGBuffer.
     // Every stage three times: for the Full tier, for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1)
     // and for WebGPU (WGSL, ME_TIER_COMPAT=1 ME_BACKEND_WEBGPU=1); the slangc runs go in parallel. Graphs with textures a
     // fourth time: the Full tier's stages with the textures from the renderer's table (not the graph editor's previews).
-    const bool shadowStage = result.shader.state.alphaClip && !result.shader.state.transparent && options.previewNode == kNoNode;
+    const bool shadowStage = result.shader.state.clips() && !result.shader.state.transparent && options.previewNode == kNoNode;
     // lit opaque mesh graphs also get psGBuffer: their surface into the G-buffer of a deferred lighting path
     // (shaders/lib/me_gbuffer.slang, package me.render.deferred)
     const ShaderRenderState& state = result.shader.state;

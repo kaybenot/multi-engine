@@ -575,7 +575,11 @@ void registerInputNodes(NodeLibrary& lib) {
         d.options = {choice("Type", {"Default", "Normal"}), choice("Default", {"White", "Black", "Gray", "Normal"}),
                      choice("Filter", {"Point", "Linear", "Trilinear"}, 2), choice("Wrap", {"Repeat", "Clamp", "Mirror"})};
         d.emit = [](EmitContext& c) {
-            const std::string sample = c.vertexStage() ? c.texture(0) + ".SampleLevel(" + c.input(1) + ", 0)" : c.texture(0) + ".Sample(" + c.input(1) + ")";
+            const Link* from = c.graph().linkTo(c.node().id, 1);
+            const Node* relief = from && from->fromPort == 0 ? c.graph().find(from->fromNode) : nullptr;
+            std::string sample = c.vertexStage() ? c.texture(0) + ".SampleLevel(" + c.input(1) + ", 0)" : c.texture(0) + ".Sample(" + c.input(1) + ")";
+            if (!c.vertexStage() && relief && relief->type == kReliefNode)  // its UV jumps between pixels: the slopes of the surface's own
+                sample = c.texture(0) + ".SampleGrad(" + c.input(1) + ", " + c.input(1) + "_dx, " + c.input(1) + "_dy)";
             c.line(c.output(0) + " = " + sample + ";");
             if (c.choice("Type") == 1) {
                 c.line(c.output(5) + " = meNormalUnpack(" + c.output(0) + ");");

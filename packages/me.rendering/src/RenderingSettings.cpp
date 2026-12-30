@@ -244,6 +244,9 @@ QualityLevel withQualityOverrides(const QualityLevel& level) {
     if (shadowOverrides().ambientOcclusion >= 0) q.ambientOcclusion = shadowOverrides().ambientOcclusion != 0;
     if (shadowOverrides().depthOfField >= 0) q.depthOfField = shadowOverrides().depthOfField != 0;
     if (shadowOverrides().motionBlur >= 0) q.motionBlur = shadowOverrides().motionBlur != 0;
+    if (shadowOverrides().reliefSteps >= 0) q.reliefSteps = static_cast<uint32_t>(shadowOverrides().reliefSteps);
+    if (shadowOverrides().reliefSilhouettes >= 0) q.reliefSilhouettes = shadowOverrides().reliefSilhouettes != 0;
+    if (shadowOverrides().reliefShadows >= 0) q.reliefShadows = shadowOverrides().reliefShadows != 0;
     if (shadowOverrides().ssgiQuality >= 0) q.ssgiQuality = std::min<uint32_t>(static_cast<uint32_t>(shadowOverrides().ssgiQuality), 4);
     if (shadowOverrides().ssrQuality >= 0) {
         q.screenSpaceReflections = shadowOverrides().ssrQuality > 0;
@@ -331,6 +334,9 @@ json QualityLevel::write() const {
             {"reflectionProbeResolution", reflectionProbeResolution},
             {"reflectionProbeFaces", reflectionProbeFaces},
             {"refractionLayers", refractionLayers},
+            {"reliefSteps", reliefSteps},
+            {"reliefSilhouettes", reliefSilhouettes},
+            {"reliefShadows", reliefShadows},
             {"maxDecals", maxDecals},
             {"decalResolution", decalResolution},
             {"lodPixelError", lodPixelError},
@@ -404,6 +410,9 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
     jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);
     jsonRead(j, "refractionLayers", refractionLayers);
+    jsonRead(j, "reliefSteps", reliefSteps);
+    jsonRead(j, "reliefSilhouettes", reliefSilhouettes);
+    jsonRead(j, "reliefShadows", reliefShadows);
     jsonRead(j, "maxDecals", maxDecals);
     jsonRead(j, "decalResolution", decalResolution);
     jsonRead(j, "lodPixelError", lodPixelError);
@@ -466,6 +475,9 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     low.liveLightCharacters = 8;
     low.reflectionProbeResolution = 64;
     low.refractionLayers = 1;
+    low.reliefSteps = 8;
+    low.reliefSilhouettes = false;
+    low.reliefShadows = false;
     low.maxDecals = 128;
     low.decalResolution = 256;
     low.lodPixelError = 2.0f;
@@ -490,6 +502,8 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     medium.surfaceCacheQuality = 2;
     medium.liveLightUpdates = 8u << 10;
     medium.liveLightCharacters = 16;
+    medium.reliefSteps = 16;
+    medium.reliefSilhouettes = false;
     medium.maxDecals = 256;
     medium.lodPixelError = 1.5f;
     medium.textureMemoryMB = 1024;
@@ -516,6 +530,7 @@ std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
     ultra.reflectionProbeResolution = 256;
     ultra.reflectionProbeFaces = 2;
     ultra.refractionLayers = 4;
+    ultra.reliefSteps = 64;
     ultra.maxDecals = 2048;
     ultra.decalResolution = 1024;
     ultra.textureMemoryMB = 4096;

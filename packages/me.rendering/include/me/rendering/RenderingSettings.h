@@ -200,6 +200,13 @@ struct QualityLevel {
     /// object show the transparent things behind it (other glass, water, particles), nearest objects first. 1: glass shows only
     /// what is behind the farthest one. 0: no copies, glass shows the sky and reflection probes instead of the scene.
     uint32_t refractionLayers = 2;
+    /// Relief from height maps (the Shader Graph node Parallax Occlusion Mapping, docs/design/parallax-relief.md): how many steps the view
+    /// takes through it at most. More: finer at flat angles. 0: none, those surfaces are flat.
+    uint32_t reliefSteps = 32;
+    /// Their silhouettes: the outline on curved surfaces and at cut edges, in the picture and in shadows. Off: the mesh's own outline, and the
+    /// surfaces cost less (their depth is known before they are shaded, and shadow maps need no shader of theirs).
+    bool reliefSilhouettes = true;
+    bool reliefShadows = true;  ///< the shadow of the main light that a relief throws on itself
     /// Decals (docs/design/decals.md): the most drawn at once in a view, the nearest ones first. 0: no decals on this level.
     uint32_t maxDecals = 512;
     /// Pixels along a side of the maps decals are drawn with (a power of two; 512 is 1.4 MB of video memory per map, a
@@ -332,6 +339,9 @@ struct ShadowOverrides {
     int ambientOcclusion = -1; ///< 0 / 1 (C#: GraphicsSettings.AmbientOcclusion)
     int depthOfField = -1;     ///< 0 / 1 (C#: GraphicsSettings.DepthOfField)
     int motionBlur = -1;       ///< 0 / 1 (C#: GraphicsSettings.MotionBlur)
+    int reliefSteps = -1;      ///< as in QualityLevel (C#: GraphicsSettings.ReliefSteps)
+    int reliefSilhouettes = -1;  ///< 0 / 1 (C#: GraphicsSettings.ReliefSilhouettes)
+    int reliefShadows = -1;    ///< 0 / 1 (C#: GraphicsSettings.ReliefShadows)
     int surfaceCachePatchPixels = -1, surfaceCacheRays = -1, surfaceCacheFrameRays = -1, surfaceCacheResolution = -1, surfaceCacheFrames = -1;  ///< as in QualityLevel
 };
 ShadowOverrides& shadowOverrides();

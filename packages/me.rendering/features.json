@@ -444,6 +444,18 @@
       "docs": ["packages/me.shadergraph/index"]
     },
     {
+      "id": "reliefMaterial",
+      "name": "Relief from a height map (parallax occlusion mapping)",
+      "area": "Graphics",
+      "what": "A flat mesh shows bricks, cobbles or bark with real depth, a shadow of their own and a real outline.",
+      "when": "Walls, ground and pillars seen from near. Not for bumps deeper than about 10 cm or where things stand in them: model those.",
+      "cost": "Grows with the pixels it covers and reliefSteps. Silhouettes off (material or quality) is cheaper.",
+      "files": ["Standard Relief.shadergraph"],
+      "settings": ["quality.reliefSteps", "quality.reliefSilhouettes", "quality.reliefShadows"],
+      "code": ["GraphicsSettings.ReliefSilhouettes", "GraphicsSettings.ReliefShadows", "GraphicsSettings.ReliefSteps"],
+      "docs": ["packages/me.shadergraph/index"]
+    },
+    {
       "id": "materialValues",
       "name": "Values per entity",
       "area": "Graphics",
