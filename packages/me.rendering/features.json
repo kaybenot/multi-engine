@@ -4,10 +4,10 @@
       "id": "qualityLevels",
       "name": "Quality levels",
       "area": "Performance",
-      "what": "Named sets of what the GPU may spend (Low to Ultra). The player picks one in the game's graphics menu.",
-      "when": "Every game that runs on computers of different strength.",
+      "what": "Named sets of what the GPU may spend (Low to Ultra). The player picks one in the game's graphics menu. A level changes over 40 values; the menu can read and change each of them.",
+      "when": "Every game that runs on computers of different strength. Show in the menu what a level changes, or players find settings they cannot reach.",
       "cost": "None by itself.",
-      "playerOption": ["GraphicsSettings.QualityLevel"],
+      "playerOption": ["GraphicsSettings.QualityLevel", "GraphicsSettings.SetQuality", "GraphicsSettings.GetQuality"],
       "settings": ["Rendering.defaultQuality", "quality.name"],
       "docs": ["packages/me.rendering/volumes"]
     },

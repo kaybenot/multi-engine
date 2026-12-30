@@ -218,6 +218,7 @@ struct QualityLevel {
     uint32_t vfxParticleBudget = 2u << 20;  // living particles before far effects spawn fewer (0: no limit)
 
     void read(const nlohmann::json& j);
+    void limit();  ///< brings every value into what the renderer can take (read() does it)
     nlohmann::json write() const;
 };
 
@@ -374,7 +375,8 @@ const UpscalingInfo& upscalingInfo();
 void setFrameGenerationProblem(std::string problem);
 const std::string& frameGenerationProblem();
 
-/// A quality level with the player's overrides applied (global illumination, live light, anti-aliasing, upscaling).
+/// A quality level with everything the player changed in it: ShadowOverrides, UpscalingOverrides, the texture memory and
+/// the single values of QualityOptions.h.
 QualityLevel withQualityOverrides(const QualityLevel& level);
 /// The project's render path, or the one the player chose.
 RenderPath withRenderPathOverride(RenderPath project);

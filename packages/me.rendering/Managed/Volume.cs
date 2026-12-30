@@ -301,7 +301,7 @@ public enum GraphicsApi
 }
 
 /// <summary>Graphics options a game offers its players.</summary>
-public static class GraphicsSettings
+public static partial class GraphicsSettings
 {
     /// <summary>The prefs key the game client reads at start, before any script runs: "auto", "vulkan" or "webgpu".</summary>
     public const string ApiPrefsKey = "graphics.api";
