@@ -206,6 +206,19 @@ float3 prefilter(float3 c)
     return c * contribution;
 }
 
+// What shines gives its glow to a good part of the picture, and only while it is in the picture. A sign that leaves would take that with it
+// within the few frames it needs to cross the edge, so walking past neon signs at night made the whole street flicker. On the way to the
+// edge its glow goes down to that of a bright sky or a lit wall, which glow the same everywhere: else bright pictures had a dark frame.
+float3 easeOut(float3 c, float2 uv, float aspect)
+{
+    static const float kEdge = 0.2;  // how far from the edge, of the picture's height
+    static const float kKept = 1.0;  // (what `prefilter` leaves of something as bright as white and the threshold together)
+    float2 inside = saturate(min(uv, 1.0 - uv) * float2(aspect, 1.0) / kEdge);
+    inside = inside * inside * (3.0 - 2.0 * inside);
+    float kept = min(kKept / max(max(c.r, max(c.g, c.b)), 1e-6), 1.0);
+    return c * lerp(kept, 1.0, inside.x * inside.y);
+}
+
 // pass.a: xy = texel size of the source, z = 1: 13-tap filter (else 4 taps), w = 1: first (prefilter)
 // pass.b: x = 1: tex1 holds the light that thin bright things lost (or won) in temporal anti-aliasing (taa.slang, csTaaGlow)
 [shader("compute")]
@@ -225,7 +238,7 @@ void csBloomDown(uint3 id : SV_DispatchThreadID)
         c = max(c + glow.rgb * glow.a, 0.0);
     }
     if (pass.a.w > 0.5)
-        c = prefilter(c * exposureRatio());
+        c = easeOut(prefilter(c * exposureRatio()), uv, float(w) / float(h));
     outImage.Store(id.xy, float4(c, 1));
 }
 

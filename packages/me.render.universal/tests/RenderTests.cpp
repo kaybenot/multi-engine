@@ -2208,7 +2208,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testCullingOrder(app, scene, outPrefix);
         }
         if (g_stillOnly || g_occlusionOnly) testStillObjects(app, scene, outPrefix);
-        if (g_taaOnly) testTemporalAntiAliasing(app, scene, outPrefix), testTemporalGlow(app, outPrefix);
+        if (g_taaOnly) testTemporalAntiAliasing(app, scene, outPrefix), testTemporalGlow(app, outPrefix), testBloomAtEdge(app, outPrefix);
         if (g_deferredOnly) testSkyAfterJump(app, scene, outPrefix);
         if (g_deferredOnly || g_reflectionsOnly) {
             testReflectionsWhileDriving(app, scene, outPrefix);
@@ -3453,6 +3453,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testStillObjects(app, fresh, outPrefix);
             testTemporalAntiAliasing(app, fresh, outPrefix);
             testTemporalGlow(app, outPrefix);
+            testBloomAtEdge(app, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {
