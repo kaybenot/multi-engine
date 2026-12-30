@@ -15,6 +15,7 @@
 #include "me/rendering/BlendShapes.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/PlacedDecals.h"
+#include "me/rendering/QualityOptions.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/rendering/TextureStreaming.h"
 #include "me/runtime/WorldHost.h"
@@ -115,6 +116,36 @@ const std::vector<UpscalingInfo::Entry>& upscalingEntries(int32_t generators) {
     return generators ? upscalingInfo().frameGenerators : upscalingInfo().upscalers;
 }
 }  // namespace
+
+// The project's quality levels: how many there are, the one in use, the name of one.
+extern "C" ME_EXPORT int32_t meRenderingQualityLevelCount() { return static_cast<int32_t>(projectQualityLevels().size()); }
+extern "C" ME_EXPORT int32_t meRenderingCurrentQuality() { return static_cast<int32_t>(currentQualityLevel()); }
+extern "C" ME_EXPORT int32_t meRenderingQualityLevelName(int32_t level, char* out, int32_t size) {
+    const auto& levels = projectQualityLevels();
+    return level >= 0 && level < static_cast<int32_t>(levels.size()) ? copyText(levels[static_cast<size_t>(level)].name, out, size) : 0;
+}
+
+// Values of a quality level by their name (QualityOption). 0: there is no such value or level.
+// level < 0: the one in use with the player's choices; else what the project has for that level.
+extern "C" ME_EXPORT int32_t meRenderingQualityValue(const char* name, int32_t level, float* out) {
+    const QualityOption* option = name ? findQualityOption(name) : nullptr;
+    const auto& levels = projectQualityLevels();
+    if (!option || !out || level >= static_cast<int32_t>(levels.size())) return 0;
+    *out = option->get(level < 0 ? withQualityOverrides(levels[currentQualityLevel()]) : levels[static_cast<size_t>(level)]);
+    return 1;
+}
+// The player's choice of one: < 0 none. value null: back to the level's.
+extern "C" ME_EXPORT float meRenderingQualityChoice(const char* name) {
+    const QualityOption* option = name ? findQualityOption(name) : nullptr;
+    return option ? qualityChoice(*option).value_or(-1.0f) : -1.0f;
+}
+extern "C" ME_EXPORT int32_t meRenderingSetQualityChoice(const char* name, const float* value) {
+    const QualityOption* option = name ? findQualityOption(name) : nullptr;
+    if (!option) return 0;
+    setQualityChoice(*option, value ? std::optional<float>(*value) : std::nullopt);
+    return 1;
+}
+extern "C" ME_EXPORT void meRenderingResetQualityChoices() { resetQualityChoices(); }
 
 // The player's upscaling (UpscalingOverrides): which 0 quality, 1 sharpness, 2 generated frames; value < 0 = the quality level's.
 extern "C" ME_EXPORT float meRenderingGetUpscaling(int32_t which) {

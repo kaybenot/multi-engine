@@ -251,10 +251,10 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                 if (args.has("type")) {
                     const SurfaceType type = surfaceTypeArg(args.string("type"));
                     if (!ensureSurfaceGraph(ctx.assets(), type, &error)) throw ToolError(error);
-                    m.shader = surfaceGraphId(type);
+                    m.shader = surfaceGraphId(ctx.assets(), type);
                 } else if (shader == kLayeredLitName) {
                     if (!ensureLayeredLit(ctx.assets(), &error)) throw ToolError(error);
-                    m.shader = kLayeredLitId;
+                    m.shader = layeredLitId(ctx.assets());
                 } else if (shader == kStandardReliefName) {
                     if (!ensureReliefGraph(ctx.assets(), &error)) throw ToolError(error);
                     m.shader = kStandardReliefId;
@@ -275,7 +275,7 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                     }
                 if (const json& textures = args.get("textures"); textures.is_object())
                     for (const auto& [ref, v] : textures.items()) m.textures[ref] = assetOf(ctx, v.get<std::string>());
-                if (surfaceTypeOfGraph(m.shader)) setValuesForMaps(m);
+                if (surfaceTypeOfGraph(ctx.assets(), m.shader)) setValuesForMaps(m);
                 if (!writeMaterialFile(file, m, &error)) throw ToolError(error);
                 ctx.refreshAssets();
                 const AssetInfo* info = ctx.assets().findByPath(file);

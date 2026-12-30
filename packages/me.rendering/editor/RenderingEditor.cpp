@@ -490,8 +490,8 @@ public:
         if (page != "Quality") return false;
         RenderingSettings rs = settings.get<RenderingSettings>();
         bool changed = false;
-        ui::hint(tr("What the GPU may spend. Games offer these levels as graphics options (C#: GraphicsSettings.QualityLevel); how things look is "
-                    "the job of Volume components and their profiles."));
+        ui::hint(tr("What the GPU may spend. Games offer these levels as graphics options (C#: GraphicsSettings.QualityLevel, and "
+                    "GraphicsSettings.SetQuality for single values); how things look is the job of Volume components and their profiles."));
         if (ui::beginProperties("##qualityTop")) {
             ui::propertyRow(tr("Default Volume Profile"), tr("Applied under every Volume of every scene (exposure, tonemapping, sky, ...)."));
             changed |= profileField("##defaultProfile", rs.defaultVolumeProfile);

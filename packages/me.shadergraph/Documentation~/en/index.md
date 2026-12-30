@@ -48,6 +48,8 @@ In your own graph pick the **Type** in the graph settings (Lit only): the Fragme
 
 Create → **Layered Material** makes a material that blends a base and four layers, each with its own maps: ground, roads, rock with moss. It uses `Assets/Shaders/Layered Lit.shadergraph`, which is written into the project the first time.
 
+Engines up to 0.11.0 mixed this shader up with *Standard Skin* when a project used both. Materials that were right stay as they are. If a skin material shows layers, or a layered one skin, create a new material of that kind once (its shader comes into the project with it) and pick that shader as the **Shader graph** of the wrong ones.
+
 **Which layer shows where** comes from the mesh. In C#, [MeshData.Layers](api:MeshData.Layers) has four weights for each vertex ([Rendering](package:me.rendering) has an example). On an imported model paint the vertex colors: red, green, blue and alpha are layers 1 to 4. What they leave up to 1 is the base.
 
 | Property (of the base, and with 1 to 4 after the reference of each layer) | Reference | What it does |

@@ -2,6 +2,7 @@
 
 #include "SurfaceGraphs.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -62,6 +63,12 @@ bool upgradeGraph(const fs::path& path, std::string* error, bool* upgraded) {
         }
     return true;
 }
+
+constexpr AssetId kSkinBesideLayeredId = 0x5a17d1a700000102ull;  // Standard Skin where Layered Lit has its id
+
+fs::path surfaceGraphPath(const AssetDatabase& assets, SurfaceType type) {
+    return assets.assetsDir() / "Shaders" / (std::string(surfaceGraphName(type)) + ".shadergraph");
+}
 }  // namespace
 
 bool ensureStandardLit(AssetDatabase& assets, std::string* error, bool* created) {
@@ -78,11 +85,38 @@ bool ensureStandardLit(AssetDatabase& assets, std::string* error, bool* created)
     return true;
 }
 
-uint64_t surfaceGraphId(SurfaceType type) { return kStandardLitId + static_cast<uint64_t>(type); }
+bool layeredLitHasSkinId(const AssetDatabase& assets) {
+    const AssetInfo* info = assets.find(kStandardSkinId);
+    if (!info) return false;
+    const std::string name = pathToUtf8(info->path.stem());
+    if (name == "Layered Lit") return true;
+    if (name == surfaceGraphName(SurfaceType::Skin)) return false;
+    // renamed: what it is made of
+    json graph;
+    if (!scene::readJson(info->path, graph) || !graph.is_object()) return false;
+    if (const auto settings = graph.find("settings"); settings != graph.end() && settings->is_object() && settings->value("surface", json()) == "skin") return false;
+    const auto nodes = graph.find("nodes");
+    return nodes != graph.end() && nodes->is_array() && std::any_of(nodes->begin(), nodes->end(), [](const json& node) {
+        const auto type = node.is_object() ? node.find("type") : node.end();
+        return type != node.end() && type->is_string() && type->get_ref<const std::string&>().starts_with("layers.");
+    });
+}
 
-std::optional<SurfaceType> surfaceTypeOfGraph(uint64_t graph) {
-    if (graph < kStandardLitId || graph - kStandardLitId >= static_cast<uint64_t>(kSurfaceTypeCount)) return std::nullopt;
-    return static_cast<SurfaceType>(graph - kStandardLitId);
+uint64_t surfaceGraphId(const AssetDatabase& assets, SurfaceType type) {
+    const AssetId id = kStandardLitId + static_cast<uint64_t>(type);
+    if (type != SurfaceType::Skin) return id;
+    if (assets.find(kSkinBesideLayeredId)) return kSkinBesideLayeredId;
+    if (!layeredLitHasSkinId(assets)) return id;
+    // both files were put into the project from others: it gave the second one a new id
+    const AssetInfo* file = assets.findByPath(surfaceGraphPath(assets, type));
+    return file ? file->id : kSkinBesideLayeredId;
+}
+
+std::optional<SurfaceType> surfaceTypeOfGraph(const AssetDatabase& assets, uint64_t graph) {
+    if (graph == kStandardSkinId) return layeredLitHasSkinId(assets) ? std::nullopt : std::optional(SurfaceType::Skin);
+    if (graph >= kStandardLitId && graph - kStandardLitId < static_cast<uint64_t>(kSurfaceTypeCount)) return static_cast<SurfaceType>(graph - kStandardLitId);
+    if (graph && graph == surfaceGraphId(assets, SurfaceType::Skin)) return SurfaceType::Skin;
+    return std::nullopt;
 }
 
 namespace {
@@ -111,7 +145,7 @@ bool ensureGraph(AssetDatabase& assets, AssetId id, const char* name, const std:
 
 bool ensureSurfaceGraph(AssetDatabase& assets, SurfaceType type, std::string* error, bool* created) {
     if (type == SurfaceType::Standard) return ensureStandardLit(assets, error, created);
-    return ensureGraph(assets, surfaceGraphId(type), surfaceGraphName(type), [&] { return surfaceGraph(type); }, error, created);
+    return ensureGraph(assets, surfaceGraphId(assets, type), surfaceGraphName(type), [&] { return surfaceGraph(type); }, error, created);
 }
 
 bool ensureReliefGraph(AssetDatabase& assets, std::string* error, bool* created) {

@@ -92,12 +92,31 @@ Test: also `--lanterns-only` (`driving_fog_test.inl`): the driver's view parked 
 | Inside the car (0.0007 parked) at 2 / 8 / 17 / 40 m/s | 0.016 / 0.091 / 0.116 / 0.137 | 0.0000 at all of them |
 | The glow outside (0.38 parked) at 2 / 8 / 17 / 40 m/s | 0.039 / 0.079 / 0.119 / 0.175 | 0.008 / 0.001 / 0.009 / 0.001 |
 
+## Far trees
+
+By day, looking at a wood far away through a narrow lens (The Road, 2026-12-30): dark patches with straight edges stood in the sky around the trees, and jumped while the camera turned. The sky itself is fog there, so the patches were places the fog took for closed ones. Two faults of the grid's openness (`csSsgiVolume`), with every GI method:
+
+- **A few trees counted as all that is around the air.** The openness was the average of what the nearest surfaces receive, and trees receive little: they shade each other. A wood takes up a small part of what the air above it sees, the rest is sky. Now the surfaces close a cell only as far as they are around it, by their solid angle. In the distance the picture shows what is around a cell, and about 3 steradians of it have to be surfaces. Near the camera it does not (the walls beside a cell are outside the picture), and a few surfaces do, as before. In between it goes by how large the picture is at the cell's distance, so a narrow lens counts as near for longer.
+- **A field under the open sky read 0.8**, and the edge between that and the 1 of cells without surfaces was a line across the sky. Values from about 0.7 now count as open, dark ones stay as they were.
+
+Test: `render_tests --gpu <prefix> --fog-only` (`far_trees_fog_test.inl`): the light of the sky beside the trees against the same picture without GI, while the camera turns by 0.3 degrees a step. Screen-space GI:
+
+| | least light before | now | largest change in a step before | now |
+|---|--:|--:|--:|--:|
+| Simple, Attenuation Distance 1300 m | 0.81 | 0.98 | 0.120 | 0.005 |
+| Simple, 300 m | 0.80 | 0.93 | 0.065 | 0.020 |
+| Volumetric, 300 m | 0.78 | 0.95 | 0.051 | 0.004 |
+| Volumetric, 70 m | 0.71 | 0.90 | 0.018 | 0.009 |
+
+The surface cache at its lowest level gives nearly the same (now 0.98, 0.91, 0.94 and 0.87, steps up to 0.013). Closed places stay clear: the dark hall reads as before (0.0343 simple, 0.0373 volumetric), through a narrow lens 0.064 instead of 0.058 (0.037 without fog, about 1 with the open sky's), a hall 68 m long 0.048 instead of 0.047.
+
 ## Limits
 
 - The shadows of things that move still leave some of their last frames in the fog.
 - A light that moves while others do too in the same air, each its own way, is looked up between them.
 - The Compat tier and browsers have no GI grid: only light probes light their fog.
 - The grid knows what is on the screen. The air of a room whose walls are out of the picture falls back to the sky.
+- Beside far trees the sky still loses some of its light in thick fog (up to a tenth, the table above), evenly and without edges.
 - Lightmaps alone do not light the air: bake light probes with them.
 - The simple fog does not get brighter than the sky's: lamps show in the volumetric fog only.
 

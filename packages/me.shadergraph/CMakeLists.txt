@@ -20,7 +20,7 @@ add_library(me_shadergraph_core STATIC
     editor/LayeredLit.cpp
     editor/NodesUtility.cpp)
 target_include_directories(me_shadergraph_core PUBLIC editor)
-target_link_libraries(me_shadergraph_core PUBLIC me_core me_rendering)
+target_link_libraries(me_shadergraph_core PUBLIC me_core me_rendering me_editor)
 me_warnings(me_shadergraph_core)
 
 me_add_package(
