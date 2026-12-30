@@ -387,7 +387,7 @@ private:
             logError("{}", error);
             return;
         }
-        createMaterial(folder, surfaceGraphId(type), "New Material");
+        createMaterial(folder, surfaceGraphId(context_->assets(), type), "New Material");
     }
 
     void createMaterial(const fs::path& folder, AssetId shader, std::string stem = {}) {
@@ -411,7 +411,7 @@ private:
             logError("{}", error);
             return;
         }
-        createMaterial(folder, kLayeredLitId);
+        createMaterial(folder, layeredLitId(context_->assets()));
     }
 
     void createNodeLibrary(const fs::path& folder) {
@@ -469,7 +469,7 @@ private:
     // A texture of the material. Standard Lit: a new map shows as it is, whatever the defaults of the numbers beside it are.
     void setMap(const std::string& reference, AssetId texture) {
         material_.textures[reference] = texture;
-        if (!surfaceTypeOfGraph(material_.shader)) return;
+        if (!surfaceTypeOfGraph(context_->assets(), material_.shader)) return;
         if (texture) setValuesForMaps(material_);
         else resetValuesForMap(material_, reference);
     }
@@ -557,7 +557,7 @@ private:
             if (ui::smallButton(tr("Edit"))) openGraph(material_.shader);
         }
         // what it is made of: one of the engine's graphs, which share their properties, so the maps and values stay
-        if (const auto type = surfaceTypeOfGraph(material_.shader); type || !material_.shader) {
+        if (const auto type = surfaceTypeOfGraph(context_->assets(), material_.shader); type || !material_.shader) {
             if (ImGui::BeginCombo(tr("Type"), type ? surfaceTypeName(*type) : tr("(pick a type)"))) {
                 for (int i = 0; i < kSurfaceTypeCount; ++i) {
                     const SurfaceType t = static_cast<SurfaceType>(i);
@@ -565,7 +565,7 @@ private:
                         std::string error;
                         bool created = false;
                         if (ensureSurfaceGraph(context_->assets(), t, &error, &created)) {
-                            material_.shader = surfaceGraphId(t);
+                            material_.shader = surfaceGraphId(context_->assets(), t);
                             write = true;
                             refreshAssets_ |= created;  // (not here: it may replace the asset this inspector is drawing)
                         } else {

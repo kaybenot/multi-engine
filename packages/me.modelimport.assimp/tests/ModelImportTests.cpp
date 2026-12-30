@@ -66,7 +66,7 @@ struct TestProject {
         MaterialFile m;
         std::string error;
         CHECK(readMaterialFile(file(name), m, &error));
-        CHECK(m.shader == surfaceGraphId(type) && assets.find(m.shader));
+        CHECK(m.shader == surfaceGraphId(assets, type) && assets.find(m.shader));
         return m;
     }
     // The file name of a material's texture, and what its .meta says it is.
