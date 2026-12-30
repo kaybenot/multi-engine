@@ -32,11 +32,14 @@
 #include "WaterRenderer.h"
 #include "WaterRendering.h"
 #include "me/assets/Mesh.h"
+#include "me/core/FrameReport.h"
 #include "me/core/Log.h"
+#include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/render/AppWindow.h"
 #include "me/render/CaptureTree.h"
 #include "me/render/FrameCapture.h"
+#include "me/render/GpuCosts.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/TexturePreview.h"
@@ -789,6 +792,72 @@ void testGpuTimeline(AppWindow& app, SceneRenderer& renderer) {
     CHECK(timedPass);
 }
 
+// What every stage and effect takes (GpuCosts): the times add up to the whole frame's, nothing is counted twice, the parts of the
+// shadow pass are apart, and a view that is not drawn any more costs nothing.
+void testGpuCosts(AppWindow& app, SceneRenderer& renderer) {
+    if (!app.device().caps().timestamps) {
+        std::printf("GPU costs: no timestamps on this device (skipped)\n");
+        return;
+    }
+    Scene s = simpleScene();
+    everything(s);
+    renderer.setQuality(s.quality);
+    renderer.setShadowSettings(s.shadows);
+    const auto draw = [&](const char* label, int frames) {
+        renderer.setLabel(label);
+        for (int f = 0; f < frames; ++f) {
+            gpuCosts().want();
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { renderer.render(cmd, frameIndex, s.view, s.items); });
+            perf::frame();
+        }
+    };
+    draw("Costs", 16);
+    // one pass after another: none begins before the ones before it are done
+    for (const RGExecutionInfo& e : renderer.graph().lastFrame()) {
+        uint64_t done = 0;
+        float sum = 0;
+        uint64_t first = UINT64_MAX;
+        for (const RGPassInfo& p : e.passes) {
+            if (p.gpuMs < 0) continue;
+            CHECK(p.gpuBeginNs + 100 >= done && p.gpuEndNs >= p.gpuBeginNs);
+            first = std::min(first, p.gpuBeginNs);
+            done = p.gpuEndNs;
+            sum += p.gpuMs;
+        }
+        CHECK(done > first && std::abs(sum - static_cast<float>(done - first) * 1e-6f) < 0.01f + sum * 1e-3f);
+    }
+    const GpuCostReport r = gpuCosts().report(1000.0);
+    CHECK(r.frames > 0 && r.passes > 0 && !r.costs.empty());
+    bool cascades = false, bloom = false;
+    float sum = 0;
+    for (const GpuCost& c : r.costs) {
+        CHECK(c.view == "Costs" && !c.stage.empty() && !c.effect.empty());
+        CHECK(c.average > 0 && c.longest >= c.average * 0.999f && c.stageLongest >= c.longest * 0.999f && c.viewLongest >= c.stageLongest * 0.999f);
+        cascades |= c.stage == "Shadows" && c.effect == "Cascade";
+        bloom |= c.stage == "Post-processing" && c.effect == "Bloom";
+        sum += c.average;
+    }
+    CHECK(bloom && std::abs(sum - r.passes) < 0.01f + sum * 1e-3f);
+    CHECK(cascades || app.device().caps().backend != rhi::Backend::Vulkan);
+    if (app.device().caps().backend == rhi::Backend::Vulkan) {  // the whole frame is measured on its own
+        double whole = 0;
+        const uint64_t end = perf::gpuTimedFrames();
+        for (uint64_t f = end - r.frames; f < end; ++f) whole += perf::valueAt(perf::Stat::GpuTotal, f);
+        whole /= r.frames;
+        std::printf("GPU costs: %zu parts, passes %.2f + others %.2f + UI %.2f of %.2f ms\n", r.costs.size(), r.passes, r.rest, r.ui, whole);
+        CHECK(std::abs(r.whole() - whole) < whole * 0.01 + 0.05);
+        CHECK(r.uiLongest >= r.ui * 0.999f && r.restLongest >= r.rest * 0.999f);
+    }
+    // another view instead: after its frames the first one is gone
+    draw("Costs 2", 16);
+    for (uint64_t f = perf::gpuTimedFrames() - 3; f < perf::gpuTimedFrames(); ++f)
+        CHECK(perf::valueAt(perf::find("GPU: Costs / Post-processing / Bloom"), f) == 0.0f &&
+              perf::valueAt(perf::find("GPU: Costs 2 / Post-processing / Bloom"), f) > 0.0f);
+    renderer.setLabel("Scene view");
+}
+
 // A future renderer feature (stage 10): a package nobody told the debugger or the profiler about adds a
 // compute-type pass and two raster passes with textures of its own. Without any change in them it is in
 // the capture's tree with its commands, textures and snapshots, has a GPU time (statistics and the GPU
@@ -1005,6 +1074,7 @@ int main(int argc, char** argv) {
         testCaptureTree(app);
         testCaptureGroups(app, renderer);
         testGpuTimeline(app, renderer);
+        testGpuCosts(app, renderer);
         testFutureFeature(app, renderer);
         if (costs) {
             testCaptureCost(app, renderer);
