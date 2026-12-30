@@ -566,9 +566,9 @@ Components without `[Sync]` fields never leave the server. They can live only in
 
 ### Player movement prediction
 
-Without prediction the client sends "I want to go right", the server moves the character at the next tick, and the client sees it only in a later snapshot. At 20 Hz with interpolation that is a delay of about 100–200 ms plus ping. With prediction the character moves in the same frame the player pressed the key:
+Without prediction the client sends "I want to go right", the server moves the character at the next tick, and the client sees it only in a later snapshot. At 20 Hz with interpolation that is a delay of about 100–200 ms plus ping. With prediction the character moves at once, without waiting for the server:
 
-1. Every frame the client code says what the player wants: `Net.SetMoveIntent(direction, jump)`.
+1. Every frame the client code says what the player wants: `Net.SetMoveIntent(direction, jump)`. The character makes its steps at the start of the next frame, before the client code runs, so a camera placed on it with `Net.TryGetInterpolated` stands where that frame shows the character.
 2. The engine turns that into commands at a fixed rate (60/s, independent of FPS and the server's tickrate), immediately computes the movement with the same physics code as the server, and sends the commands. Each one goes in several consecutive packets, so a lost packet costs nothing.
 3. The server executes the same commands (at most as many as time allows, so a sped-up client gains nothing) and every tick sends back the character's state after the last command.
 4. The client compares that state with its prediction for that command. If the difference exceeds 2 cm (another player blocked it, something pushed it, the server teleported it), it returns to the server's state and replays the commands the server has not seen yet. The visible jump is smoothed (Project Settings → Prediction), and large differences (a teleport) snap at once.

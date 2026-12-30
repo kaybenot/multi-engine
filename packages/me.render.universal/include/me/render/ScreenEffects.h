@@ -45,17 +45,20 @@ public:
     // views go into the frame set). depth / normals at render resolution. temporal: TAA averages frames, so
     // the AO noise turns every frame; without it the noise is a fixed 4 x 4 tile that the blur averages out
     // (one noise across frames and the screen would show as diagonal stripes). detail, detailByDepth: how far it reaches at most
-    // beside light that knows about everything larger (ExtensionTracing::detail; 0: the map's radius).
+    // beside light that knows about everything larger (ExtensionTracing::detail; 0: the map's radius). normalMaps: the normals have them in
+    // (a G-buffer's), so each pixel takes the mean of a few around it.
     void recordOcclusion(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
-                         RGTexture normals, bool temporal = true, float detail = 0.0f, float detailByDepth = 0.0f);
+                         RGTexture normals, bool temporal = true, float detail = 0.0f, float detailByDepth = 0.0f, bool normalMaps = true);
     void recordReflections(RenderGraph& g, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam, RGTexture depth,
                            RGTexture normals, float preExposure, const std::function<bool(RGTexture screen, RGTexture out)>& traced = {}, bool screen = true,
-                           float minSmoothness = 0.0f, bool temporal = false, bool gbuffer = false, RGTexture motion = {}, bool cut = false, uint32_t quality = 3);
+                           float minSmoothness = 0.0f, bool temporal = false, bool gbuffer = false, RGTexture motion = {}, bool cut = false, uint32_t quality = 3,
+                           bool normalMaps = true);
     // traced: fills `out` with `screen` (this frame's SSR, may be none) and what rays found in addition
     // (RendererExtension::recordTracedReflections). screen: false: no screen-space reflections, only traced ones. minSmoothness: of the surfaces
     // that show reflections (the G-buffer's normals know it: the others get no ray). temporal: the frames are averaged later (TAA, an upscaler), so
     // the noise of the rays is another one in every frame. gbuffer: the normals have the smoothness beside them, so the rays of rough surfaces
     // are averaged here (shaders/reflections.slang), over frames too: motion (this frame's motion vectors, may be none), cut (the camera jumped).
+    // normalMaps: the normals have them in, so the rays stand on the mean of a few (the prepass's are the surface's own already).
     // ---- shared screen-space resources (docs/design/ssgi.md §3), per target
     // Starts a view: forgets the graph handles of the last one (call before recording its passes).
     // quality: QualityLevel::ssrQuality.
@@ -63,7 +66,12 @@ public:
     // How smooth the surfaces are that no G-buffer holds (Clustered Forward, and what a lighting path leaves to it): their shaders write it into the
     // alpha of the color (me_core.slang: meOpaqueAlpha), recordSmoothness keeps it for the next frame, and knownNormals returns that frame's
     // normals with it, as in a G-buffer (alpha = 1 + smoothness), or none when the last frame kept nothing.
-    RGTexture knownNormals(RenderGraph& g, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals, RGTexture motion, bool cut);
+    // divisor: one normal for each texel of the reflections (of divisor x divisor pixels the one they are looked up for): that is all recordReflections
+    // reads of them. 1: every pixel.
+    RGTexture knownNormals(RenderGraph& g, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals, RGTexture motion, bool cut,
+                           uint32_t divisor = 1);
+    // How many pixels wide a texel of the screen-space reflections is at a QualityLevel::ssrQuality.
+    static uint32_t reflectionDivisor(uint32_t quality) { return quality >= 4 ? 1 : quality <= 1 ? 4 : 2; }
     void recordSmoothness(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture color);
     void beginView();
     // The depth pyramid (linear view depth, minimum mips) after the prepass, for SSR and SSGI.
@@ -297,7 +305,8 @@ private:
     };
     // The reflections found on the screen (SSR): recordReflections' first step.
     void recordScreenReflections(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const EnvironmentSettings& env, const Camera& cam,
-                                 RGTexture depth, RGTexture normals, RGTexture motion, float preExposure, float minSmoothness, bool temporal, uint32_t quality);
+                                 RGTexture depth, RGTexture normals, RGTexture motion, float preExposure, float minSmoothness, bool temporal, uint32_t quality,
+                                 bool normalMaps);
     // What their rays found becomes light (shaders/reflections.slang). reflections: this frame's rays.
     void recordReflectionLight(RenderGraph& g, TargetState& t, uint32_t target, uint32_t frameIndex, const Camera& cam, RGTexture depth, RGTexture normals,
                                RGTexture reflections, RGTexture motion, float preExposure, bool cut, uint32_t quality);

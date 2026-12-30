@@ -18,7 +18,7 @@ struct SmoothnessParams  // (FxParams of screenfx.slang)
     float4 target;   // xy = the size of the kept smoothness (half the resolution), zw = 1 / size
     float4 source;   // xy = full resolution, zw = 1 / size
     float4 params0;  // x = 1 there are motion vectors
-    float4 params1;
+    float4 params1;  // csKnownNormals: xy = the size of what it writes, zw = 1 / size
 };
 [[vk::binding(0, 0)]] ConstantBuffer<SmoothnessParams> sp;
 [[vk::binding(1, 0)]] Texture2D<float4> tex0;  // the depth buffer; csSmoothness: the camera's color
@@ -48,9 +48,10 @@ void csSmoothness(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void csKnownNormals(uint3 id : SV_DispatchThreadID)
 {
-    if (any(id.xy >= uint2(sp.source.xy)))
+    if (any(id.xy >= uint2(sp.params1.xy)))
         return;
-    const int2 pixel = int2(id.xy);
+    // (reflections are looked up for one pixel of 2 x 2 or 4 x 4, and only that one's normal is asked for)
+    const int2 pixel = int2(clamp((float2(id.xy) + 0.5) * sp.params1.zw, 0.0, 0.9999) * sp.source.xy);
     float4 normal = tex1.Load(int3(pixel, 0));
     const float depth = tex0.Load(int3(pixel, 0)).r;
     if (meDepthIsFar(depth) || normal.a <= 0.5 || normal.a > 1.0)  // the sky, or a surface of the G-buffer
