@@ -1,10 +1,12 @@
 // Draws whose arguments are in a buffer, one after another: what a call draws does not depend on the calls before it.
+// Uploads beside frames that are held back (AppWindow::holdSubmits).
 //
 //   indirect_draw_tests [--gpu] [--validation] [--rhi=...] [--tier=compat]
 //
 // Needs a GPU: without one it passes, with --gpu a missing one is a failure (ME_TEST_SKIP_GPU=1 skips it). Mesa's lavapipe
 // keeps the count of a draw with a count for the ones after it (VulkanContext::fillCaps works around it): particles were
 // not drawn after culled objects of which none was left.
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "me/core/Log.h"
@@ -146,6 +149,73 @@ void testDraws(rhi::Device& device, const std::string& shaderDirectory) {
     device.destroyShader(shader);
 }
 
+// Uploads beside held frames (AppWindow::holdSubmits): they go to the GPU with the next frame, in their order, and whoever
+// waits for one or needs its result at once gets it.
+void testHeldUploads(render::AppWindow& app) {
+    rhi::Device& device = app.device();
+    constexpr rhi::BufferUsage kFrom = rhi::buffer_usage::TransferSrc, kTo = rhi::buffer_usage::TransferDst;
+    const rhi::Buffer first = device.createBuffer({4, kFrom, rhi::Memory::Upload, "one"}), second = device.createBuffer({4, kFrom, rhi::Memory::Upload, "two"}),
+                      at = device.createBuffer({4, kFrom | kTo, rhi::Memory::GpuOnly, "copied to"}),
+                      back = device.createBuffer({4, kTo, rhi::Memory::Readback, "read back"});
+    const auto put = [&](rhi::Buffer b, uint32_t v) {
+        std::memcpy(device.mapped(b), &v, 4);
+        device.flush(b, 0, 4);
+    };
+    const auto copy = [&](rhi::Buffer from, rhi::Buffer to) {
+        return [from, to](rhi::CommandList& cmd) {
+            const rhi::BufferCopy all{0, 0, 4};
+            cmd.copyBuffer(from, to, std::span<const rhi::BufferCopy>(&all, 1));
+            const rhi::MemoryBarrier seen{rhi::stage::AllTransfer, rhi::access::TransferWrite, rhi::stage::AllTransfer | rhi::stage::Host,
+                                          rhi::access::TransferRead | rhi::access::TransferWrite | rhi::access::HostRead};
+            cmd.barrier(seen);
+        };
+    };
+    const auto read = [&] {
+        uint32_t v = 0;
+        device.invalidate(back, 0, 4);
+        std::memcpy(&v, device.mapped(back), 4);
+        return v;
+    };
+    const auto frame = [&] {
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame({});
+    };
+    put(first, 1);
+    put(second, 2);
+    const bool holds = app.holdSubmits(true);
+    for (int i = 0; i < 4; ++i) frame();
+
+    device.immediate(copy(second, back));
+    // held: not sent before the frame is, whatever the GPU has time for; with it, in the order they came
+    const uint64_t a = device.submitAsync(copy(second, at)), b = device.submitAsync(copy(first, at)), c = device.submitAsync(copy(at, back));
+    if (holds) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(!device.finished(a) && !device.finished(b) && !device.finished(c) && read() == 2);
+    }
+    frame();
+    device.wait(c);
+    CHECK(device.finished(a) && device.finished(b) && device.finished(c) && read() == 1);
+
+    // without a frame: waiting for one sends it, and a list that runs at once finds what was uploaded before it
+    device.wait(device.submitAsync(copy(second, back)));
+    CHECK(read() == 2);
+    device.submitAsync(copy(first, at));
+    device.immediate(copy(at, back));
+    CHECK(read() == 1);
+    // more than a few without any frame (a minimized window), then everything done
+    uint64_t last = 0;
+    for (int i = 0; i < 200; ++i) last = device.submitAsync(copy(i % 2 ? second : first, back));
+    device.waitIdle();
+    CHECK(device.finished(last) && read() == 2);
+    // not held: it runs by itself
+    app.holdSubmits(false);
+    const uint64_t alone = device.submitAsync(copy(first, back));
+    for (int i = 0; i < 2000 && !device.finished(alone); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(device.finished(alone) && read() == 1);
+    for (const rhi::Buffer x : {first, second, at, back}) device.destroyBuffer(x);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -179,6 +249,7 @@ int main(int argc, char** argv) {
     g_apiErrors = 0;
     std::printf("indirect draws on %s\n", app.device().caps().adapterName.c_str());
     testDraws(app.device(), ws.shaderDirectory);
+    testHeldUploads(app);
     app.device().waitIdle();
     app.shutdown();
     CHECK(g_apiErrors == 0);

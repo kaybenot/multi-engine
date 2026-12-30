@@ -79,6 +79,7 @@ public:
     // Frames are handed to the GPU one at a time: endFrame() waits for the end of the frame before right before it submits
     // (recording still runs beside the GPU's work). A present needs the GPU for a moment, and with the next frame queued
     // already it may get it only after that frame: two pictures reach the display together, then none for two frames.
+    // What Device::submitAsync() was given meanwhile (uploads) goes with the frame too.
     // False when the graphics API does not do it. Without effect while a frame generator is active.
     bool holdSubmits(bool on);
     WindowBackend::Held held() const;  // the last endFrame()'s wait for that
