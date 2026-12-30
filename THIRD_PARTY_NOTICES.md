@@ -1,6 +1,6 @@
 # Third-party software
 
-Multi Engine itself is under the [MIT License](LICENSE). It is built with the libraries below, which keep their own
+Multi Engine itself is under the [Multi Engine License](LICENSE). It is built with the libraries below, which keep their own
 licenses. None of them is copyleft, so games made with the engine can be closed source and sold; shipping a game (or a
 build of the engine) means keeping these libraries' copyright and license notices with it.
 

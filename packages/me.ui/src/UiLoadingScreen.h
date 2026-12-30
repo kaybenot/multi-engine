@@ -2,11 +2,12 @@
 // The game's own loading screen (docs/design/loading-screens.md): a .meui document over the picture, drawn by the process
 // and not by a client's world, which ends when a menu becomes a game. The documents live in a small world of their own.
 //
-// The document reads variables: $progress (0..1), $busy (nobody knows how long), $step (what happens now), $map (the map
+// The document reads variables: $progress (0..1), $busy (nobody knows how long), $step (what happens now), $note (why the first
+// launch takes longer, "" otherwise), $map (the map
 // being loaded, "" for none), and what game code set (LoadingScreen.SetVar). Its show and hide animations play; its buttons
 // do nothing.
+#include <map>
 #include <memory>
-#include <vector>
 
 #include "me/assets/AssetDatabase.h"
 #include "me/render/LoadingPicture.h"
@@ -42,7 +43,7 @@ private:
     Place& place(int32_t index, AssetId document);
 
     std::unique_ptr<ComponentRegistry> registry_;
-    std::vector<Place> places_;
+    std::map<int32_t, Place> places_;  // by LoadingPicture::place
 };
 
 }  // namespace me::ui

@@ -162,6 +162,12 @@ std::string aiGuideSection(const AiGuideFacts& facts) {
          startModeName(facts.startMode) + "**" +
          (facts.playStartMode != facts.startMode ? std::string(", in play mode (F5) **") + startModeName(facts.playStartMode) + "**" : std::string()) +
          " (Project Settings > Player).\n";
+    if (facts.engineLogo)
+        s += "- The engine's license wants its logo in every published game. The start screen shows it (Project Settings > Player > Start screen): leave it on (`manual/19-engine-logo`).\n";
+    else
+        s += "- The engine's license wants its logo in every published game. The start screen is **off** here (Project Settings > Player), so the main menu\n"
+             "  has to show it (without a menu: another place every player sees; credits are not enough). `packages_import_sample`: me.ui, \"Engine Logo\".\n"
+             "  Keep it easy to see and unchanged, and tell the user when it is missing. Details: `manual/19-engine-logo`.\n";
     s += "- Packages this project uses: only their API exists for it. Others are switched on in Project Settings > Packages "
          "(`packages_set_enabled`).\n\n";
     s += "| Package | What it is for | Docs (`docs_read`) |\n|---|---|---|\n";

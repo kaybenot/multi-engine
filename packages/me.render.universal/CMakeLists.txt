@@ -22,6 +22,8 @@ me_add_package(
         src/ShaderWarmup.cpp
         src/GameWarmup.cpp
         src/LoadingPicture.cpp
+        src/ScreenArt.cpp
+        src/StartScreen.cpp
         src/ClusteredForward.cpp
         src/Shadows.cpp
         src/WorldView.cpp

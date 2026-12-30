@@ -121,6 +121,8 @@
 #include "me/render/AppWindow.h"
 #include "me/render/GameWarmup.h"
 #include "me/render/InputCollector.h"
+#include "me/render/LoadingPicture.h"
+#include "me/render/StartScreen.h"
 #include "me/render/StreamingOverlay.h"
 #include "me/render/ViewOverlay.h"
 #include "me/rendering/RenderingSettings.h"
@@ -710,6 +712,9 @@ ClientRun runClient(int argc, char** argv) {
     const std::string address = (serverUrl.empty() ? formatHostPort(serverHost, serverPort) : serverUrl) +
                                 (toServer && !connection.serverKey.empty() ? "#" + connection.serverKey : "");
     session.loadingScreen()->present();  // the window shows it: the first map loads behind it
+    // The engine's logo over all of that (Project Settings > Player > Start screen). Tools and measurements go straight to the game.
+    render::StartScreen startScreen;
+    if (!background && !automation.running() && !perf::benchmarkRunning()) startScreen.begin(project.player.startScreen, *session.loadingScreen());
     if (connectArg && session.canConnect()) {
         session.connect(address);
         session.update(0.0f);
@@ -817,6 +822,7 @@ ClientRun runClient(int argc, char** argv) {
 #ifdef __EMSCRIPTEN__
             webMaps.update();  // maps whose files have arrived
 #endif
+            startScreen.update(dt);
             session.update(dt);  // requests of the game's code, the local server's ticks, then the client
             if (session.client() != inputOwner) {  // another game (back in the menu, a new one): what the last one asked for ends
                 inputOwner = session.client();
@@ -969,12 +975,15 @@ ClientRun runClient(int argc, char** argv) {
         // the loading screens over it: changes of map, what the game's code waits for (Project Settings > Player > Loading screen)
         {
             render::ViewOverlay area;
-            area.draw = ImGui::GetForegroundDrawList();
+            area.draw = startScreen.covers() ? nullptr : ImGui::GetForegroundDrawList();
             area.x = vp->Pos.x;
             area.y = vp->Pos.y;
             area.width = vp->Size.x;
             area.height = vp->Size.y;
             frame.drawLoadingScreens(area);
+            if (startScreen.shown())
+                startScreen.draw({ImGui::GetForegroundDrawList(), vp->Pos.x, vp->Pos.y, vp->Size.x, vp->Size.y, &game.packages(),
+                                  warmup.firstLaunchBlocking() ? render::firstLaunchNote() : std::string(), &renderer});
         }
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that
@@ -999,6 +1008,7 @@ ClientRun runClient(int argc, char** argv) {
     automation.stop();
     if (!recorded.empty()) render::appendPipelineKeys(recordPipelines, recorded);
     warmup.shutdown();
+    startScreen.end();  // it holds the session's loading screen
     setSessionControl(nullptr);
     session.end();  // the client, then the local server: before the C# runtime and the window go away
     setDisplayBridge(nullptr);

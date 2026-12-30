@@ -70,6 +70,7 @@ add_library(me_editor SHARED
     src/PackageBuild.cpp
     src/BuildTools.cpp
     src/ProjectSettingsWindow.cpp
+    src/ScreenPreview.cpp
     src/ProjectMaps.cpp
     src/InstancesPanel.cpp
     src/MapInstances.cpp

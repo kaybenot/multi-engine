@@ -62,6 +62,9 @@
 #include "me/render/ClientFrame.h"
 #include "me/render/GameFrame.h"
 #include "me/render/GameWarmup.h"
+#include "me/render/LoadingPicture.h"
+#include "me/render/StartScreen.h"
+#include "me/runtime/LoadingScreen.h"
 #include "me/rendering/TextureStreaming.h"
 #include "me/assets/AssetManager.h"
 #include "me/rendering/LensFlare.h"
@@ -4323,6 +4326,154 @@ void testShaderTrace() {
     CHECK(!ShaderTrace::make({}) && !ShaderTrace::make(std::vector<uint32_t>{0x07230203u, 0x00010300u, 0, 10, 0}));
 }
 
+// The start screen of games: how long it stays, what it leaves to, and the logo's outlines.
+static void testStartScreen() {
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1600, 900);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    constexpr float dt = 0.1f;
+
+    // One frame of the game client: the start screen, the session, the view behind the screen (`waits` things on their way).
+    auto frame = [&](StartScreen& start, LoadingScreen& s, size_t waits) {
+        ImGui::NewFrame();
+        start.update(dt);
+        s.update(dt);
+        s.present();
+        s.viewWaits(waits);
+        s.drawn();
+        StartScreen::Picture picture;
+        picture.draw = ImGui::GetForegroundDrawList();
+        picture.width = 1600, picture.height = 900;
+        start.draw(picture);
+        const int drawn = picture.draw->VtxBuffer.Size;
+        ImGui::EndFrame();
+        return drawn;
+    };
+    auto seconds = [&](StartScreen& start, LoadingScreen& s, auto stop) {
+        int frames = 0;
+        while (!stop() && frames < 1000) {
+            frame(start, s, 0);
+            ++frames;
+        }
+        return static_cast<float>(frames) * dt;
+    };
+
+    {  // a menu: nothing loads, the logo is seen for its time and the game waits behind it
+        LoadingScreen s;
+        StartScreen start;
+        s.present();
+        start.begin({}, s);
+        CHECK(start.shown() && start.covers() && s.covers());
+        const float up = seconds(start, s, [&] { return !start.covers() || !s.covers(); });
+        CHECK(up >= 2.0f && up < 3.0f && start.covers());  // (the loading screen's last look at the view takes frames)
+        const float gone = seconds(start, s, [&] { return !start.shown(); });
+        CHECK(gone > 0.2f && gone < 1.0f && !s.shown());
+        CHECK(frame(start, s, 0) == 0);
+    }
+    {  // a map that takes longer: without a loading screen of the game's own the logo stays, with one it leaves to that
+        for (const bool own : {false, true}) {
+            LoadingScreen s;
+            LoadingScreenSettings settings;
+            settings.document = own ? 42 : 0;
+            s.setSettings(settings);
+            StartScreen start;
+            s.present();
+            start.begin({true, 1.0f}, s);
+            s.beginMap("Town");
+            for (int i = 0; i < 8; ++i) frame(start, s, 0);
+            CHECK(start.covers() && s.step() == "Map files");
+            for (int i = 0; i < 30; ++i) frame(start, s, 0);
+            CHECK(start.shown() != own && s.covers());
+            for (const LoadingStage stage : {LoadingStage::Files, LoadingStage::Scenes, LoadingStage::Models, LoadingStage::View, LoadingStage::Shaders}) s.stage(stage, 1.0f);
+            for (int i = 0; i < 20; ++i) frame(start, s, 0);
+            CHECK(!start.shown() && !s.shown());
+        }
+    }
+    {  // the game's own words for the engine's steps; its own steps stay as they are
+        ScreenTextLook look;
+        CHECK(loadingStepText(nullptr, "Shaders", look) == loadingStepText("Shaders") && loadingNoteText(nullptr, firstLaunchNote(), look) == firstLaunchNote());
+        look.captions.shaders = "Lighting the lanterns";
+        look.captions.firstLaunch = "Only once";
+        CHECK(loadingStepText(nullptr, "Shaders", look) == "Lighting the lanterns" && loadingStepText(nullptr, "Preparing shaders", look) == "Lighting the lanterns");
+        CHECK(loadingStepText(nullptr, "Models", look) == loadingStepText("Models") && loadingStepText(nullptr, "The city", look) == "The city");
+        CHECK(loadingNoteText(nullptr, firstLaunchNote(), look) == "Only once" && loadingNoteText(nullptr, "", look).empty());
+    }
+    {  // the game's picture is missing: the engine's logo takes its place and is seen in full for a second at least
+        LoadingScreen s;
+        LoadingScreenSettings settings;
+        settings.look.picture = 42;
+        s.setSettings(settings);
+        StartScreen start;
+        s.present();
+        start.begin({true, 1.0f}, s);
+        const float up = seconds(start, s, [&] { return !start.covers() || !s.covers(); });
+        CHECK(up >= 1.0f + kLogoArrives && up < 3.0f);
+    }
+    {  // the logo's parts come one after another, stay within the place they get, and leave the holes of the letters open
+        ImGui::NewFrame();
+        ImDrawList* draw = ImGui::GetForegroundDrawList();
+        const auto logo = [&](float age, LogoInk ink) {
+            const int from = draw->VtxBuffer.Size, triangle = draw->IdxBuffer.Size;
+            drawEngineLogo(draw, 500.0f, 300.0f, 470.0f, 200.0f, ink, 1.0f, age);
+            float filled = 0.0f;
+            for (int i = triangle; i + 2 < draw->IdxBuffer.Size; i += 3) {
+                const ImDrawVert* v[3];
+                bool full = true;
+                for (int k = 0; k < 3; ++k) {
+                    v[k] = &draw->VtxBuffer[static_cast<int>(draw->IdxBuffer[i + k])];
+                    full = full && (v[k]->col & IM_COL32_A_MASK) == IM_COL32_A_MASK;
+                    CHECK(static_cast<int>(draw->IdxBuffer[i + k]) >= from);
+                }
+                const ImVec2 a = v[0]->pos, b = v[1]->pos, c = v[2]->pos;
+                if (full) filled += std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * 0.5f;
+            }
+            for (int i = from; i < draw->VtxBuffer.Size; ++i) {
+                const ImVec2 p = draw->VtxBuffer[i].pos;
+                CHECK(p.x >= 264.0f && p.x <= 736.0f && p.y >= 243.0f && p.y <= 357.0f);
+            }
+            return std::pair(draw->VtxBuffer.Size - from, filled);
+        };
+        const auto [none, nothing] = logo(0.0f, LogoInk::OnDark);
+        const auto [some, part] = logo(0.35f, LogoInk::OnDark);
+        const auto [all, whole] = logo(kLogoArrives, LogoInk::OnDark);
+        CHECK(none == 0 && some > 0 && some < all && part < whole);
+        CHECK(whole > 7000.0f && whole < 12000.0f && logo(60.0f, LogoInk::OnLight) == std::pair(all, whole));
+        ImGui::EndFrame();
+    }
+    {  // off, and taken away while it is up: the loading screen is not held
+        LoadingScreen s;
+        StartScreen start;
+        start.begin({false, 2.0f}, s);
+        CHECK(!start.shown() && !s.shown());
+        start.begin({}, s);
+        CHECK(s.heldBy(LoadingScreen::Owner::Engine));
+        start.end();
+        CHECK(!start.shown() && !s.heldBy(LoadingScreen::Owner::Engine));
+    }
+    {  // the logo: inside of its place, in its own shape, for every size
+        for (const ImVec2 size : {ImVec2(672, 216), ImVec2(120, 400)}) {
+            ImGui::NewFrame();
+            ImDrawList* draw = ImGui::GetForegroundDrawList();
+            drawEngineLogo(draw, 800, 450, size.x, size.y, LogoInk::OnDark, 1.0f);
+            float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+            for (const ImDrawVert& v : draw->VtxBuffer) {
+                minX = std::min(minX, v.pos.x), maxX = std::max(maxX, v.pos.x);
+                minY = std::min(minY, v.pos.y), maxY = std::max(maxY, v.pos.y);
+            }
+            CHECK(draw->VtxBuffer.Size > 300 && draw->IdxBuffer.Size % 3 == 0);
+            CHECK(minX >= 800 - size.x / 2 - 1 && maxX <= 800 + size.x / 2 + 1 && minY >= 450 - size.y / 2 - 1 && maxY <= 450 + size.y / 2 + 1);
+            CHECK(maxX - minX > size.x * 0.9f && std::abs((maxX - minX) / (maxY - minY) - 455.0f / 98.0f) < 0.4f);
+            ImGui::EndFrame();
+        }
+    }
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(before);
+}
+
 int main(int argc, char** argv) {
     std::string gpuOut, vfxDir, vendorPackages;
     bool validation = false;
@@ -4395,6 +4546,7 @@ int main(int argc, char** argv) {
     testLensGhosts();
     testLampLight();
     testLightsWithoutFlare();
+    testStartScreen();
     testShaderVariants();
     testDepthOnlyVertices();
     testLeanCode();

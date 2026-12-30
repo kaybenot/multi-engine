@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "children": [
+      {
+        "type": "Image",
+        "name": "MadeWithMultiEngine",
+        "layout": {"anchorMin": [1, 1], "anchorMax": [1, 1], "pivot": [1, 1], "position": [-32, -28], "size": [294, 70]},
+        "style": {"image": "4d6164655769746a", "imageMode": "fit"}
+      }
+    ]
+  }
+}

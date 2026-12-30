@@ -436,9 +436,7 @@ void ClientFrame::drawLoadingScreens(const ViewOverlay& area) {
     picture.draw = area.draw;
     picture.renderer = config_.renderer;
     picture.dt = input_.deltaTime;
-    if (input_.warmup && input_.warmup->firstLaunchBlocking())
-        picture.note = systemPolish() ? "Tylko przy pierwszym uruchomieniu (oraz po zmianie karty graficznej lub sterownika)."
-                                      : "Only at the first launch (and after a new graphics card or driver).";
+    if (input_.warmup && input_.warmup->firstLaunchBlocking()) picture.note = firstLaunchNote();
     struct Person {
         LoadingScreen* screen;
         CameraViewport part;

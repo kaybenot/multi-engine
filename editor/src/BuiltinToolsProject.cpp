@@ -191,6 +191,7 @@ void EditorApp::refreshAiFiles() {
     facts.gameType = project_.settings.player.gameType;
     facts.startMode = project_.settings.player.startMode;
     facts.playStartMode = project_.settings.player.playModeStart();
+    facts.engineLogo = project_.settings.player.startScreen.engineLogo;
     std::vector<std::string> ids = packages_.enabledIds();
     std::sort(ids.begin(), ids.end());
     for (const std::string& id : ids) {

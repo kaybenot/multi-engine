@@ -16,7 +16,7 @@ Game builds for Windows get NVIDIA's files and their licenses in `Vendor/me.upsc
 
 ## Before the game comes out
 
-The libraries are under NVIDIA's own license, not the engine's MIT license, and whoever makes the game accepts it. Among other things a game names DLSS and shows NVIDIA's marks on its splash screen, in its about box and in its credits, and its maker tells NVIDIA about a commercial game [before the release](https://developer.nvidia.com/sw-notification). Read the current text; this page is only a pointer to it.
+The libraries are under NVIDIA's own license, not the engine's license, and whoever makes the game accepts it. Among other things a game names DLSS and shows NVIDIA's marks on its splash screen, in its about box and in its credits, and its maker tells NVIDIA about a commercial game [before the release](https://developer.nvidia.com/sw-notification). Read the current text; this page is only a pointer to it.
 
 ## Frame generation
 

@@ -4,7 +4,10 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <initializer_list>
+#include <type_traits>
 
 #include <imgui.h>
 
@@ -23,6 +26,7 @@
 #include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
+#include "me/render/LoadingPicture.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -254,9 +258,9 @@ bool ProjectSettingsPanel::drawIcon(uint64_t& icon) {
 bool ProjectSettingsPanel::drawLoadingScreen(LoadingScreenSettings& s) {
     bool changed = assets_.field("loadingScreen", s.document, 1u << static_cast<uint32_t>(AssetType::UiDocument));
     ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
-    ImGui::TextUnformatted(tr("Picture"));
+    ImGui::TextUnformatted(tr("UI document"));
     help(tr("The game's UI document shown while a map loads or the game's code works behind the screen (C#: LoadingScreen.Run). It reads "
-            "$progress (0 to 1), $busy, $step and $map. None: a dark screen with a progress bar. A map can have a picture of its own."));
+            "$progress (0 to 1), $busy, $step and $map. None: the engine draws the screen, with the look above. A map can have a document of its own."));
     if (!s.document) {
         changed |= ImGui::Checkbox(tr("Draw the engine's screen"), &s.builtIn);
         help(tr("Off: the engine draws nothing, the game's code does it from LoadingScreen.IsShown and LoadingScreen.Progress."));
@@ -289,6 +293,164 @@ bool ProjectSettingsPanel::drawLoadingScreen(LoadingScreenSettings& s) {
                 "safe behind a loading screen for ever. 0: no limit."));
         ImGui::TreePop();
     }
+    return changed;
+}
+
+bool ProjectSettingsPanel::drawStartScreen(StartScreenSettings& s, const ScreenLook& look) {
+    bool changed = ImGui::Checkbox(tr("Show the engine's logo"), &s.engineLogo);
+    help(tr("\"Made with Multi Engine\" when a built game starts, while it loads and prepares its shaders. The engine's license wants the logo "
+            "in every published game: here, or in its main menu."));
+    if (!s.engineLogo) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+        ImGui::TextWrapped("%s", tr("Put the logo in your main menu: the engine's license asks for it. The pictures and a ready UI document are in "
+                                    "Package Manager > UI > Samples > Engine Logo."));
+        ImGui::PopStyleColor();
+        return changed;
+    }
+    changed |= assets_.field("startDocument", s.document, 1u << static_cast<uint32_t>(AssetType::UiDocument));
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted(tr("UI document"));
+    help(tr("A UI document of the game instead of the picture above, with animations and everything else a document can do; it reads $progress, "
+            "$busy and $step like a loading screen. The engine's logo stays in its corner."));
+    if (s.document || look.picture) {
+        const char* corners[] = {tr("Bottom right"), tr("Bottom left"), tr("Top right"), tr("Top left")};
+        int corner = static_cast<int>(s.corner);
+        if (ImGui::Combo(tr("Engine's logo"), &corner, corners, 4)) {
+            s.corner = static_cast<ScreenCorner>(corner);
+            changed = true;
+        }
+        float size = s.logoSize * 100.0f;
+        if (ui::sliderFloat(tr("Size of the engine's logo"), &size, 10.0f, 40.0f, "%.0f %%", 10.0f, 100.0f, 1.0f)) {
+            s.logoSize = size / 100.0f;
+            changed = true;
+        }
+        help(tr("Its width, as a part of the screen's."));
+    }
+    changed |= ui::sliderFloat(tr("Shown for at least"), &s.seconds, 1.0f, 10.0f, "%.1f s", 1.0f, FLT_MAX, 0.1f);
+    help(tr("The game loads meanwhile. When that takes longer, the start screen gives way to the game's own loading screen, or stays when it has none. "
+            "The whole logo is seen for a second in any case."));
+    ImGui::PushID("start");  // (the loading screen has the same two)
+    changed |= ui::sliderFloat(tr("Fade in"), &s.fadeIn, 0.0f, 2.0f, "%.2f s", 0.0f, FLT_MAX, 0.05f);
+    changed |= ui::sliderFloat(tr("Fade out"), &s.fadeOut, 0.0f, 2.0f, "%.2f s", 0.0f, FLT_MAX, 0.05f);
+    ImGui::PopID();
+    return changed;
+}
+
+namespace {
+
+bool colorEdit(const char* label, uint32_t& value) {
+    float rgb[] = {static_cast<float>((value >> 16) & 0xFF) / 255.0f, static_cast<float>((value >> 8) & 0xFF) / 255.0f, static_cast<float>(value & 0xFF) / 255.0f};
+    if (!ImGui::ColorEdit3(label, rgb, ImGuiColorEditFlags_DisplayHex)) return false;
+    value = 0;
+    for (const float part : rgb) value = value << 8 | static_cast<uint32_t>(std::lround(std::clamp(part, 0.0f, 1.0f) * 255.0f));
+    return true;
+}
+
+bool percentSlider(const char* label, float& value, float least) {
+    float shown = value * 100.0f;
+    if (!ui::sliderFloat(label, &shown, least, 100.0f, "%.0f %%", least, 100.0f, 1.0f)) return false;
+    value = shown / 100.0f;
+    return true;
+}
+
+}  // namespace
+
+// The bar and what is written around it.
+bool ProjectSettingsPanel::drawScreenBar(ScreenLook& s) {
+    bool changed = false;
+    ScreenBarLook& b = s.bar;
+    const char* kinds[] = {tr("Bar"), tr("Along the lower edge"), tr("None")};
+    int kind = static_cast<int>(b.kind);
+    if (ImGui::Combo(tr("Progress"), &kind, kinds, 3)) {
+        b.kind = static_cast<ScreenProgress>(kind);
+        changed = true;
+    }
+    changed |= percentSlider(tr("Height on the screen"), b.y, 0.0f);
+    help(tr("Where the bar and its captions are: 0 % is the upper edge, 100 % the lower one."));
+    if (b.kind != ScreenProgress::Off) {
+        if (b.kind == ScreenProgress::Bar) changed |= percentSlider(tr("Width of the bar"), b.width, 2.0f);
+        changed |= ui::sliderFloat(tr("Thickness of the bar"), &b.thickness, 1.0f, 40.0f, "%.0f px", 1.0f, FLT_MAX, 1.0f);
+        help(tr("On a screen 900 pixels high; it grows with the screen."));
+        if (b.kind == ScreenProgress::Bar) changed |= percentSlider(tr("Round ends"), b.rounding, 0.0f);
+        changed |= ImGui::Checkbox(tr("Bar in its own colors"), &b.ownColors);
+        help(tr("Off: the bar has the accent color, on a faint line."));
+        if (b.ownColors) {
+            changed |= colorEdit(tr("Color of the bar"), b.color);
+            changed |= colorEdit(tr("Color behind the bar"), b.trackColor);
+        }
+    }
+    if (!ImGui::TreeNodeEx(tr("Captions"), ImGuiTreeNodeFlags_DefaultOpen)) return changed;
+    ScreenTextLook& t = s.text;
+    changed |= ImGui::Checkbox(tr("Say what loads"), &t.steps);
+    changed |= ImGui::Checkbox(tr("Percent"), &t.percent);
+    changed |= ImGui::Checkbox(tr("Explain the first launch"), &t.firstLaunch);
+    help(tr("The line below the bar while the first launch prepares its shaders, which takes longer than any launch after it."));
+    if (t.steps || t.percent || t.firstLaunch) {
+        changed |= assets_.field("captionFont", t.font, 1u << static_cast<uint32_t>(AssetType::Font));
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::TextUnformatted(tr("Font"));
+        help(tr("None: the engine's font. Needs the package UI (me.ui)."));
+        changed |= ui::sliderFloat(tr("Text size"), &t.size, 8.0f, 60.0f, "%.0f px", 4.0f, FLT_MAX, 1.0f);
+        help(tr("On a screen 900 pixels high; it grows with the screen."));
+        changed |= ImGui::Checkbox(tr("Text in its own color"), &t.ownColor);
+        if (t.ownColor) changed |= colorEdit(tr("Text color"), t.color);
+        ImGui::TextDisabled("%s", tr("Your own words (empty: the engine's, @key: a text of your translations)"));
+        const auto words = [&](const char* id, const char* label, const char* engine, std::string& text) {
+            ImGui::PushID(id);
+            char buffer[256];
+            std::snprintf(buffer, sizeof(buffer), "%s", text.c_str());
+            if (ImGui::InputTextWithHint(label, render::loadingStepText(engine).c_str(), buffer, sizeof(buffer))) {
+                text = buffer;
+                changed = true;
+            }
+            ImGui::PopID();
+        };
+        ScreenCaptions& c = t.captions;
+        if (t.steps) {
+            words("files", tr("Map files"), "Map files", c.files);
+            words("map", tr("Map"), "Map", c.map);
+            words("models", tr("Models"), "Models", c.models);
+            words("world", tr("World"), "World", c.world);
+            words("shaders", tr("Shaders"), "Shaders", c.shaders);
+            words("loading", tr("Anything else"), "Loading", c.loading);
+        }
+        if (t.firstLaunch) words("firstLaunch", tr("First launch"), render::firstLaunchNote().c_str(), c.firstLaunch);
+    }
+    ImGui::TreePop();
+    return changed;
+}
+
+bool ProjectSettingsPanel::drawScreenLook(ScreenLook& s) {
+    bool changed = false;
+    const auto texture = [&](const char* id, uint64_t& value, const char* label) {
+        changed |= assets_.field(id, value, 1u << static_cast<uint32_t>(AssetType::Texture));
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::TextUnformatted(label);
+    };
+    const auto percent = [&](const char* label, float& value, float least) { changed |= percentSlider(label, value, least); };
+    const auto color = [&](const char* label, uint32_t& value) { changed |= colorEdit(label, value); };
+    const auto choice = [&](const char* label, auto& value, std::initializer_list<const char*> names) {
+        int index = static_cast<int>(value);
+        if (!ImGui::Combo(label, &index, names.begin(), static_cast<int>(names.size()))) return;
+        value = static_cast<std::remove_reference_t<decltype(value)>>(index);
+        changed = true;
+    };
+    texture("screenPicture", s.picture, tr("Your picture"));
+    help(tr("The game's logo or title in the middle of the start screen and the loading screen, best with a transparent background. "
+            "\"Made with Multi Engine\" is then a small one in a corner of the start screen. None: the engine's logo is in the middle."));
+    if (s.picture) {
+        percent(tr("Size"), s.pictureSize, 5.0f);
+        help(tr("The part of the screen the picture fills at most, across and down."));
+        choice(tr("Movement"), s.motion, {tr("Still"), tr("Zoom"), tr("Rise"), tr("Breathe")});
+    }
+    texture("screenBackground", s.background, tr("Background picture"));
+    help(tr("Covers the whole screen; what does not fit is cut off. It gets darker towards the edge with the bar, in the color below."));
+    if (s.background) changed |= ImGui::Checkbox(tr("Comes slowly closer"), &s.backgroundDrift);
+    color(tr("Background color"), s.backgroundColor);
+    help(tr("Texts and the engine's logo are light on a dark color and dark on a light one."));
+    color(tr("Accent color"), s.accentColor);
+    if (!s.background) percent(tr("Glow"), s.glow, 0.0f);
+    changed |= drawScreenBar(s);
     return changed;
 }
 
@@ -410,6 +572,14 @@ void ProjectSettingsPanel::draw() {
         }
         help(tr("The most frames per second a game client draws, and the editor in play mode. 0: no limit. "
                 "The game can change it while it runs (C#: DisplaySettings.FrameRateLimit), e.g. from its settings menu."));
+        ImGui::SeparatorText(tr("Look of the start and loading screens"));
+        screenPreview_.draw(s.player, std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 34.0f), context_.editor.packages(), context_.editor.renderer());
+        changed |= drawScreenLook(s.player.loadingScreen.look);
+        ImGui::SeparatorText(tr("Start screen"));
+        if (drawStartScreen(s.player.startScreen, s.player.loadingScreen.look)) {
+            changed = true;
+            host_.startModeChanged();  // AGENTS.md says where the logo is
+        }
         ImGui::SeparatorText(tr("Loading screen"));
         changed |= drawLoadingScreen(s.player.loadingScreen);
         ImGui::SeparatorText(tr("Prefs (local settings)"));

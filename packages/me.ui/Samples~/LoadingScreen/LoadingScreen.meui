@@ -16,7 +16,7 @@
       {
         "type": "Panel",
         "name": "Bottom",
-        "layout": {"anchorMin": [0, 1], "anchorMax": [1, 1], "pivot": [0.5, 1], "position": [0, -60], "size": [0, "auto"], "padding": [120, 0], "container": "column", "gap": 14},
+        "layout": {"anchorMin": [0, 1], "anchorMax": [1, 1], "pivot": [0.5, 1], "position": [0, -130], "size": [0, "auto"], "padding": [120, 0], "container": "column", "gap": 14},
         "children": [
           {"type": "Text", "name": "Tip", "layout": {"size": [0, "auto"]}, "style": {"fontSize": 24, "color": "#9fb0c0"}, "bind": {"text": "{$tip}"}},
           {"type": "Text", "name": "Step", "layout": {"size": [0, "auto"]}, "style": {"fontSize": 22}, "bind": {"text": "{$step}"}},

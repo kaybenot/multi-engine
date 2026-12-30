@@ -6,7 +6,7 @@
   "category": "Networking",
   "description": "Game connections over WebSocket: how a game in a browser (a Web build) plays on a dedicated server. The server listens for browsers beside UDP (Project Settings > Network > WebSocket).",
   "author": "Multi Engine",
-  "license": "MIT",
+  "license": "LicenseRef-MultiEngine",
   "dependencies": {
     "me.netcode": "^0.4.0"
   },

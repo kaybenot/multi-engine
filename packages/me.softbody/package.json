@@ -6,7 +6,7 @@
   "category": "Simulation",
   "description": "Flags, curtains, capes, ropes, jelly and balloons on Jolt's soft bodies: the SoftBody component makes a sheet of cloth, a rope, or turns the entity's Model soft; Wind blows on them. Held by their entity, by another one or where they are painted, capes follow a character's bones and lie on its body. Simulated on every client for looks, or on the server as a part of the game.",
   "author": "Multi Engine",
-  "license": "MIT",
+  "license": "LicenseRef-MultiEngine",
   "dependencies": {
     "me.physics": "^0.4.0",
     "me.rendering": "^0.4.0"

@@ -611,6 +611,7 @@ More: the manual page [Single- and multiplayer games](manual/en/09-single-and-mu
 - **Work in pieces.** `await Work.Yield()` in a loop keeps a frame or tick short: every world has a time for such work (settings, `Work.Budget`), more of it behind the screen.
 - **The picture keeps moving.** Scenes are read on another core, the systems of a local game's server start over several frames, and a player who changes the map stays in the old one until the new one has started.
 - **Loading ahead.** `Assets.PreloadAsync(prefab, texture)` and `Maps.PreloadAsync("Crypt")` keep things ready in memory until they are disposed.
+- **The first screen.** A built game starts with "Made with Multi Engine" and loads behind it (Project Settings → Player → Start screen). The game's own picture or UI document can take the middle, with the engine's logo small in a corner, and the loading screens share its background, colors and animations; Project Settings previews both. The engine's license asks for the logo there or in the main menu ([the engine's logo in your game](manual/en/19-engine-logo.md)).
 - **Who is still loading.** `Net.IsLoading(player)` and the event `PlayerLoaded`. Alone in a local game the world waits behind the screen.
 
 More: [the manual page](manual/en/18-loading-screens.md), design: [design/loading-screens.md](design/loading-screens.md).

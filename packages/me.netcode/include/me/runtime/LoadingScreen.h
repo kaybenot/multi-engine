@@ -87,6 +87,8 @@ public:
     bool settling() const { return phase_ == Phase::Settling; }
     float alpha() const { return alpha_; }
     float progress() const { return progress_; }  // never goes back while the screen is up
+    float easedProgress() const { return eased_; }  // the same for a bar: it runs after progress() instead of jumping
+    double upFor() const { return time_ - upSince_; }  // s since the screen came up
     bool busy() const { return busy_; }           // the step does not know how far it is
     const std::string& step() const { return step_; }
     uint64_t document() const { return mapDocument_ ? mapDocument_ : settings_.document; }
@@ -141,7 +143,8 @@ private:
     // the shares of the holds that came and went since the screen is up
     float doneWeight_ = 0.0f;
     Phase phase_ = Phase::Hidden;
-    float alpha_ = 0.0f, progress_ = 0.0f;
+    float alpha_ = 0.0f, progress_ = 0.0f, eased_ = 0.0f;
+    double upSince_ = 0.0;
     bool busy_ = false;
     std::string step_;
     double time_ = 0.0, settlingSince_ = 0.0;

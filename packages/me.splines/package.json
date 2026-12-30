@@ -6,7 +6,7 @@
   "category": "World",
   "description": "Things along a curve (Spline): models placed every few meters (posts, lamps, trees by a road) without an entity for any, a model repeated and bent along it (rails, guard rails, pipes, walls, bridges), and entities that move along it (platforms, trains, cameras). What is placed or bent can be bumped into on the server and the clients.",
   "author": "Multi Engine",
-  "license": "MIT",
+  "license": "LicenseRef-MultiEngine",
   "dependencies": {
     "me.rendering": "^0.4.0"
   },

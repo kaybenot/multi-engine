@@ -344,4 +344,6 @@ Package Manager → UI → Samples → **Main Menu and HUD**: a main menu with g
 
 **Loading Screen**: the game's own [loading screen](loading-screens.md): a tip, the current step and a progress bar, chosen in Project Settings → Player → Loading screen.
 
+**Engine Logo**: the picture *Made with Multi Engine* for dark and light backgrounds, and `EngineLogo.meui` with it in the corner. For the main menu of a game that [turns the engine's start screen off](engine-logo.md): add a *Template* element with this document to your menu, or an *Image* with one of the pictures.
+
 **Touch Controls**: a stick that appears under the left thumb, *Jump* and *Fire* buttons for the right one, playing `Player/Move`, `Player/Jump` and `Player/Fire`, shown only on a touch screen (see *Touch controls*). *Fire* also rumbles the gamepad of a player who uses one.

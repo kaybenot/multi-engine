@@ -54,11 +54,54 @@ bool startModeFromName(std::string_view name, StartMode& out);
 
 // The loading screen of a game (Project Settings > Player > Loading screen, docs/design/loading-screens.md): what it looks
 // like, what it waits for, and how much of a frame work cut into pieces (C#: Work.Yield) may take.
+// How the engine draws its start screen and its loading screen: the game's own pictures and colors for both.
+enum class ScreenMotion : uint8_t { Still, Zoom, Rise, Breathe };  // of the game's picture; it fades in and out with all of them
+enum class ScreenProgress : uint8_t { Bar, Edge, Off };            // a bar, a line along the lower edge, nothing
+// Sizes are those of a screen 900 pixels high and grow with it.
+struct ScreenBarLook {
+    ScreenProgress kind = ScreenProgress::Bar;
+    float y = 0.82f;                  // where the bar and its captions are, down the screen, 0..1
+    float width = 0.26f;              // a part of the screen's width (Bar)
+    float thickness = 5.0f;           // pixels
+    float rounding = 1.0f;            // of its ends, 0..1 (Bar)
+    bool ownColors = false;           // false: ScreenLook::accentColor on a faint line
+    uint32_t color = 0x2f6fed;        // 0xRRGGBB
+    uint32_t trackColor = 0x262b35;   // of the part that is still to come
+};
+// The captions of the engine's steps: the game's own words. "" = the engine's, "@key" = a text of the game's translations.
+struct ScreenCaptions {
+    std::string files, map, models, world, shaders, loading;  // loading: a wait that says nothing about itself
+    std::string firstLaunch;                                  // below the bar while the first launch prepares its shaders
+};
+struct ScreenTextLook {
+    bool steps = true;        // what loads now, above the bar
+    bool percent = false;     // and how far it is
+    bool firstLaunch = true;  // the line below the bar
+    uint64_t font = 0;        // a font asset (package me.ui); 0 = the engine's
+    float size = 18.0f;       // pixels
+    bool ownColor = false;    // false: light or dark, whatever the background needs
+    uint32_t color = 0xffffff;
+    ScreenCaptions captions;
+};
+struct ScreenLook {
+    uint64_t picture = 0;                 // the game's logo or title in the middle (a texture); 0 = none
+    float pictureSize = 0.5f;             // the part of the screen it fills at most, across and down, 0..1
+    ScreenMotion motion = ScreenMotion::Zoom;
+    uint64_t background = 0;              // a texture that covers the whole screen; 0 = the color alone
+    bool backgroundDrift = true;          // it comes slowly closer
+    uint32_t backgroundColor = 0x0b0e14;  // 0xRRGGBB; texts and the engine's logo are light on dark colors and dark on light ones
+    uint32_t accentColor = 0x2f6fed;      // of the bar and the glow
+    float glow = 0.5f;                    // a light in the middle of the plain background, 0..1
+    ScreenBarLook bar;
+    ScreenTextLook text;
+};
+
 struct LoadingScreenSettings {
+    ScreenLook look;              // of the engine's picture (no document), and of the start screen
     uint64_t document = 0;        // the game's UI document (.meui) that is the picture; 0 = the engine's plain one
     bool builtIn = true;          // false: the engine draws none, the game's code does (C#: LoadingScreen.IsShown, Progress)
     float fadeIn = 0.2f;          // s; a change of map covers the picture at once
-    float fadeOut = 0.2f;         // s
+    float fadeOut = 0.4f;         // s
     float longestWait = 30.0f;    // s the engine waits for models, textures and the server's first view; 0 = no limit
     bool pauseLocalGame = true;   // alone in a local game the server stands still until the player sees the new map
     bool shareScreen = true;      // split screen: one picture for the whole window while everybody waits
@@ -69,8 +112,23 @@ struct LoadingScreenSettings {
     float loadingTimeout = 60.0f;  // s after which a player counts as playing whatever their client says; 0 = never
 };
 
+// The first picture of a built game (Project Settings > Player > Start screen, docs/design/start-screen.md): the engine's
+// logo, while the game loads behind it. With something of the game's own in the middle (ScreenLook::picture or `document`)
+// the logo is a small one in a corner. The engine's license (LICENSE) wants the logo here or in the game's menu.
+enum class ScreenCorner : uint8_t { BottomRight, BottomLeft, TopRight, TopLeft };
+struct StartScreenSettings {
+    bool engineLogo = true;  // false: no start screen, the game shows the logo itself, e.g. in its main menu
+    float seconds = 2.0f;    // at least this long, 1 or more; longer while the first launch prepares shaders or the map loads
+    float fadeIn = 0.6f;     // s
+    float fadeOut = 0.5f;    // s
+    uint64_t document = 0;   // the game's UI document (.meui) that is the picture; 0 = the engine draws ScreenLook
+    ScreenCorner corner = ScreenCorner::BottomRight;  // of the small logo
+    float logoSize = 0.16f;  // width of the small logo, a part of the screen's width, 0.1 or more
+};
+
 struct PlayerSettings {
     LoadingScreenSettings loadingScreen;
+    StartScreenSettings startScreen;
     std::string productName;      // window title / shown to players; empty = project name
     std::string company;
     std::string version = "0.1.0";
