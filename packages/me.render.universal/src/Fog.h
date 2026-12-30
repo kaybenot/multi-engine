@@ -99,15 +99,21 @@ private:
             float color[3];  // without pre-exposure, times its strength in the fog
             float cosOuter;
             uint32_t frame;
+            LightType type;
+            bool here = false;  // (while the lights of two frames are compared)
         };
         std::unordered_map<uint64_t, Light> lights;
+    };
+    struct VolumeBuffer {
+        PostProcess::Buffer buffer;  // FogVolumeGpu[capacity], host visible: the volumes, then a record per light when one has changed
+        uint32_t capacity = 0;
     };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
         std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
-        PostProcess::Buffer volumes;  // FogVolumeGpu[volumeCapacity], host visible: the volumes, then a record per light when one has changed
-        uint32_t volumeCapacity = 0;
+        std::vector<VolumeBuffer> volumes;  // one per view drawn in the frame (a mirror, a render texture): the GPU reads them after all are written
+        size_t volumesUsed = 0;
     };
 
     bool createVolume(Volume3D& v, const char* name, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
@@ -130,6 +136,7 @@ private:
     Volume3D dummy_;
     std::unordered_map<uint32_t, TargetState> targets_;
     FrameResources frames_[rhi::Device::kFramesInFlight];
+    std::vector<TargetState::Light> lightsGone_;  // of this view: there in the last frame, not in this one
     std::vector<FogVolumeGpu> lightsBefore_;  // of this view, one per light (empty: none has changed)
     float frameData_[16] = {};
     RGTexture frameVolume_;

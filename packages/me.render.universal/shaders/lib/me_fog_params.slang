@@ -17,7 +17,7 @@ struct FogParams
 
 // One LocalFogVolume (std430, 112 bytes; src/Fog.cpp: FogVolumeGpu). With fog.jitter.z there is one more per light after them, in the order
 // of meLights, with what the light was in the last frame: worldToLocal[0] = position, 1 = it has changed; [1] = color, times its strength
-// in the fog; [2] = direction, cos(outer angle).
+// in the fog (0: it was not there), 1 = it was there and has moved or turned; [2] = direction, cos(outer angle).
 struct FogVolume
 {
     float4 worldToLocal[3];  // rows: local = (dot(row0, p1), dot(row1, p1), dot(row2, p1)), p1 = (p, 1)
