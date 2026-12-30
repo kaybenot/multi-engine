@@ -75,7 +75,7 @@ real bumps show within one pixel; 32 steps (High).
 
 - **Swimming:** while the camera goes from 75° to 12°, the mean shift of the whole surface against the real one stays between 0.0 and 0.2 mm.
 - **Outline:** the whole pillar's is more than a pixel off in 3 to 12 pixels of a 640 x 480 picture (without silhouettes 165 to 1500), from near in 90 to 190 (700 to 4000).
-- **Flicker:** in the film of `--relief-film` (270 pictures, TAA) the uneven change from picture to picture is 3.5 of 255 with the relief and 3.9 with real bumps.
+- **Flicker:** in the film of `--relief-film` (270 pictures, TAA) the uneven change from picture to picture is 4.1 of 255 with the relief (the same without outlines) and 4.9 with real bumps.
 - **Steps:** bricks from 10°: 8 steps 8.5 % wrong, 16 3.6 %, 32 1.4 %, 64 0.7 %. From 40° on 16 are enough.
 
 ## Limits

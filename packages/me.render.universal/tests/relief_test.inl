@@ -280,9 +280,11 @@ void testRelief(AppWindow& app, SceneRenderer& scene, const std::string& outPref
         quality.reliefShadows = true;
         quality.reliefSteps = 0;  // no relief at all
         scene.setQuality(quality);
-        const Image none = shot(fwd, pillar, full, "no_steps");
-        std::printf("  without steps against without a relief: %.4f\n", apart(none, without));
-        CHECK(apart(none, without) < 0.01f);
+        // (against a material without silhouettes: shadow maps drawn with psShadow differ in the last bit of the depth, which shows as single
+        // pixels where the pillar turns away from the sun)
+        const Image none = shot(fwd, pillar, full, "no_steps"), level = shot(fwd, pillar, stones({{"_Silhouettes", number(0)}}, false), "level");
+        std::printf("  without steps against a depth of 0: %.4f (with silhouettes %.4f)\n", apart(none, level), apart(none, without));
+        CHECK(apart(none, level) < 0.0005f && apart(none, without) < 0.1f);
         quality.reliefSteps = 32;
         scene.setQuality(quality);
     }
