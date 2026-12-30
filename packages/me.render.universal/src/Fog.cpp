@@ -10,7 +10,7 @@
 namespace me::render {
 
 // Must match FogVolume (std430). For lights that changed (jitter.z): one more of them per light, after the volumes, with what the light
-// was in the last frame: worldToLocal = position, 1 = it changed; color; direction, cosine of the outer angle.
+// was in the last frame: worldToLocal = position, 1 = it changed; color, 1 = it moved; direction, cosine of the outer angle.
 struct FogVolumeGpu {
     float worldToLocal[12];
     float halfSize[4];
@@ -339,15 +339,17 @@ bool Fog::record(const Inputs& in) {
                                      std::cos(std::clamp(l->outerAngle, 0.001f, 3.13f)), frameNumber};
         const auto [it, added] = t.lights.try_emplace(l->id, now);
         TargetState::Light before = it->second;
-        if (added || before.frame + 1 != frameNumber) before.color[0] = before.color[1] = before.color[2] = 0.0f;  // it was not there
+        const bool there = !added && before.frame + 1 == frameNumber;
+        if (!there) before.color[0] = before.color[1] = before.color[2] = 0.0f;
         it->second = now;
         const Vec3 moved = before.position - now.position, turned = before.direction - now.direction;
-        bool changed = dot(moved, moved) > 1e-10f || dot(turned, turned) > 1e-10f || before.cosOuter != now.cosOuter;
+        const bool movedOrTurned = dot(moved, moved) > 1e-10f || dot(turned, turned) > 1e-10f;
+        bool changed = movedOrTurned || before.cosOuter != now.cosOuter;
         for (int c = 0; c < 3; ++c) changed |= std::abs(before.color[c] - now.color[c]) > 1e-3f * std::max(before.color[c], now.color[c]);
         if (!changed) continue;
         lightsChanged = true;
         const float record[12] = {before.position.x, before.position.y, before.position.z, 1.0f,
-                                  before.color[0] * in.preExposure, before.color[1] * in.preExposure, before.color[2] * in.preExposure, 0.0f,
+                                  before.color[0] * in.preExposure, before.color[1] * in.preExposure, before.color[2] * in.preExposure, there && movedOrTurned ? 1.0f : 0.0f,
                                   before.direction.x, before.direction.y, before.direction.z, before.cosOuter};
         std::memcpy(r.worldToLocal, record, sizeof(record));
     }

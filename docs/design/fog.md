@@ -92,6 +92,25 @@ Test: also `--lanterns-only` (`driving_fog_test.inl`): the driver's view parked 
 | Inside the car (0.0007 parked) at 2 / 8 / 17 / 40 m/s | 0.016 / 0.091 / 0.116 / 0.137 | 0.0000 at all of them |
 | The glow outside (0.38 parked) at 2 / 8 / 17 / 40 m/s | 0.039 / 0.079 / 0.119 / 0.175 | 0.008 / 0.001 / 0.009 / 0.001 |
 
+## Lamps that come and go
+
+A bright ball of fog with a sharp edge and rings around a building, in the colour of a car's headlights (The Road, engine 0.11.1, 2026-12-30). Reproduced in a test: a dark room, headlights in front of its window, and a weak bulb that is switched on. In that frame the ball of the bulb's range filled with the headlights' light, as if they had no walls in their way.
+
+The history beside a lamp ("Light belongs to its lamp" above) was multiplied by how many times as strong *the lamp* is now, although the light in that history is everybody's. A lamp that was not there before is infinitely many times as strong, so whatever trace of the headlights the air held was cut only at the limit, which knows no shadows. Now:
+
+- the history is multiplied by how many times as much *all the light in the cell* is, with the lamp as strong as now against as strong as before, and counts less the more that is (as at the same place in the world);
+- only a lamp that was there and has moved or turned has a place of its own in the last frame. One that was switched on, off or dimmed is a change at the same place in the world.
+
+Test: `--lanterns-only` (`lamp_room_fog_test.inl`). The most a square of 20 pixels is brighter than the same picture without a history (1 = white):
+
+| | before | now |
+|---|--:|--:|
+| At rest / the car shakes | 0.010 / 0.011 | 0.010 / 0.011 |
+| A bulb is switched on / blinks | 0.397 / 0.314 | 0.009 / 0.011 |
+| A bulb grows by 8 % a frame | 0.011 | 0.011 |
+| The headlights are switched on | 0.623 | 0.025 |
+| The camera turns / and the lamps shake and grow | 0.017 / 0.015 | 0.017 / 0.015 |
+
 ## Far trees
 
 By day, looking at a wood far away through a narrow lens (The Road, 2026-12-30): dark patches with straight edges stood in the sky around the trees, and jumped while the camera turned. The sky itself is fog there, so the patches were places the fog took for closed ones. Two faults of the grid's openness (`csSsgiVolume`), with every GI method:

@@ -284,8 +284,8 @@ struct FogChange
 {
     float3 light;    // how many times as much light there is now, all lights together
     float3 with;     // where the light of the moving lights was in the last frame: the place that keeps its distance to them
-    float3 dimmed;   // and how many times as strong they are now
-    float share;     // how much of the light in the cell is theirs at most (0: none has changed)
+    float3 there;    // and how many times as much light there is now as was there
+    float share;     // how much of the light in the cell is theirs at most (0: none has moved)
 };
 
 // Light scattered by a unit of fog at a place towards the camera, per unit of
@@ -311,9 +311,10 @@ float3 fogLight(FogPlace place, FogPlace middle, float width, out float3 most, o
     b.perceptual = 1;
     b.a = 1;
     float3 local = 0, mostLocal = 0, now = 0, before = 0, still = 0;  // (of the lights that have changed: now, before, and minus their part of `local`)
+    float3 beside = 0;                                               // (and now, as strong as they were before)
     const float3 center = middle.origin + middle.direction * (0.5 * (middle.along.x + middle.along.y));
     float4 with = 0;  // weighted by what each brings; w = the weights
-    float3 dimmed = 0, mostMoving = 0;
+    float3 mostMoving = 0;
     uint globals = meGlobalLightCount();
     for (uint i = 0; i < globals; ++i)
     {
@@ -364,13 +365,18 @@ float3 fogLight(FogPlace place, FogPlace middle, float width, out float3 most, o
             {
                 const bool spot = type == ME_LIGHT_SPOT;
                 const float range = light.positionRange.w;
-                const float3 brings = light.colorType.rgb * fogMeanLight(light.positionRange.xyz, range, light.directionCos.xyz, light.directionCos.w, light.params.x, spot, middle, width);
-                now += brings * shadow;
-                const float3 most1 = light.colorType.rgb * reach;  // (also when it only shines into a corner of the cell)
-                const float weight = max(most1.r, max(most1.g, most1.b));
-                mostMoving += most1;
-                with += float4(fogWithLight(center, light, was), 1.0) * weight;
-                dimmed += weight * light.colorType.rgb / max(was.worldToLocal[1].rgb, 1e-12);
+                const float brings = shadow * fogMeanLight(light.positionRange.xyz, range, light.directionCos.xyz, light.directionCos.w, light.params.x, spot, middle, width);
+                now += light.colorType.rgb * brings;
+                beside += was.worldToLocal[1].rgb * brings;
+                // (A lamp that was only switched on, off or dimmed has not moved, and one that was not there has no place of its own in the
+                // last frame. Their light is in what changes at the same place of the world.)
+                if (was.worldToLocal[1].w > 0.5)
+                {
+                    const float3 most1 = light.colorType.rgb * reach;  // (also when it only shines into a corner of the cell)
+                    const float weight = max(most1.r, max(most1.g, most1.b));
+                    mostMoving += most1;
+                    with += float4(fogWithLight(center, light, was), 1.0) * weight;
+                }
                 before += was.worldToLocal[1].rgb * (shadow * fogMeanLight(was.worldToLocal[0].xyz, range, was.worldToLocal[2].xyz, was.worldToLocal[2].w, light.params.x, spot, middle, width));
                 still -= lit ? s.radiance * (at.share * fogPhase(dot(d, s.l), g) * shadow) : float3(0, 0, 0);
             }
@@ -381,19 +387,25 @@ float3 fogLight(FogPlace place, FogPlace middle, float width, out float3 most, o
     const float3 scale = ME_FOG_PI * fog.mult.y;
     change.light = 1;
     change.with = center;
-    change.dimmed = 1;
+    change.there = 1;
     change.share = 0;
     if (any(now != before))
         change.light = (rest + now * scale + 1e-9) / (rest + before * scale + 1e-9);
     if (with.w > 0.0)
     {
         change.with = with.xyz / with.w;
-        change.dimmed = dimmed / with.w;
+        change.there = (rest + now * scale + 1e-9) / (rest + beside * scale + 1e-9);
         change.share = meLuminance(mostMoving * scale) / max(meLuminance(rest + mostMoving * scale), 1e-9);
     }
     // (more by what differs between the places of a cell in one frame and the next)
     most = sun * 1.1 + air * 1.5 + mostLocal * (2.0 * ME_FOG_PI * fog.mult.y);
     return l + local * ME_FOG_PI * fog.mult.y;
+}
+
+// How far the last frame's light is worth anything where there is `times` as much now: less the more it has changed.
+float fogKept(float3 times)
+{
+    return saturate(1.5 * min(min(times.r, min(times.g, times.b)), 1.0 / max(max(times.r, max(times.g, times.b)), 1e-6)));
 }
 
 // The last frame's froxels at a place (false: it was not in them).
@@ -473,12 +485,11 @@ void csInject(uint3 id : SV_DispatchThreadID)
         if (extinction > 0.0)
         {
             h.rgb *= change.light;  // (little is left of it where there was almost none)
-            const float3 light = change.light;
-            weight *= saturate(1.5 * min(min(light.r, min(light.g, light.b)), 1.0 / max(max(light.r, max(light.g, light.b)), 1e-6)));
+            weight *= fogKept(change.light);
             if (change.share > 0.0)
             {
-                const float known = fogHistory(change.with, moved) ? change.share : 0.0;
-                moved.rgb *= change.dimmed;
+                const float known = fogHistory(change.with, moved) ? change.share * fogKept(change.there) : 0.0;
+                moved.rgb *= change.there;
                 const float sum = weight * (1.0 - change.share) + known;
                 h = (h * (weight * (1.0 - change.share)) + moved * known) / max(sum, 1e-6);
                 weight = sum;
