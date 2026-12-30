@@ -42,7 +42,7 @@ The scene is drawn into a **half-float, linear, pre-exposed** camera color: ever
 | Pass | What it does |
 |---|---|
 | Exposure Histogram, Exposure | Automatic exposure: a histogram of the image's EV100 (center weighted or average), the average between two percentiles, eased towards from the last frame. Read back by the CPU a couple of frames later for the next frames' pre-exposure. Fixed modes skip the histogram. |
-| Bloom Prefilter / Down / Up | A chain of textures from half (or quarter) resolution down to a few pixels and back up: soft threshold, 13-tap filtering, tent upsampling. |
+| Bloom Prefilter / Down / Up | A chain of textures from half (or quarter) resolution down to a few pixels and back up: soft threshold, 13-tap filtering, tent upsampling. Close to the edge of the picture (a fifth of its height) things far brighter than white glow less and less, so that the glow of a sign one walks past goes slowly and not in the few frames it needs to leave the picture; a bright sky glows the same everywhere. |
 | Color Grading LUT | White balance, contrast, lift / gamma / gain, shadows / midtones / highlights, split toning, hue and saturation and the tonemapper, baked into a lookup table (16³, 32³ or 64³, in ARRI LogC). Only when a value changed. |
 | Uber Post | One full-screen pass: lens distortion, chromatic aberration, exposure, bloom and lens dirt, vignette, the LUT, film grain, sRGB encoding with dithering. |
 

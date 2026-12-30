@@ -1,7 +1,7 @@
 // Temporal anti-aliasing with nothing moving (docs/design/taa.md): bars thinner than a pixel must not flash each time the sub-pixel
 // offset misses them, every 8 frames. And what does change, without motion vectors to tell (a shadow, a light), leaves no
-// trail for that. And the glow (bloom) of thin, very bright marks stays about the same whether they move or not. Included by
-// RenderTests.cpp, inside its anonymous namespace.
+// trail for that. And the glow (bloom) of thin, very bright marks stays about the same whether they move or not, and that of a sign that
+// leaves the picture goes slowly. Included by RenderTests.cpp, inside its anonymous namespace.
 
 void testTemporalAntiAliasing(AppWindow& app, SceneRenderer& shared, const std::string& outPrefix) {
     std::printf("temporal anti-aliasing\n");
@@ -229,6 +229,93 @@ void testTemporalGlow(AppWindow& app, const std::string& outPrefix) {
             CHECK(off4 < 0.05 * still.mean);
             CHECK(flash1 > 0.5 * flash25 && flash1 < 1.4 * flash25);
         }
+    }
+    app.device().waitIdle();
+    scene.shutdown();
+}
+
+// Walking past a neon sign: its glow lights a good part of the picture, and may not go out within the few frames the sign takes to cross
+// the edge. What is not far brighter than white glows at the edge as in the middle: no dark frame around a bright picture.
+void testBloomAtEdge(AppWindow& app, const std::string& outPrefix) {
+    std::printf("bloom of what leaves the picture\n");
+    const uint32_t W = 320, H = 180;
+    SceneRenderer scene;
+    std::string error;
+    CHECK(scene.init(app.device(), ME_SHADER_DIR, &error));
+    scene.ensureTarget(W, H);
+    using namespace me::shadergraph;
+    const auto shining = [&](float light) {
+        Graph graph = makeDefaultGraph(MaterialModel::Lit);
+        graph.find(graph.master(false))->values[0] = {0, 0, 0, 0};
+        const NodeId color = graph.add("input.color", 0, 0);
+        graph.find(color)->values[1] = {light, 0, 0, 0};
+        CHECK(graph.connect(color, 0, graph.master(false), 4));
+        const CompiledShader compiled = compileGraph(app.device().caps(), graph, "bloom_edge");
+        const ShaderHandle shader = compiled.vertexSpirv.empty() ? 0 : scene.createShader(compiled, &error);
+        return shader ? scene.createMaterial(shader, MaterialFile{}) : MaterialHandle{0};
+    };
+    const MaterialHandle neon = shining(14.0f), pale = shining(0.4f);
+    CHECK(neon != 0 && pale != 0);
+
+    SceneView view;
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.deltaTime = 1.0f / 60.0f;
+    view.lighting.sunIntensity = 0.0f;
+    view.lighting.ambientIntensity = 0.0f;
+    view.environment.bloom.intensity = 0.2f;
+    view.environment.bloom.threshold = 1.0f;
+    view.environment.bloom.scatter = 0.9f;  // (far over the picture)
+    const auto frame = [&](float at, const std::vector<DrawItem>& drawn) {
+        view.time += view.deltaTime;
+        view.cameraPosition = {at, 1.5f, 6};
+        view.view = lookAt(view.cameraPosition, view.cameraPosition + Vec3{0, 0, -1}, {0, 1, 0});
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, drawn); });
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    // green, linear, of the columns from x0 to x1
+    const auto light = [&](const Image& img, uint32_t x0, uint32_t x1) {
+        double sum = 0;
+        for (uint32_t y = 60; y < 120; ++y)
+            for (uint32_t x = x0; x < x1; ++x) sum += std::pow(img.rgba[(size_t{y} * W + x) * 4 + 1] / 255.0, 2.2);
+        return 1000.0 * sum / (60.0 * (x1 - x0));
+    };
+
+    // the picture is 11.7 m wide at the sign: its edge comes to the sign (25 cm wide) when the camera is at 1.7 m, after 14 frames
+    std::vector<DrawItem> street = {box({0, 0, -0.5f}, {60, 40, 0.2f}, 0.5f, 0.5f, 0.5f), box({-4.0f, 1.5f, 0}, {0.25f, 3.0f, 0.02f}, 0, 0, 0)};
+    street.back().material = neon;
+    std::vector<DrawItem> wall = {box({0, 0, -0.5f}, {60, 40, 0.2f}, 0, 0, 0)};
+    wall.back().material = pale;
+    for (std::vector<DrawItem>* items : {&street, &wall})
+        for (DrawItem& item : *items) item.entity = static_cast<uint32_t>(&item - items->data()) + 1;
+    for (const bool high : {false, true}) {
+        QualityLevel q;
+        q.highQualityBloom = high;
+        q.antiAliasing = AntiAliasing::None;
+        q.renderScale = 1.0f;
+        scene.setQuality(q);
+        std::vector<double> glow;
+        for (int i = 0; i < 24; ++i) {
+            const Image img = frame(0.6f + 0.08f * static_cast<float>(i), street);
+            if (i == 6) img.writePpm(outPrefix + (high ? "_bloom_edge_high.ppm" : "_bloom_edge.ppm"));
+            glow.push_back(light(img, 60, 200));
+        }
+        const double first = glow[0], near = glow[6], touching = glow[13];
+        std::printf("  bloom from 1/%d: a sign leaves the picture: glow %.2f, close to the edge %.2f, touching it %.2f, gone %.2f\n", high ? 2 : 4, first, near,
+                    touching, glow.back());
+        CHECK(near > 0.2 * first);
+        CHECK(touching < 0.15 * first);  // (went on glowing with 0.6 until then, and with nothing three frames later)
+        CHECK(glow.back() < 0.05 * first);
+
+        view.environment.bloom.threshold = 0.0f;
+        const Image flat = frame(0, wall);
+        view.environment.bloom.threshold = 1.0f;
+        const double middle = light(flat, 140, 180), edge = light(flat, 0, 8);
+        std::printf("  a wall that shines everywhere: %.1f in the middle, %.1f at the edge\n", middle, edge);
+        CHECK(edge > 0.97 * middle && edge < 1.03 * middle);
     }
     app.device().waitIdle();
     scene.shutdown();
