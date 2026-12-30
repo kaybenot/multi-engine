@@ -53,7 +53,9 @@ void testLampsAndFogHistory(AppWindow& app, SceneRenderer& scene, const std::str
         float rock = 0.0f;      // m: the car on its springs
         float headlights = 1.0f;
         float bulb = 0.0f;      // of a weak lamp in the room
+        float torch = 0.0f;     // in the hand of who looks: it goes where the camera goes
     } pose;
+    uint64_t bulbId = 3;
     auto place = [&] {
         view.lighting.lights.clear();
         for (const float side : {-1.0f, 1.0f}) {
@@ -72,12 +74,27 @@ void testLampsAndFogHistory(AppWindow& app, SceneRenderer& scene, const std::str
             view.lighting.lights.push_back(lamp);
         }
         SceneLight bulb;
-        bulb.id = 3;
+        bulb.id = bulbId;
         bulb.position = Vec3{2.0f, 2.4f, -1.0f};
         bulb.intensity = 20.0f * pose.bulb;
         bulb.range = 3.0f;
         view.lighting.lights.push_back(bulb);
         const Vec3 eye{-1.5f, 1.6f, 3.0f};
+        if (pose.torch > 0.0f) {
+            SceneLight torch;
+            torch.id = 5;
+            torch.type = LightType::Spot;
+            torch.direction = normalize(Vec3{std::sin(pose.yaw), -0.05f, -std::cos(pose.yaw)});
+            torch.position = eye + torch.direction * 0.22f - Vec3{0, 0.18f, 0};
+            torch.color[1] = 0.87f;
+            torch.color[2] = 0.66f;
+            torch.intensity = 100000.0f * pose.torch;
+            torch.range = 46.0f;
+            torch.innerAngle = 0.14f;
+            torch.outerAngle = 0.44f;
+            torch.fogIntensity = 0.008f;
+            view.lighting.lights.push_back(torch);
+        }
         view.cameraPosition = eye;
         view.view = lookAt(eye, eye + Vec3{std::sin(pose.yaw), -0.05f, -std::cos(pose.yaw)}, {0, 1, 0});
     };
@@ -163,6 +180,17 @@ void testLampsAndFogHistory(AppWindow& app, SceneRenderer& scene, const std::str
         worst = std::max(worst, brighter(frame(i == 31 ? "blinks" : nullptr), withBulb));
     }
     report("a bulb blinks", worst, 0.02f);
+    // the game makes it anew every frame instead of keeping it: the same lamp, the same picture
+    pose.bulb = 1.0f;
+    rest(32);
+    worst = 0.0f;
+    for (int i = 0; i < 48; ++i) {
+        pose.bulb = 1.0f;
+        bulbId = 100 + static_cast<uint64_t>(i);
+        worst = std::max(worst, brighter(frame(i == 47 ? "made_anew" : nullptr), withBulb));
+    }
+    bulbId = 3;
+    report("a bulb is made anew every frame", worst, 0.02f);
     // it grows from a tenth to its full light, some percent a frame (a game that sets its lamps by what the eye is used to)
     pose.bulb = 0.1f;
     rest(32);
@@ -198,6 +226,28 @@ void testLampsAndFogHistory(AppWindow& app, SceneRenderer& scene, const std::str
         report(lively ? "turning, lamps shake and grow" : "turning", brighter(turned, lively ? withBulb : dark), 0.03f);
         std::printf("    and up to %.4f darker\n", brighter(lively ? withBulb : dark, turned));
     }
+    pose = {};
+
+    // the same with a torch in the hand: it turns with the camera, what the headlights light does not
+    pose.torch = 1.0f;
+    for (const bool lively : {false, true})
+        for (const float way : {-1.0f, 1.0f}) {
+            pose.yaw = to;
+            pose.rock = 0.0f;
+            const Squares torchlit = truth(lively || way > 0 ? nullptr : "torch_truth");
+            pose.yaw = to + 0.6f * way;
+            rest(32);
+            for (int i = 1; i < 20; ++i) {
+                pose.yaw = to + 0.6f * way * (1.0f - 0.05f * float(i));
+                pose.rock = lively && (i & 1) ? 0.003f : 0.0f;
+                frame();
+            }
+            pose.yaw = to;
+            const std::string name = std::string("torch") + (lively ? "_lively" : "") + (way > 0 ? "_left" : "_right");
+            const Squares turned = frame(name.c_str());
+            report(name.c_str(), brighter(turned, torchlit), 0.03f);
+            std::printf("    and up to %.4f darker\n", brighter(torchlit, turned));
+        }
     pose = {};
 
     // a second camera in the same frame (a car's mirror), drawn first, with other lamps before it: each has its own lamps of the last frame
