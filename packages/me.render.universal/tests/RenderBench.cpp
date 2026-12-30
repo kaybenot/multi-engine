@@ -1,6 +1,6 @@
 // Renderer benchmark: fixed scenes and a fixed camera at 1920x1080, measured over many frames.
 //
-//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|plants|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
+//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|road|plants|relief|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--depth-prepass auto|off|on] [--caster-occlusion off|sun] [--light-assignment auto|off|on] [--no-prepass]
@@ -65,6 +65,7 @@
 #include "me/rendering/VfxEffect.h"
 #include "CodeGen.h"
 #include "Graph.h"
+#include "SurfaceGraphs.h"
 
 using namespace me;
 using namespace me::render;
@@ -92,6 +93,86 @@ void sink(LogLevel level, std::string_view message) {
     } while (false)
 #include "compile_graph.inl"
 #undef CHECK
+#include "relief_scene.inl"
+
+// Reliefs from height maps (docs/design/parallax-relief.md) over the whole screen: a street of cobbles, brick walls and round pillars, and
+// a brick wall seen from near at a flat angle. Each with Standard Lit, with the relief alone and with its silhouettes, at the steps of
+// the quality levels. Only by name (--scene relief).
+void reliefScenes(SceneRenderer& renderer, const rhi::Caps& caps, std::vector<Scene>& scenes) {
+    using namespace me::shadergraph;
+    AssetLoader loader = renderer.assetLoader();
+    loader.texture = [](uint64_t id, TextureData& out) { return relief::texture(id, out, 2048); };
+    renderer.setAssetLoader(loader);
+    std::string error;
+    const auto shaderOf = [&](const nlohmann::json& text, const char* name) {
+        Graph g;
+        const ShaderHandle shader = fromJson(text, g, &error) ? renderer.createShader(compileGraph(caps, g, name), &error) : 0;
+        if (!shader) std::printf("%s: no shader (%s)\n", name, error.c_str());
+        return shader;
+    };
+    const ShaderHandle plain = shaderOf(me::editor::surfaceGraph(SurfaceType::Standard), "bench_lit"), shader = shaderOf(me::editor::reliefGraph(), "bench_relief");
+    if (!plain || !shader) return;
+    const MeshHandle wall = renderer.addMesh(relief::surface(false, 0, 8, 8)), pillar = renderer.addMesh(relief::surface(true, 0, 96, 8));
+    MeshData flat = relief::surface(false, 0, 8, 8);
+    relief::layDown(flat);
+    const MeshHandle ground = renderer.addMesh(flat);
+    enum Look { Lit, Relief, Outlines };
+    const auto material = [&](uint64_t map, Look look) {
+        MaterialFile file;
+        const bool stones = map == relief::kStones;
+        file.textures = {{"_BaseMap", stones ? relief::kStonesColor : relief::kBricksColor}, {"_NormalMap", stones ? relief::kStonesNormal : relief::kBricksNormal}};
+        file.values = {{"_Smoothness", {0.25f, 0, 0, 0}}};
+        if (look != Lit) {
+            file.textures["_HeightMap"] = map;
+            file.values["_ReliefDepth"] = {relief::kDepth, 0, 0, 0};
+            file.values["_Silhouettes"] = {look == Outlines ? 1.0f : 0.0f, 0, 0, 0};
+        }
+        return renderer.createMaterial(look == Lit ? plain : shader, file);
+    };
+    MaterialHandle materials[3][3];
+    for (const Look look : {Lit, Relief, Outlines}) {
+        // (no cut edges: the tiles go on in the next one)
+        materials[look][0] = materials[look][2] = material(relief::kStones, look);
+        materials[look][1] = material(relief::kBricks, look);
+    }
+    struct Variant {
+        const char* name;
+        Look look;
+        uint32_t steps;
+        bool shadows;
+    };
+    for (const bool wallOnly : {false, true})
+        for (const Variant& v : {Variant{"lit", Lit, 32, true}, {"relief8_noshadow", Relief, 8, false}, {"relief16", Relief, 16, true}, {"relief32_noshadow", Relief, 32, false},
+                                 {"relief32", Relief, 32, true}, {"outlines32", Outlines, 32, true}, {"relief64", Relief, 64, true}, {"outlines64", Outlines, 64, true}}) {
+            Scene s;
+            s.name = std::string(wallOnly ? "near_" : "street_") + v.name;
+            s.quality.reliefSteps = v.steps;
+            s.quality.reliefShadows = v.shadows;
+            uint32_t entity = 1;
+            const auto put = [&](MeshHandle mesh, int what, Vec3 at, float yaw = 0.0f) {
+                DrawItem item = box(at, {1, 1, 1}, 1, 1, 1);
+                item.entity = entity++;
+                item.mesh = mesh;
+                item.material = materials[v.look][what];
+                item.instance.yaw = yaw;
+                s.items.push_back(item);
+            };
+            for (int z = 0; z < 16; ++z) {
+                const float at = 4.0f - 2.0f * static_cast<float>(z);
+                for (int x = -2; x <= 2; ++x) put(ground, 2, {static_cast<float>(x) * 2.0f, 0, at});
+                for (int y = 0; y < 3; ++y) {
+                    put(wall, 1, {-4.0f, 1.0f + 2.0f * static_cast<float>(y), at}, relief::kTurn * 0.25f);
+                    put(wall, 1, {4.0f, 1.0f + 2.0f * static_cast<float>(y), at}, -relief::kTurn * 0.25f);
+                    if (z % 2) put(pillar, 0, {-2.4f, 1.0f + 2.0f * static_cast<float>(y), at}), put(pillar, 0, {2.4f, 1.0f + 2.0f * static_cast<float>(y), at});
+                }
+            }
+            if (wallOnly) camera(s.view, {-3.4f, 1.5f, 3.0f}, {-4.05f, 1.4f, 0.0f});
+            else camera(s.view, {0.3f, 1.7f, 4.0f}, {-0.2f, 1.3f, -6.0f});
+            gameLook(s.view.environment);
+            s.view.lighting.sunDirection = normalize(Vec3{0.45f, 0.8f, 0.35f});
+            scenes.push_back(std::move(s));
+        }
+}
 
 // 4000 objects with 500 materials of one lit shader graph, each with a color and a texture of its own: what material
 // batching (docs/design/draw-call-batching.md) is for. Compare with --material-batching off. Only by name (--scene materials).
@@ -760,7 +841,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|rooms|road|plants|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..4]] [--surface-cache [1..4]] [--own-tree] [--live [1..3]] [--live-sun] [--cascades N] [--copies dense|thin|off] [--small-leaves] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|rooms|road|plants|relief|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--lean off] [--ssgi [0..4]] [--surface-cache [1..4]] [--own-tree] [--live [1..3]] [--live-sun] [--cascades N] [--copies dense|thin|off] [--small-leaves] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -869,6 +950,7 @@ int main(int argc, char** argv) {
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
     if (which == "meshes") scenes.push_back(meshesScene(renderer));
     if (which == "materials") scenes.push_back(materialsScene(renderer, app.device().caps()));
+    if (which == "relief") reliefScenes(renderer, app.device().caps(), scenes);
     if (which == "characters") scenes.push_back(charactersScene(renderer));
     if (which == "city") scenes.push_back(cityScene(renderer));
     if (which == "rooms") scenes.push_back(roomsScene(renderer));

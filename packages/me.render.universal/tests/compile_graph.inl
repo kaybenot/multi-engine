@@ -2,6 +2,7 @@
 // namespace; the includer defines CHECK, ME_TEST_SLANGC and ME_TEST_SHADER_LIB.
 
 // Compiles a graph's generated source with slangc for this device; empty stages when slangc fails.
+// ME_TEST_SLANGC_FILE and ME_TEST_SHADER_LIB_DIR (environment) name them where the program runs on another computer than it was built on.
 CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph& graph, const std::string& name) {
     using namespace me::shadergraph;
     namespace fs = std::filesystem;
@@ -13,6 +14,11 @@ CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph&
     fs::create_directories(dir);
     const fs::path source = dir / (name + ".slang");
     std::ofstream(source) << gen.source;
+    const auto place = [](const char* variable, const char* built) {
+        const char* given = std::getenv(variable);
+        return std::string(given && *given ? given : built);
+    };
+    const std::string slangc = place("ME_TEST_SLANGC_FILE", ME_TEST_SLANGC), library = place("ME_TEST_SHADER_LIB_DIR", ME_TEST_SHADER_LIB);
     auto compile = [&](const char* entry, const char* stage, bool table = false) {
         const fs::path out = dir / (name + "." + entry + (table ? ".table" : "") + rhi::shaderFileSuffix(caps));
         std::error_code ec;
@@ -21,7 +27,7 @@ CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph&
                              : caps.tier == rhi::Tier::Compat     ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
                              : table                              ? " -target spirv -D ME_TEXTURE_TABLE=1"
                                                                   : " -target spirv";
-        std::string cmd = std::string("\"") + ME_TEST_SLANGC + "\" \"" + source.string() + "\" -I \"" + ME_TEST_SHADER_LIB + "\"" + target +
+        std::string cmd = "\"" + slangc + "\" \"" + source.string() + "\" -I \"" + library + "\"" + target +
                           " -fvk-use-entrypoint-name -entry " + entry + " -stage " + stage + " -o \"" + out.string() + "\"";
 #ifdef _WIN32
         cmd = "\"" + cmd + "\"";  // cmd.exe /c strips the outer quotes
