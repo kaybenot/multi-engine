@@ -36,6 +36,9 @@ public:
     void showStreamingOverlay(bool show) { streamingOverlay_ = show; }
     bool frameGraphs() const { return frameGraphs_; }
     void showFrameGraphs(bool show) { frameGraphs_ = show; }
+    /// What every effect of the Game view takes on the graphics card, over the view.
+    bool gpuCosts() const { return gpuCosts_; }
+    void showGpuCosts(bool show) { gpuCosts_ = show; }
 
     // Clients are shown at their smoothed positions (what their players see) instead of the last received ones.
     bool interpolate() const { return interpolate_; }
@@ -99,6 +102,7 @@ private:
     bool interpolate_ = true;
     bool streamingOverlay_ = true;
     bool frameGraphs_ = false;
+    bool gpuCosts_ = false;
     ClientHost* inputClient_ = nullptr;
     MapInstanceId viewedInstance_ = 0;  // 0: the first
 };

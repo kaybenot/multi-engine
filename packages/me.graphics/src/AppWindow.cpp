@@ -533,7 +533,10 @@ void AppWindow::shutdown() {
 bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler) {
     if (FrameGeneration& generation = FrameGeneration::instance(); generation.active() && backend_) {
         const uint64_t frame = device().frameNumber();
+        const auto waited = std::chrono::steady_clock::now();
         generation.marker(FrameMarker::FrameStart, frame);  // (waits here rather than after the input was read)
+        // (it waits until the card has caught up: not the game's work)
+        perf::add(perf::Stat::WaitGpu, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - waited).count());
         generation.marker(FrameMarker::SimulationStart, frame);
     }
     SDL_Event event;

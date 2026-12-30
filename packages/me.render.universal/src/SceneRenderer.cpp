@@ -1187,6 +1187,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         bool anyCascade = false, anyTile = false;
         for (const ShadowDraw& d : shadowDraws_) (d.layer >= 0 ? anyCascade : anyTile) = true;
         graph_.addPass("Shadows", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+            b.costPerLabel();  // the sun's cascades, the tiles of lamps
             if (anyCascade) {
                 // a cascade kept from an earlier frame must survive the pass: read-write keeps the layers' content
                 bool kept = false;
@@ -1224,6 +1225,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         }
         if (lateCascades || lateTiles) {
             graph_.addPass("Shadows (Disoccluded)", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
+                b.costPerLabel();
                 if (lateCascades) b.readWrite(build_.cascades, RGUsage::DepthAttachment);
                 if (lateTiles) {
                     b.readWrite(build_.atlas, RGUsage::DepthAttachment);

@@ -261,6 +261,7 @@ void GameViewPanel::draw() {
             render::drawStreamingOverlay(draw, ImVec2(origin_.x + size.x, origin_.y), *client->cellStreamer(), client->streamingCenter());
         frame_.drawLoadingScreens(overlay);  // as a build shows them
         if (play.running() && play.frameGraphs()) render::drawFrameGraphs(draw, ImVec2(origin_.x + 8, origin_.y + size.y - 8));
+        if (play.running() && play.gpuCosts()) render::drawGpuCosts(draw, ImVec2(origin_.x + size.x - 8, origin_.y + size.y - 8), size.y - 16, "Game view");
         draw->PopClipRect();
     }
     const bool behindScreen = play.running() && shownClient() && play.session()->loadingScreen(client_).covers();

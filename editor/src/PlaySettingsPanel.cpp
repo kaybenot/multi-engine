@@ -31,6 +31,7 @@ json PlaySettingsPanel::state() const {
                 {"timeScale", play.timeScale()},
                 {"streamingOverlay", play.streamingOverlay()},
                 {"frameGraphs", play.frameGraphs()},
+                {"gpuCosts", play.gpuCosts()},
                 {"autoBuildScripts", context_.settings.autoBuildScripts}};
 }
 
@@ -44,6 +45,7 @@ void PlaySettingsPanel::restore(const json& j) {
     play.setTimeScale(j.value("timeScale", play.timeScale()));
     play.showStreamingOverlay(j.value("streamingOverlay", play.streamingOverlay()));
     play.showFrameGraphs(j.value("frameGraphs", play.frameGraphs()));
+    play.showGpuCosts(j.value("gpuCosts", play.gpuCosts()));
     if (j.value("autoBuildScripts", context_.settings.autoBuildScripts) != context_.settings.autoBuildScripts) {
         context_.settings.autoBuildScripts = !context_.settings.autoBuildScripts;
         context_.editor.saveEditorSettings();
@@ -199,6 +201,11 @@ void PlaySettingsPanel::draw() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         ImGui::SetTooltip("%s", tr("Where the time of each frame goes on the CPU and the GPU, and how even the movement is. The frames are the editor's, "
                                    "with its windows; a game build shows its own with F3, pressed twice."));
+    bool costs = play.gpuCosts();
+    if (ImGui::Checkbox(tr("Cost of every effect on the GPU (Game view)"), &costs)) play.showGpuCosts(costs);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s", tr("How many milliseconds each stage and effect of the picture takes on the graphics card. A game build shows it with F3, "
+                                   "pressed three times."));
 
     if (running) {
         ImGui::SeparatorText(tr("Clients"));

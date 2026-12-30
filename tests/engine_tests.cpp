@@ -6348,6 +6348,27 @@ static void testFrameReport() {
     const perf::FrameReport uneven = perf::frameReport(turns);
     CHECK(near(uneven.frameMs, 10) && near(uneven.unevenMs, 10) && near(uneven.longestMs, 15) && near(uneven.motionMs, 4) && near(uneven.motionMostMs, 4));
     CHECK(near(uneven.average.present, 12) && near(uneven.presentUnevenMs, 16));
+    // what the slowest frames are made of
+    std::vector<perf::FrameParts> many(200);
+    for (perf::FrameParts& p : many) p.game = 2.0f, p.waitGpu = 8.0f;
+    many[20].waitGpu = 28.0f;
+    many[150].waitGpu = 18.0f;
+    many[150].game = 4.0f;
+    const perf::SlowFrames slow = perf::slowFrames(many);
+    CHECK(slow.frames == 2 && near(slow.ms, 26) && std::string_view(slow.part) == "waiting for the graphics card");
+    CHECK(near(slow.longerMs, 26 - 10.16) && near(slow.partMs, 23 - 8.15));
+    CHECK(perf::slowFrames({}).frames == 0);
+
+    // a camera that moves in every other frame; one that moves in all of them, rests, and moves again
+    std::vector<perf::FrameParts> ticks(60), smooth(60);
+    for (size_t i = 0; i < ticks.size(); ++i) {
+        ticks[i].turn = i % 2 ? 0.5f : 0.0f;
+        smooth[i].move = i < 25 || i > 35 ? 0.1f : 0.0f;
+    }
+    const perf::FrameReport ticking = perf::frameReport(ticks), resting = perf::frameReport(smooth);
+    CHECK(ticking.moving == 30 && ticking.still == 29 && perf::cameraText(ticking).find("29 of 59") != std::string::npos);
+    CHECK(resting.moving == 49 && resting.still == 0 && perf::cameraText(resting).empty());
+
     // a card that is busy nearly all the time is the limit, whatever the main thread waited for
     CHECK(of(1, 0, 15, 0, 15, 1).limit == Limit::Gpu);
 }
