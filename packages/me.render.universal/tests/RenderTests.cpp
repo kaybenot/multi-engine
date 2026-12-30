@@ -490,7 +490,7 @@ int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_sunShadowsOnly = false;  // --sun-shadows-only: of the GPU tests only the sun's shadows against rays (sun_shadow_test.inl)
 bool g_wovenOnly = false;     // --woven-only: of the GPU tests only screen-space GI on woven cloth (woven_light_test.inl)
-bool g_lanternsOnly = false;       // --lanterns-only: of the GPU tests only small bright things and driving cars in the fog (lantern_air_test.inl, driving_fog_test.inl)
+bool g_lanternsOnly = false;       // --lanterns-only: of the GPU tests only small bright things and driving cars in the fog (lantern_air_test.inl, driving_fog_test.inl, lamp_room_fog_test.inl)
 bool g_fogOnly = false;            // --fog-only: of the GPU tests only the light of the fog (fog_light_test.inl, far_trees_fog_test.inl)
 bool g_giTransparentOnly = false;  // --gi-transparent-only: of the GPU tests only global illumination on transparent surfaces (gi_transparent_test.inl)
 bool g_hiddenOnly = false;    // --hidden-only: of the GPU tests only what is behind a surface (hidden_behind_test.inl)
@@ -603,6 +603,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 #include "far_trees_fog_test.inl"
 #include "lantern_air_test.inl"
 #include "driving_fog_test.inl"
+#include "lamp_room_fog_test.inl"
 #include "sun_shadow_test.inl"
 #include "surface_uv_test.inl"
 #include "deferred_test.inl"
@@ -2253,6 +2254,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     if (g_fogOnly || g_giTransparentOnly || g_lanternsOnly) {
         if (g_lanternsOnly) {
             testDrivingInFog(app, scene, outPrefix);
+            testLampsAndFogHistory(app, scene, outPrefix);
             testLanternsInFog(app, scene, outPrefix);
         }
         if (g_fogOnly) {
