@@ -50,6 +50,11 @@ layers does not matter, weight 0 stays 0, and without height maps (a height of 1
 
 The simplified copies of a mesh ([mesh LOD](mesh-lod.md)) keep the edges of layers: the fourth weight (the color's alpha) now counts like the other three.
 
+**The graph's id.** Up to 0.11.0 *Layered Lit* had the id of *Standard Skin* ([material types](material-types.md)): the graph that came second into a project was
+never written, and its materials were drawn with the other one. A new project gives each its own id. In an older project the graph that has the shared id keeps it,
+because that project's materials point at it, and the other one gets a new id when it is first needed (`layeredLitId`, `surfaceGraphId`). Nothing rewrites
+materials: nobody can tell which of those at the shared id were meant for the other graph. Those have to be given their shader again.
+
 In the Inspector the properties of a layer stand under a foldable heading. Any graph gets that by naming its properties `Heading/Name`.
 
 ## Limits

@@ -459,7 +459,7 @@ private:
 
     MaterialFile material(const ImportedMaterial& m) {
         MaterialFile mat;
-        mat.shader = surfaceGraphId(m.surface);
+        mat.shader = surfaceGraphId(assets_, m.surface);
         mat.values["_BaseColor"] = m.baseColor;
         mat.values["_Metallic"] = {m.metallic, 0, 0, 0};
         mat.values["_Smoothness"] = {m.smoothness, 0, 0, 0};
