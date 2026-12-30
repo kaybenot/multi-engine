@@ -10,6 +10,8 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
 #include "me/rendering/Environment.h"
+#include "me/rendering/QualityOptions.h"
+#include "me/rendering/TextureStreaming.h"
 
 namespace me {
 using nlohmann::json;
@@ -262,6 +264,8 @@ QualityLevel withQualityOverrides(const QualityLevel& level) {
     if (u.sharpness >= 0.0f) q.upscaleSharpness = std::min(u.sharpness, 1.0f);
     if (u.generatedFrames >= 0) q.generatedFrames = static_cast<uint32_t>(u.generatedFrames);
     if (u.frameGenerator) q.frameGenerator = *u.frameGenerator;
+    if (const int32_t memory = textureStreamingOverride().memoryMB; memory >= 0) q.textureMemoryMB = static_cast<uint32_t>(memory);
+    applyQualityChoices(q);
     return q;
 }
 
@@ -355,7 +359,6 @@ void QualityLevel::read(const json& j) {
     for (size_t i = 0; i < std::size(kUpscaleQualityNames); ++i)
         if (upscale == kUpscaleQualityNames[i]) upscaleQuality = static_cast<UpscaleQuality>(i);
     jsonRead(j, "upscaleSharpness", upscaleSharpness);
-    upscaleSharpness = std::clamp(upscaleSharpness, 0.0f, 1.0f);
     jsonRead(j, "generatedFrames", generatedFrames);
     jsonRead(j, "frameGenerator", frameGenerator);
     jsonRead(j, "volumetricFog", volumetricFog);
@@ -366,15 +369,12 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "ambientOcclusion", ambientOcclusion);
     jsonRead(j, "screenSpaceReflections", screenSpaceReflections);
     jsonRead(j, "ssrQuality", ssrQuality);
-    ssrQuality = std::min<uint32_t>(ssrQuality, 4);
     jsonRead(j, "depthOfField", depthOfField);
     jsonRead(j, "motionBlur", motionBlur);
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
     jsonRead(j, "ssgiQuality", ssgiQuality);
-    ssgiQuality = std::min<uint32_t>(ssgiQuality, 4);
     jsonRead(j, "liveLightQuality", liveLightQuality);
-    liveLightQuality = std::min<uint32_t>(liveLightQuality, 3);
     jsonRead(j, "surfaceCacheLevel", surfaceCacheQuality);
     surfaceCacheQuality = std::min(surfaceCacheQuality, kSurfaceCacheLevels);
     jsonRead(j, "surfaceCachePatchPixels", surfaceCachePatchPixels);
@@ -398,25 +398,36 @@ void QualityLevel::read(const json& j) {
     for (uint32_t i = 0; i < kGiMethods; ++i)
         if (gi == kGiMethodNames[i]) giMethod = i;
     jsonRead(j, "liveLightPlaces", liveLightPlaces);
-    liveLightPlaces = std::bit_ceil(std::clamp<uint32_t>(liveLightPlaces, 1u << 10, 1u << 26));  // (what buffers can hold)
     jsonRead(j, "liveLightUpdates", liveLightUpdates);
-    liveLightUpdates = std::max<uint32_t>(liveLightUpdates, 64);
     jsonRead(j, "liveLightCharacters", liveLightCharacters);
     jsonRead(j, "liveLightGroupTriangles", liveLightGroupTriangles);
     jsonRead(j, "reflectionProbeResolution", reflectionProbeResolution);
-    if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
     jsonRead(j, "reflectionProbeFaces", reflectionProbeFaces);
     jsonRead(j, "refractionLayers", refractionLayers);
     jsonRead(j, "maxDecals", maxDecals);
     jsonRead(j, "decalResolution", decalResolution);
-    decalResolution = std::bit_floor(std::clamp<uint32_t>(decalResolution, 16, 8192));
     jsonRead(j, "lodPixelError", lodPixelError);
-    lodPixelError = std::max(lodPixelError, 0.0f);
     jsonRead(j, "textureMemoryMB", textureMemoryMB);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
     jsonRead(j, "vfxMaxLights", vfxMaxLights);
+    limit();
+}
+
+// What the renderer can take, for values from a file and those a game sets.
+void QualityLevel::limit() {
+    upscaleSharpness = std::clamp(upscaleSharpness, 0.0f, 1.0f);
+    ssrQuality = std::min<uint32_t>(ssrQuality, 4);
+    ssgiQuality = std::min<uint32_t>(ssgiQuality, 4);
+    liveLightQuality = std::min<uint32_t>(liveLightQuality, 3);
+    liveLightPlaces = std::bit_ceil(std::clamp<uint32_t>(liveLightPlaces, 1u << 10, 1u << 26));  // (what buffers can hold)
+    liveLightUpdates = std::max<uint32_t>(liveLightUpdates, 64);
+    if (reflectionProbeResolution > 0) reflectionProbeResolution = std::bit_floor(std::clamp<uint32_t>(reflectionProbeResolution, 16, 8192));
+    decalResolution = std::bit_floor(std::clamp<uint32_t>(decalResolution, 16, 8192));
+    lodPixelError = std::max(lodPixelError, 0.0f);
+    surfaceCacheQuality = std::min(surfaceCacheQuality, kSurfaceCacheLevels);
+    giMethod = std::min(giMethod, kGiMethods - 1);
     vfxSpawnScale = std::max(vfxSpawnScale, 0.0f);
     vfxDistanceScale = std::max(vfxDistanceScale, 0.01f);
     lutSize = lutSize <= 16 ? 16 : lutSize <= 32 ? 32 : 64;

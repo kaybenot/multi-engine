@@ -211,3 +211,34 @@ VolumeProfiles.Reset(lowHealth);
 ## Quality levels
 
 Project Settings → **Quality** lists what the GPU may spend (Low, Medium, High, Ultra by default): post-processing, bloom quality, the grading LUT size, anti-aliasing, render scale (above 1: supersampling), [upscaler and frame generation](upscaling.md), volumetric fog resolution, clouds and water quality, ambient occlusion, reflections, depth of field, motion blur, glass layers (how many times a frame the picture is copied for what shows through [glass](package:me.shadergraph)). Games offer them as graphics options with [GraphicsSettings.QualityLevel](api:GraphicsSettings). Volumes say how things look; quality levels say how much it may cost.
+
+**A level changes more than a menu usually shows.** It sets about 45 values at once. If the menu offers a level and a few switches, a player who picks Low and turns every switch up still has Low's fog, models and particles. So either give the level a row of its own, apart from the game's presets, or offer its values one by one: every value can be read and changed with [QualityOption](api:QualityOption), named as in `ProjectSettings/Rendering.json`.
+
+```csharp
+// "Particles" in the menu shows what is drawn now, whoever set it
+particles.Value = GraphicsSettings.GetQuality(QualityOption.VfxSpawnScale);
+GraphicsSettings.SetQuality(QualityOption.VfxSpawnScale, 0.75f);   // null: as the level has it
+
+// a preset: the level alone, without what the player changed before
+GraphicsSettings.ResetQuality();
+GraphicsSettings.QualityLevel = 0;
+
+// what a level would change, for a list beside the menu or a log
+foreach (QualityOption option in Enum.GetValues<QualityOption>())
+    if (GraphicsSettings.GetQuality(option, level: 0) is var low && low != GraphicsSettings.GetQuality(option))
+        Log.Info($"{option}: {GraphicsSettings.GetQuality(option)}, {GraphicsSettings.QualityLevelNames[0]} has {low}");
+```
+
+These values cost the most or show the most, and have no property of their own in `GraphicsSettings`:
+
+| `QualityOption` | Low | Medium | High | Ultra | In a menu |
+|---|---:|---:|---:|---:|---|
+| `FogSlices`, `FogTileSize` | 32, 16 | 48, 16 | 64, 8 | 128, 8 | Fog quality |
+| `LodPixelError` | 2 | 1.5 | 1 | 0.5 | Model detail |
+| `VfxSpawnScale`, `VfxDistanceScale` | 0.5, 0.6 | 0.75, 0.8 | 1, 1 | 1, 1.5 | Particles |
+| `CloudsQuality` | 0 | 1 | 2 | 3 | Clouds |
+| `WaterQuality` | 0 | 1 | 2 | 3 | Water |
+| `ContactShadowSteps` | 6 | 8 | 12 | 16 | Contact shadow quality |
+| `ReflectionProbeResolution` | 64 | 128 | 128 | 256 | Reflection quality |
+
+The game's choices are not saved by the engine: keep them with `Prefs` and set them again at start, like the level. The shadow settings (`ContactShadows`, `CascadeUpdate`, `FitShadowsToDepth`, `SunDirectionStep`) and `RenderPath` belong to the project, not to a level.
