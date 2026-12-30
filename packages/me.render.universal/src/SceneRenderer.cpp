@@ -1566,16 +1566,20 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         // the light of the room, not what a crease smaller than their patches and filters takes of it: GTAO beside them)
         const bool gtao = wantAO && (!wantSSGI || traced.light);
         effects_->recordOcclusion(graph_, current_, frameIndex, view.environment, fxCamera, gtao ? build_.depth : RGTexture{},
-                                  gtao ? normals : RGTexture{}, temporal, traced.light ? traced.detail : 0.0f, traced.light ? traced.detailByDepth : 0.0f);
+                                  gtao ? normals : RGTexture{}, temporal, traced.light ? traced.detail : 0.0f, traced.light ? traced.detailByDepth : 0.0f, deferred);
         const bool traceReflections = rays.frame && traced.reflections, reflecting = wantSSR || traceReflections;
         std::function<bool(RGTexture, RGTexture)> addTraced;
         if (traceReflections) addTraced = [&](RGTexture screen, RGTexture out) { return build_.tracer->recordTracedReflections(rays, screen, out); };
         // How smooth a surface is decides what it reflects. The G-buffer says it; for what is drawn without one, the last frame's picture does
         build_.keepSmoothness = reflecting && (!deferred || forwardBegin < opaqueCount || terrainVisible);
-        const RGTexture known = build_.keepSmoothness ? effects_->knownNormals(graph_, current_, frameIndex, fxCamera, build_.depth, normals, build_.motion, cameraCut) : RGTexture{};
+        // (traced reflections are at half the resolution. Both kinds at different ones: then every pixel's)
+        const uint32_t texel = !wantSSR ? 2 : ScreenEffects::reflectionDivisor(quality_.ssrQuality), knownTexel = !traceReflections || texel == 2 ? texel : 1;
+        const RGTexture known = build_.keepSmoothness
+                                    ? effects_->knownNormals(graph_, current_, frameIndex, fxCamera, build_.depth, normals, build_.motion, cameraCut, knownTexel)
+                                    : RGTexture{};
         effects_->recordReflections(graph_, current_, frameIndex, view.environment, fxCamera, reflecting ? build_.depth : RGTexture{},
                                     reflecting ? (known ? known : normals) : RGTexture{}, preExposure_, addTraced, wantSSR, reflectionsMinSmoothness(view.environment, traced), temporal,
-                                    deferred || known, build_.motion, cameraCut, quality_.ssrQuality);
+                                    deferred || known, build_.motion, cameraCut, quality_.ssrQuality, deferred);
         if (rays.frame && traced.sunShadows && sunShadowsHere(view.lighting))
             effects_->recordTracedShadows(graph_, current_, width_, height_, [&](RGTexture out) { return build_.tracer->recordTracedShadows(rays, out); });
         if (!effects_->shadowsTraced()) recordContact(build_.depth, normals);

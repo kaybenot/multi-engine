@@ -21,6 +21,7 @@ me_add_package(
         src/PlacedDecals.cpp
         src/BlendShapes.cpp
         src/RenderingSettings.cpp
+        src/QualityOptions.cpp
         src/Environment.cpp
         src/LensFlare.cpp
         src/RenderingExports.cpp
@@ -67,6 +68,9 @@ if(ME_BUILD_TESTS)
     add_executable(global_illumination_tests tests/GlobalIlluminationTests.cpp)
     target_link_libraries(global_illumination_tests PRIVATE me_core me_rendering)
     me_warnings(global_illumination_tests)
+    if(NOT ME_PLATFORM_WEB)  # (tests in Node.js do not see the sources)
+        target_compile_definitions(global_illumination_tests PRIVATE ME_QUALITY_OPTIONS_CS="${CMAKE_CURRENT_SOURCE_DIR}/Managed/QualityOptions.cs")
+    endif()
     add_test(NAME global_illumination_tests COMMAND global_illumination_tests)
     if(NOT ME_PLATFORM_WEB)
         add_executable(runtime_mesh_tests tests/RuntimeMeshTests.cpp)

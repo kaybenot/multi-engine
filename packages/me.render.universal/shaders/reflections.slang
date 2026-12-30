@@ -26,6 +26,7 @@ struct ReflectionParams
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params;           // x = frame, y = 1 there are motion vectors, z = this frame's pre-exposure over the last one's (0: no history), w = last mip of the picture
     float4 params1;          // x = this frame's pre-exposure over the picture's, y = how many texels around each one are averaged, z = pixels per texel, w = as y, for csReflectionsFilter
+    float4 params2;          // x = 1: `normals` has one for each texel (smoothness.slang csKnownNormals), not for each pixel
 };
 [[vk::binding(0, 0)]] ConstantBuffer<ReflectionParams> rp;
 [[vk::binding(1, 0)]] Texture2D<float4> depthTexture;
@@ -44,6 +45,7 @@ float4x4 rpColumns(float4 c[4])
     return float4x4(c[0].x, c[1].x, c[2].x, c[3].x, c[0].y, c[1].y, c[2].y, c[3].y, c[0].z, c[1].z, c[2].z, c[3].z, c[0].w, c[1].w, c[2].w, c[3].w);
 }
 int2 rpPixel(int2 texel) { return int2(clamp((float2(texel) + 0.5) * rp.target.zw, 0.0, 0.9999) * rp.source.xy); }  // (the pixel csSSR started from)
+float4 rpNormal(int2 texel) { return normals.Load(int3(rp.params2.x > 0.5 ? texel : rpPixel(texel), 0)); }
 float3 rpWorld(int2 pixel, float depth)
 {
     float4 p = mul(rpColumns(rp.invViewProj), float4((float2(pixel) + 0.5) * rp.source.zw * 2.0 - 1.0, depth, 1.0));
@@ -121,7 +123,7 @@ float rpRoughness(int2 texel, float4 normal, float3 n, float alpha)
     for (int i = 0; i < 4; ++i)
     {
         const int2 t = clamp(texel + int2(i < 2 ? i * 2 - 1 : 0, i < 2 ? 0 : i * 2 - 5), int2(0, 0), int2(rp.target.xy) - 1);
-        const float4 m = normals.Load(int3(rpPixel(t), 0));
+        const float4 m = rpNormal(t);
         const float3 off = normalize(m.xyz * 2.0 - 1.0) - n;
         const float d = dot(off, off);
         if (abs(m.a - normal.a) > 0.15 || d > 0.2)
@@ -170,7 +172,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
         return;
     const int2 texel = int2(id.xy), pixel = rpPixel(texel), size = int2(rp.target.xy);
     const float depth = depthTexture.Load(int3(pixel, 0)).r;
-    const float4 normal = normals.Load(int3(pixel, 0)), own = rays.Load(int3(texel, 0));
+    const float4 normal = rpNormal(texel), own = rays.Load(int3(texel, 0));
     // the sky, a surface of unknown roughness, or one too rough for reflections (csSSR sent no ray)
     if (meDepthIsFar(depth) || normal.a <= 1.0 || (own.w == 0.0 && own.z < 0.0))
     {
@@ -211,7 +213,7 @@ void csReflections(uint3 id : SV_DispatchThreadID)
             if (any(t < 0) || any(t >= size) || all(t == texel))
                 continue;
             const int2 q = rpPixel(t);
-            const float4 m = normals.Load(int3(q, 0));
+            const float4 m = rpNormal(t);
             if (m.a <= 1.0)
                 continue;
             const float off = rpOff(plane, q, depthTexture.Load(int3(q, 0)).r) / tolerance;
@@ -302,7 +304,7 @@ void csReflectionsFilter(uint3 id : SV_DispatchThreadID)
         return;
     const int2 texel = int2(id.xy), pixel = rpPixel(texel), size = int2(rp.target.xy);
     const float4 own = rays.Load(int3(texel, 0)), state = motion.Load(int3(texel, 0));
-    const float4 normal = normals.Load(int3(pixel, 0));
+    const float4 normal = rpNormal(texel);
     const float perceptual = saturate(2.0 - normal.a), alpha = perceptual * perceptual;
     const float3 n = normalize(normal.xyz * 2.0 - 1.0);
     const float seenAlpha = own.w > -1.5 ? 0.0 : rpRoughness(texel, normal, n, alpha);
@@ -325,7 +327,7 @@ void csReflectionsFilter(uint3 id : SV_DispatchThreadID)
             continue;
         const float4 light = rays.Load(int3(t, 0));
         const int2 q = rpPixel(t);
-        const float4 m = normals.Load(int3(q, 0));
+        const float4 m = rpNormal(t);
         if (light.w > -1.5 || abs(m.a - normal.a) > 0.15)
             continue;
         const float4 other = motion.Load(int3(t, 0));  // (its view depth is kept there: the depth buffer need not be read again)

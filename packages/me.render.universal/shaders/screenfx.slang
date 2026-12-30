@@ -20,6 +20,7 @@ struct FxParams
     float4 source;           // xy = full resolution, zw = 1 / size
     float4 params0;          // AO: radius (m), intensity, thickness, frame | SSR: max distance, thickness, intensity, the least smoothness that reflects
     float4 params1;          // AO: the most the radius may be (m), and per meter of view depth | SSR: x = frame (0 without temporal anti-aliasing), y = frame of the rays in a rough surface's cone, z = 1 there are motion vectors (tex2), w = the most steps of a ray
+    float4 normals;          // xy = the size of tex1: full resolution, or this pass's own (SSR with smoothness.slang csKnownNormals: a texel of it is the pixel at uv), z = 1 they have normal maps in them (a G-buffer's)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<FxParams> fx;
@@ -51,7 +52,7 @@ float fxDepth(float2 uv) { return ME_LOAD(tex0, int3(int2(clamp(uv, 0.0, 0.9999)
 // the prepass's or the G-buffer's normal, 0 where neither wrote one (alpha 0)
 float3 fxNormal(float2 uv)
 {
-    float4 n = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0));
+    float4 n = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.normals.xy), 0));
     return n.a > 0.5 ? n.xyz * 2.0 - 1.0 : float3(0, 0, 0);
 }
 
@@ -149,7 +150,12 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
     float4x4 view = fxColumns(fx.view);
     float3 pw = fxWorld(uv, depth);
     float3 P = mul(view, float4(pw, 1.0)).xyz;  // view space (looking along -z)
-    float3 N = normalize(mul(view, float4(fxSurfaceNormal(uv, pw), 0.0)).xyz);
+    // (the prepass's normals have no normal map in them: they are the surface's own, no need to look around)
+    float3 nw = fx.normals.z < 0.5 ? fxNormal(uv) : float3(0, 0, 0);
+    [branch]
+    if (dot(nw, nw) < 0.25)
+        nw = fxSurfaceNormal(uv, pw);
+    float3 N = normalize(mul(view, float4(nw, 0.0)).xyz);
     float3 V = normalize(-P);
     float radius = min(fx.params0.x, max(fx.params1.x, fx.params1.y * -P.z));
     float radiusPx = radius * fx.camera.w / max(-P.z, 0.1);
@@ -221,11 +227,20 @@ void csGTAO(uint3 id : SV_DispatchThreadID)
 
 // Depth-aware 5 x 5 blur of the AO (tex2 = raw AO, tex0 = depth): x = the occlusion, y = the view depth it belongs to.
 // The outermost taps count half, so that every one of the 16 directions of the noise tile has the same weight and the tile is
-// gone completely where the surface is flat.
+// gone completely where the surface is flat. Neighbors read the same places: a group reads its 12 x 12 once.
+#define ME_AO_SIDE 12
+groupshared float4 aoNear[ME_AO_SIDE * ME_AO_SIDE];  // xyz = the point, w = its occlusion
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void csAOBlur(uint3 id : SV_DispatchThreadID)
+void csAOBlur(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 own : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
+    for (int i = int(index); i < ME_AO_SIDE * ME_AO_SIDE; i += 64)
+    {
+        const float2 suv = (float2(int2(group.xy) * 8 + int2(i % ME_AO_SIDE, i / ME_AO_SIDE) - 2) + 0.5) * fx.target.zw;
+        aoNear[i] = float4(fxWorld(suv, fxDepth(suv)), tex2.SampleLevel(suv, 0).r);
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(id.xy >= uint2(fx.target.xy)))
         return;
     float2 uv = (float2(id.xy) + 0.5) * fx.target.zw;
@@ -242,11 +257,9 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
     for (int y = -2; y <= 2; ++y)
         for (int x = -2; x <= 2; ++x)
         {
-            float2 suv = uv + float2(x, y) * fx.target.zw;
-            float ao = tex2.SampleLevel(suv, 0).r;
-            float3 p = fxWorld(suv, fxDepth(suv));
-            float w = exp(-length(p - p0) / range) * (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
-            sum += ao * w;
+            const float4 near = aoNear[(int(own.y) + 2 + y) * ME_AO_SIDE + int(own.x) + 2 + x];
+            float w = exp(-length(near.xyz - p0) / range) * (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
+            sum += near.w * w;
             weights += w;
         }
     float ao = sum / max(weights, 1e-4);
@@ -275,6 +288,17 @@ void csAOBlur(uint3 id : SV_DispatchThreadID)
 bool fxReflects(float2 uv)
 {
     const float least = 1.0 + max(fx.params0.w, 0.0);
+    if (fx.normals.x < fx.source.x)  // (one normal a texel: those pixels lie in the 3 x 3 around it)
+    {
+        const int2 at = int2(clamp(uv, 0.0, 0.9999) * fx.normals.xy);
+        for (int i = 0; i < 9; ++i)
+        {
+            const float a = ME_LOAD(tex1, int3(clamp(at + int2(i % 3, i / 3) - 1, int2(0, 0), int2(fx.normals.xy) - 1), 0)).a;
+            if (a > least || (a > 0.5 && a <= 1.0))
+                return true;
+        }
+        return false;
+    }
     const float2 apart = fx.source.zw * max(fx.source.x * fx.target.z * 0.5, 1.0);
     for (int y = -2; y < 2; ++y)
         for (int x = -2; x < 2; ++x)
@@ -309,7 +333,7 @@ float3 fxTexelNormal(float2 uv, float3 n, float smoothness)
     for (int i = 0; i < 8; ++i)
     {
         const float angle = float(i) * 0.785398, far = (i & 1) == 0 ? 1.0 : 2.0;
-        const float4 m = ME_LOAD(tex1, int3(int2(clamp(uv + float2(cos(angle), sin(angle)) * far * texel, 0.0, 0.9999) * fx.source.xy), 0));
+        const float4 m = ME_LOAD(tex1, int3(int2(clamp(uv + float2(cos(angle), sin(angle)) * far * texel, 0.0, 0.9999) * fx.normals.xy), 0));
         const float3 other = normalize(m.xyz * 2.0 - 1.0), off = other - n;
         sum += abs(m.a - 1.0 - smoothness) < 0.15 && dot(off, off) < 0.2 ? other : float3(0, 0, 0);
     }
@@ -363,9 +387,12 @@ void csSSR(uint3 id : SV_DispatchThreadID)
     float3 n = normalize(nw);
     // A rough surface reflects a wide cone, wider than its normal map turns the normal from pixel to pixel: the rougher it is, the
     // more the cone stands on the surface itself, not on a single grain or thread. (The prepass's normals have no normal map.)
-    const float smoothness = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.source.xy), 0)).a - 1.0;
+    const float smoothness = ME_LOAD(tex1, int3(int2(clamp(uv, 0.0, 0.9999) * fx.normals.xy), 0)).a - 1.0;
     const float rough = 1.0 - saturate((smoothness - 0.55) / 0.25);
-    if (smoothness > 0.0 && rough > 0.0)
+    [branch]
+    if (fx.normals.z < 0.5)
+        ;  // (no grain to look past)
+    else if (smoothness > 0.0 && rough > 0.0)
         n = normalize(lerp(n, fxSurfaceNormalNear(uv, p, n), rough));
     else if (smoothness > 0.0)
         n = fxTexelNormal(uv, n, smoothness);

@@ -133,6 +133,34 @@ void testFogLight(AppWindow& app, SceneRenderer& scene, const std::string& outPr
     if (!compat) CHECK(light(dark, beam) < 0.1f * light(volumetric, beam));  // (the sky fills the hall on the Compat tier)
     view.lighting.sunIntensity = day;
 
+    // The same hall through a narrow lens, and one as large as a church: far away the picture shows all that is around the air, and that is walls.
+    auto lens = [&](float fovY) {
+        view.fovY = fovY;
+        view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    };
+    lens(0.44f);
+    const Image narrowClear = shot(true, Clear, haze, "narrow_clear"), narrowSimple = shot(true, Simple, haze, "narrow_simple");
+    const Image narrowVolumetric = shot(true, Volumetric, haze, "narrow_volumetric");
+    const Vec3 middle{0.6f, 2.6f, -11.9f};
+    std::printf("  the same through a narrow lens: %.4f, simple fog %.4f, volumetric %.4f\n", light(narrowClear, middle), light(narrowSimple, middle), light(narrowVolumetric, middle));
+    if (!compat) CHECK(light(narrowSimple, middle) < 2.0f * light(narrowClear, middle) && light(narrowVolumetric, middle) < 2.0f * light(narrowClear, middle));
+    lens(1.0472f);
+    std::vector<DrawItem> small = items;
+    items = {items[0]};
+    for (const DrawItem& part : {box({0, -0.3f, 0}, {20.6f, 0.3f, 70.6f}, wall, wall, wall), box({0, 14, 0}, {20.6f, 0.3f, 70.6f}, wall, wall, wall),
+                                 box({10.15f, 0, 0}, {0.3f, 14, 70.6f}, wall, wall, wall), box({0, 0, -35.15f}, {20.6f, 14, 0.3f}, wall, wall, wall),
+                                 box({0, 0, 35.15f}, {20.6f, 14, 0.3f}, wall, wall, wall), box({-10.15f, 0, 9.6f}, {0.3f, 14, 51.4f}, wall, wall, wall),
+                                 box({-10.15f, 0, -26.7f}, {0.3f, 14, 17.2f}, wall, wall, wall), box({-10.15f, 0, -17.1f}, {0.3f, 6, 2.0f}, wall, wall, wall),
+                                 box({-10.15f, 9, -17.1f}, {0.3f, 5, 2.0f}, wall, wall, wall)})
+        items.push_back(part);
+    look({3.0f, 1.7f, 33.0f}, {1.0f, 5.0f, -35.0f}, 7.0f);
+    const Vec3 end{5.0f, 9.0f, -34.9f};
+    const Image largeClear = shot(true, Clear, haze, "large_clear"), largeSimple = shot(true, Simple, haze, "large_simple");
+    const Image largeVolumetric = shot(true, Volumetric, haze, "large_volumetric");
+    std::printf("  in a large hall, 68 m to its end: %.4f, simple fog %.4f, volumetric %.4f\n", light(largeClear, end), light(largeSimple, end), light(largeVolumetric, end));
+    if (!compat) CHECK(light(largeSimple, end) < 1.25f * light(largeClear, end) && light(largeVolumetric, end) < 1.25f * light(largeClear, end));
+    items = small;
+
     // in the open: what is far fades into the sky's color, and global illumination does not change that
     view.lighting.sunDirection = normalize(Vec3{0.5f, 0.7f, 0.3f});
     items = {items[0], box({-14, -0.3f, -60}, {8, 9, 8}, 0.2f, 0.2f, 0.2f), box({26, -0.3f, -190}, {24, 26, 10}, 0.2f, 0.2f, 0.2f)};
