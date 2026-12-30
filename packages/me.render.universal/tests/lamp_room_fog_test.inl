@@ -199,4 +199,48 @@ void testLampsAndFogHistory(AppWindow& app, SceneRenderer& scene, const std::str
         std::printf("    and up to %.4f darker\n", brighter(lively ? withBulb : dark, turned));
     }
     pose = {};
+
+    // a second camera in the same frame (a car's mirror), drawn first, with other lamps before it: each has its own lamps of the last frame
+    auto mirrored = [&](bool other) {
+        const SceneRenderer::TargetHandle mirror = scene.createTarget();
+        Squares seen;
+        float unlike = 0.0f;
+        for (int i = 0; i < 40; ++i) {
+            pose.rock = (i & 1) ? 0.003f : 0.0f;
+            place();
+            view.time += 1.0f / 60.0f;
+            SceneView away = view;
+            away.view = lookAt(view.cameraPosition, view.cameraPosition + Vec3{0, -0.05f, 1}, {0, 1, 0});
+            SceneLight lamp;
+            lamp.id = 4;
+            lamp.position = Vec3{0, 1.5f, 3.0f + ((i & 1) ? 0.01f : 0.0f)};
+            lamp.intensity = 0.01f;
+            lamp.range = 2.0f;
+            away.lighting.lights.assign(1, lamp);
+            view.cut = away.cut = i == 0;
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) {
+                scene.setTarget(mirror);
+                scene.ensureTarget(W, H);
+                scene.render(cmd, frameIndex, view, items);
+                scene.setTarget(0);
+                if (other) scene.render(cmd, frameIndex, away, items);
+            });
+            scene.setTarget(mirror);
+            const Image img = readback(app.device(), scene.colorImage(), W, H);
+            scene.setTarget(0);
+            if (i == 39) img.writePpm(outPrefix + (other ? "_lamps_mirror.ppm" : "_lamps_mirror_alone.ppm"));
+            const Squares s = squares(img);
+            if (i >= 24) unlike = std::max({unlike, brighter(s, seen.empty() ? s : seen), brighter(seen.empty() ? s : seen, s)});
+            seen = s;
+        }
+        view.cut = false;
+        pose = {};
+        scene.destroyTarget(mirror);
+        return unlike;  // from one frame to the next
+    };
+    const float alone = mirrored(false), both = mirrored(true);
+    std::printf("  a mirror changes by up to %.4f a frame, and by %.4f with another camera in the frame\n", alone, both);
+    CHECK(both < alone * 1.5f + 0.002f);
 }

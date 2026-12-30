@@ -178,7 +178,8 @@ void Fog::shutdown() {
     for (FrameResources& f : frames_) {
         for (rhi::ResourceSetPool p : f.pools) device.destroySetPool(p);
         f.pools.clear();
-        if (f.volumes.buffer) device.destroyBuffer(f.volumes.buffer);
+        for (VolumeBuffer& v : f.volumes)
+            if (v.buffer.buffer) device.destroyBuffer(v.buffer.buffer);
         f = FrameResources{};
     }
     for (auto& [k, p] : apply_)
@@ -209,6 +210,7 @@ void Fog::beginFrame(uint32_t frameIndex) {
     f.frame = frame;
     for (rhi::ResourceSetPool p : f.pools) ctx_->resetSetPool(p);
     f.pool = 0;
+    f.volumesUsed = 0;
 }
 
 rhi::ResourceSet Fog::allocateSet(uint32_t frameIndex) {
@@ -359,15 +361,19 @@ bool Fog::record(const Inputs& in) {
     // ---- local fog volumes
     uint32_t volumeCount = 0;
     const size_t records = (in.volumes ? in.volumes->size() : 0) + lightsBefore_.size();
+    rhi::Buffer volumesBuffer = {};
     if (records) {
-        if (fr.volumeCapacity < records) {  // grows with the scene: any number of volumes
-            const size_t capacity = std::max<size_t>({64, records, size_t{fr.volumeCapacity} * 2});
-            post_->destroyBuffer(fr.volumes);
-            fr.volumeCapacity = 0;
-            if (!post_->createBuffer(fr.volumes, "Fog: volumes", capacity * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true)) return true;
-            fr.volumeCapacity = static_cast<uint32_t>(capacity);
+        if (fr.volumesUsed == fr.volumes.size()) fr.volumes.emplace_back();
+        VolumeBuffer& vb = fr.volumes[fr.volumesUsed++];
+        if (vb.capacity < records) {  // grows with the scene: any number of volumes
+            const size_t capacity = std::max<size_t>({64, records, size_t{vb.capacity} * 2});
+            post_->destroyBuffer(vb.buffer);
+            vb.capacity = 0;
+            if (!post_->createBuffer(vb.buffer, "Fog: volumes", capacity * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true)) return true;
+            vb.capacity = static_cast<uint32_t>(capacity);
         }
-        auto* out = static_cast<FogVolumeGpu*>(fr.volumes.mapped);
+        volumesBuffer = vb.buffer.buffer;
+        auto* out = static_cast<FogVolumeGpu*>(vb.buffer.mapped);
         for (const SceneFogVolume& v : in.volumes ? std::span<const SceneFogVolume>(*in.volumes) : std::span<const SceneFogVolume>()) {
             FogVolumeGpu gv{};
             const Vec3 axes[3] = {v.right, v.up, v.forward};
@@ -391,7 +397,7 @@ bool Fog::record(const Inputs& in) {
             out[volumeCount++] = gv;
         }
         if (!lightsBefore_.empty()) std::memcpy(out + volumeCount, lightsBefore_.data(), lightsBefore_.size() * sizeof(FogVolumeGpu));
-        ctx_->flush(fr.volumes.buffer, 0, records * sizeof(FogVolumeGpu));
+        ctx_->flush(volumesBuffer, 0, records * sizeof(FogVolumeGpu));
     }
 
     // ---- parameters
@@ -451,7 +457,6 @@ bool Fog::record(const Inputs& in) {
     const RGTexture froxels = import("Fog Froxels", t.scatter[cur], false);
     const RGTexture historyTex = history ? import("Fog History", t.scatter[prv], true) : RGTexture{};
     const RGTexture integrated = import("Fog Volume", t.integrated, t.integratedValid);
-    const rhi::Buffer volumesBuffer = records ? fr.volumes.buffer : rhi::Buffer{};
     const rhi::ResourceSet* frameSet = in.frameSet;
     const size_t* frameOffset = in.frameOffset;
     const uint32_t frameIndex = in.frameIndex;

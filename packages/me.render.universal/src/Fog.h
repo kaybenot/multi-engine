@@ -102,12 +102,16 @@ private:
         };
         std::unordered_map<uint64_t, Light> lights;
     };
+    struct VolumeBuffer {
+        PostProcess::Buffer buffer;  // FogVolumeGpu[capacity], host visible: the volumes, then a record per light when one has changed
+        uint32_t capacity = 0;
+    };
     struct FrameResources {
         uint64_t frame = UINT64_MAX;
         std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
-        PostProcess::Buffer volumes;  // FogVolumeGpu[volumeCapacity], host visible: the volumes, then a record per light when one has changed
-        uint32_t volumeCapacity = 0;
+        std::vector<VolumeBuffer> volumes;  // one per view drawn in the frame (a mirror, a render texture): the GPU reads them after all are written
+        size_t volumesUsed = 0;
     };
 
     bool createVolume(Volume3D& v, const char* name, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);
