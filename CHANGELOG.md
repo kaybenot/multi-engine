@@ -4,6 +4,11 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.2] - 2026-12-30
+
+- Walking is smooth on Windows: uploads no longer make pictures reach the display in pairs (#289)
+- No more bright balls of fog when a lamp is switched on near headlights (#290)
+
 ## [0.11.1] - 2026-12-30
 
 - Skin and layered materials no longer get each other's shader in a project with both (#283)
