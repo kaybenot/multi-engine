@@ -380,6 +380,15 @@ void csSsgiVolume(uint3 group : SV_GroupID, uint slice : SV_GroupThreadID)
         }
     }
     const float known = 1.0 - exp(-seen * seen / (0.2 * 0.2));  // (a lamp post in front of the sky says little about the air around it)
+
+    // How open the air is. Its surfaces tell it only as far as they are around it: a wood in a field takes up little of what the air above
+    // it sees, the rest is sky. In the distance the picture shows what is around a cell, and there has to be enough of it (steradians). Near
+    // the camera it does not, a room's walls beside the cell are outside it, and few surfaces have to do.
+    const float across = depth * abs(vp.uvToView.y);  // half as high as the picture is there (m)
+    const float enough = 0.2 + 3.0 * saturate(across / 20.0);
+    // (a field under the open sky reads about 0.8 in screen-space GI: that is open; what is dark stays as it is)
+    open = lerp(1.0, saturate(open * (1.0 + 0.5 * open)), 1.0 - exp(-seen * seen / (enough * enough)));
+
     const uint3 cell = uint3(group.xy, slice);
     outVolume.Store(cell, float4(min(l0 * known, 60000.0), known));
     outVolume.Store(cell + uint3(0, 0, ME_GI_VOLUME_SLICES), float4(clamp(l1 * known, -60000.0, 60000.0), open * known));
