@@ -89,18 +89,18 @@ the GPU's frame over the same scene with normal maps alone (2.3 forward, 2.2 def
 
 | | Forward+ | Deferred |
 |---|---|---|
-| Low: 8 steps, no shadow of its own | +0.65 / +0.56 | +0.36 / +0.30 |
-| Medium: 16 steps | +0.89 / +0.68 | +0.62 / +0.47 |
-| High: 32 steps, silhouettes off | +1.15 / +0.84 | +0.85 / +0.67 |
-| High: 32 steps, with silhouettes | +1.50 / +1.25 | +1.12 / +0.98 |
-| Ultra: 64 steps, silhouettes off | +1.39 / +1.17 | +1.09 / +1.02 |
-| Ultra: 64 steps, with silhouettes | +1.81 / +1.65 | +1.40 / +1.37 |
+| Low: 8 steps, no shadow of its own | +0.69 / +0.55 | +0.39 / +0.31 |
+| Medium: 16 steps | +0.96 / +0.70 | +0.67 / +0.50 |
+| High: 32 steps, silhouettes off | +1.22 / +0.88 | +0.92 / +0.71 |
+| High: 32 steps, with silhouettes | +1.55 / +1.28 | +1.16 / +1.00 |
+| Ultra: 64 steps, silhouettes off | +1.45 / +1.23 | +1.19 / +1.08 |
+| Ultra: 64 steps, with silhouettes | +1.87 / +1.70 | +1.46 / +1.39 |
 
-- **Silhouettes** cost 0.3 to 0.5 ms of that. About half is the shadow maps (two cascades drawn a frame: 0.06 to 0.23 ms in the street, 0.05 to 0.27 near),
+- **Silhouettes** cost 0.25 to 0.5 ms of that. More than half is the shadow maps (two cascades drawn a frame: 0.06 to 0.23 ms in the street, 0.05 to 0.27 near),
   because every caster runs `psShadow`, also the flat ones that nothing is cut from. In Forward+ the depth prepass adds 0.2 to 0.3 ms and gives
   0.04 to 0.1 back in the opaque pass.
-- **The relief's own shadow** is 0.1 to 0.2 ms, twice the steps 0.2 to 0.4 ms. CPU time does not change.
-- Two rounds, each scene twice in each: the rounds differ by at most 0.05 ms.
+- **The relief's own shadow** is 0.1 to 0.25 ms, twice the steps 0.2 to 0.4 ms. CPU time does not change.
+- Two rounds, each scene twice in each: the rounds differ by at most 0.02 ms.
 - Not done: flat casters in shadow maps could use the flat form when nothing can be cut from their mesh.
 
 ## Limits
