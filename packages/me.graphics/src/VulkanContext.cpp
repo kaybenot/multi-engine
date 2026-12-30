@@ -668,6 +668,7 @@ void VulkanContext::setFrameGenerator(VulkanFrameGenerator* generator) {
 // The generator that made the swapchain presents on threads and queues of its own: they stop first.
 void VulkanContext::idle() {
     if (generator_) generator_->waitIdle(*this);
+    sendAsync();  // (what a held list uses may be destroyed after this)
     std::unique_lock lock(queueMutex_);
     const VkResult r = vkDeviceWaitIdle(device_);
     lock.unlock();
@@ -1066,6 +1067,7 @@ bool VulkanContext::beginFrame(Frame& out) {
         frameTimes_.acquireMs = ms(t0);
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+        sendAsync();  // (no frame to go with, and what they use is freed with this slot)
         swapchainDirty_ = true;
         return false;
     }
@@ -1074,6 +1076,7 @@ bool VulkanContext::beginFrame(Frame& out) {
     } else if (r != VK_SUCCESS) {  // no image: there is nothing to draw into
         logError("Vulkan: no swapchain image: {}", resultName(r));
         checkLost(r, "acquiring a swapchain image");
+        sendAsync();
         swapchainDirty_ = true;
         return false;
     }
@@ -1172,7 +1175,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
     held_ = {};
-    if (holdSubmits_ && !generator_ && !offscreen_) {
+    if (holdsFrames()) {
         // The frame before, and its present, get the GPU to themselves (AppWindow::holdSubmits). With the driver presenting
         // through DXGI (NVIDIA, Windows), a present stood behind the frame that was queued after it.
         ME_PROFILE_WAIT("Wait for GPU (before the submit)");
@@ -1187,6 +1190,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         held_.untilNs = std::chrono::duration_cast<std::chrono::nanoseconds>(done.time_since_epoch()).count();
         frameTimes_.waitGpuMs += held_.ms;
     }
+    sendAsync();  // the uploads this frame needs, held back until now
     const auto submitStart = std::chrono::steady_clock::now();
     submitTimes_[frame.frameIndex % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     ME_PROFILE_SCOPE("Submit");
@@ -1423,6 +1427,7 @@ void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& reco
     vkBeginCommandBuffer(cmd, &bi);
     record(cmd, list);
     vkEndCommandBuffer(cmd);
+    sendAsync();  // (it may read what they upload)
     VkResult submitted;
     std::unique_lock queueLock(queueMutex_);
     if (useSync2_) {
@@ -1471,22 +1476,37 @@ uint64_t VulkanContext::submitAsync(const std::function<void(rhi::CommandList&)>
     vkBeginCommandBuffer(a.cmd, &bi);
     record(a.cmd, list);
     vkEndCommandBuffer(a.cmd);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &a.cmd;
-    std::unique_lock queueLock(queueMutex_);
-    const VkResult r = vkQueueSubmit(queue_, 1, &si, a.fence);
-    queueLock.unlock();
-    if (r != VK_SUCCESS) {
-        logError("Vulkan: one-off submit failed: {}", resultName(r));
-        checkLost(r, "a background submit");
-        vkFreeCommandBuffers(device_, immediatePool_, 1, &a.cmd);
-        freeFences_.push_back(a.fence);
-        return 0;
-    }
     a.ticket = nextTicket_++;
     async_.push_back(a);
+    // Beside held frames it goes with the next one: sent now, in the middle of a frame, it would stand between the frame
+    // before and its present, and that picture would come late, together with the next (holdSubmits in endFrame).
+    constexpr size_t kMostHeld = 64;  // (no frames: a minimized window)
+    if (!holdsFrames() || async_.size() >= kMostHeld) sendAsync();
     return a.ticket;
+}
+
+void VulkanContext::sendAsync() {
+    for (size_t i = 0; i < async_.size();) {
+        AsyncSubmit& a = async_[i];
+        if (a.sent) {
+            ++i;
+            continue;
+        }
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &a.cmd;
+        std::unique_lock queueLock(queueMutex_);
+        const VkResult r = vkQueueSubmit(queue_, 1, &si, a.fence);
+        queueLock.unlock();
+        if (r != VK_SUCCESS) {  // (its fence is never signaled: the ticket counts as finished)
+            logError("Vulkan: one-off submit failed: {}", resultName(r));
+            checkLost(r, "a background submit");
+            retire(i);
+            continue;
+        }
+        a.sent = true;
+        ++i;
+    }
 }
 
 void VulkanContext::retire(size_t index) {
@@ -1502,6 +1522,11 @@ bool VulkanContext::finished(uint64_t ticket) {
     // older tickets finish first (one queue): retire every one that is done
     bool done = true;
     for (size_t i = 0; i < async_.size();) {
+        if (!async_[i].sent) {  // held until the next frame
+            if (async_[i].ticket == ticket) done = false;
+            ++i;
+            continue;
+        }
         const VkResult r = vkGetFenceStatus(device_, async_[i].fence);
         if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) {
             checkLost(r, "a background submit");
@@ -1515,6 +1540,7 @@ bool VulkanContext::finished(uint64_t ticket) {
 }
 
 void VulkanContext::wait(uint64_t ticket) {
+    sendAsync();
     for (size_t i = 0; i < async_.size(); ++i)
         if (async_[i].ticket == ticket) {
             checkLost(vkWaitForFences(device_, 1, &async_[i].fence, VK_TRUE, UINT64_MAX), "waiting for a background submit");

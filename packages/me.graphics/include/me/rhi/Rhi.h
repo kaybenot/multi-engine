@@ -918,7 +918,8 @@ public:
     // Records commands into a one-off list and submits it without waiting: a ticket to ask about with
     // finished() (debugging tools that must not freeze the editor: Frame Debugger replays, pixel
     // history, readbacks). Not for frame work. Objects the list uses stay alive until it finished
-    // (deferred destruction after it is safe: a later frame's fence covers it). Backends without it
+    // (deferred destruction after it is safe: a later frame's fence covers it). A window that holds its
+    // frames back (AppWindow::holdSubmits) sends it with the next frame, or once wait() is called. Backends without it
     // run the list right away and return 0 (always finished).
     virtual uint64_t submitAsync(const std::function<void(CommandList&)>& record) {
         immediate(record);

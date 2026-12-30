@@ -352,11 +352,14 @@ private:
         uint64_t ticket = 0;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
+        bool sent = false;  // false: held until the next frame is sent
     };
     std::vector<AsyncSubmit> async_;
     std::vector<VkFence> freeFences_;
     uint64_t nextTicket_ = 1;
     void retire(size_t index);
+    bool holdsFrames() const { return holdSubmits_ && !generator_ && !offscreen_; }
+    void sendAsync();  // to the GPU with every list still held
     // A result that may be VK_ERROR_DEVICE_LOST: reported once (rhi::diagnostics, VK_EXT_device_fault).
     void checkLost(VkResult result, const char* where);
     bool deviceFault_ = false;  // VK_EXT_device_fault is on
