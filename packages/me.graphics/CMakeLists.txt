@@ -53,6 +53,7 @@ me_add_package(
         src/Hdr.cpp
         src/FrameGeneration.cpp
         src/FrameGraphs.cpp
+        src/GpuCosts.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
         ${_vulkan_sources}
     LINK ${_vulkan_link} me_imgui SDL3::SDL3)

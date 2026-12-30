@@ -49,7 +49,7 @@ On Windows a frame is also handed to the graphics card only when the card is don
 
 **F3** in a game build opens the client's debug overlay: the game's name, where it plays, the FPS (with [frame generation](upscaling.md) the drawn and the shown ones), and what draws it ([graphics hardware](graphics-hardware.md)). Otherwise the build shows none of it; Project Settings → Player → *Name and FPS in builds* keeps the line with the name and the FPS in the corner all the time.
 
-**F3 again** adds graphs of the frames and says what the frame rate is limited by. A third press hides everything. In the editor: Play Settings → *Frame time graphs (Game view)*; the frames are then the editor's.
+**F3 again** adds graphs of the frames and says what the frame rate is limited by, and **a third press** [what every effect takes on the graphics card](#what-every-effect-takes-on-the-graphics-card). A fourth press hides everything. In the editor: Play Settings → *Frame time graphs (Game view)* and *Cost of every effect on the GPU (Game view)*; the graphs' frames are then the editor's.
 
 | Graph | What it shows |
 |---|---|
@@ -62,9 +62,28 @@ Why a card that takes 16.6 ms does not always make 60 FPS: *GPU frame* counts th
 
 More metrics for recordings and `--benchmark`: `Stat.TimeStep`, `Stat.MotionError`, *GPU queue* (from sending a frame to the card's first work on it), *Camera turn (degrees)* and *Camera move (m)*, the camera's movement in each frame.
 
-The first line of the graphs says how much a frame's length differs from the one before, and the same for the time between two *presents*, when a picture is handed to the display (`Stat.PresentInterval`). Even frames with uneven presents mean that the pictures come in pairs: the FPS are high and the game still does not look smooth. When the display really shows a picture is not measured; [PresentMon](https://github.com/GameTechDev/PresentMon) can tell on Windows.
+The lines over the graphs, with the numbers of the last second (the corner has the same ones):
 
-The GPU time there is an average over the last second. With V-Sync or another frame limit it can be higher than without one, at the same FPS: a graphics card with time to spare lowers its clocks, and the same work takes longer. Compare GPU times with V-Sync off and no frame rate limit.
+- **The last second**: FPS, how much a frame's length differs from the one before (*neighbours differ*), and the same for the time between two *presents*, when a picture is handed to the display (`Stat.PresentInterval`). Even frames with uneven presents mean that the pictures come in pairs: the FPS are high and the game still does not look smooth. When the display really shows a picture is not measured; [PresentMon](https://github.com/GameTechDev/PresentMon) can tell on Windows.
+- **Limit**: what keeps the frame rate from being higher, and *input to picture*, the input delay described above. A game can feel slow at 100 FPS because of it, and no graph of frame times shows that.
+- **The camera stood still in N of M frames**, only when it does: the camera moves less often than the game draws, for example because it is moved in the server's ticks. The graphs are even and the FPS high, and the game still looks like one with a low frame rate. Move the camera in the client's `OnTick`, which runs every frame ([input and cameras](input-and-cameras.md)).
+- **The last N s**: the 1% low and the longest frame of the frames in the first graph.
+- **Red, the slowest 1%**: by how much those frames are longer than the others, and which part of the frame that is.
+
+### What every effect takes on the graphics card
+
+The third press of **F3** lists the stages of the picture in the order they are drawn, with the effects in each: the average of the last second in milliseconds per frame, and the longest time in it. The lines add up to the whole frame of the graph *GPU*:
+
+- A pass counts from the end of the pass before it to its own end, with what the card had to wait for before it. Nothing is counted twice when the card works on two passes at once.
+- **Shadows** are apart into the sun's cascades and the lamps' shadows. Other cameras (render textures, mirrors, reflection probes) have a line each.
+- **Outside the passes**: copies and the game's UI drawn into textures. **UI on the screen**: the game's UI and this overlay itself.
+- Uploads of meshes and textures while the game loads something run beside the frames and are part of the idle time.
+- What a surface's shader works out while it draws is in *Surfaces and their light*: the light of lamps, reading shadows, light probes and lightmaps. The card cannot time these apart. To see what one of them takes, turn it off and compare.
+- Effects under 0.04 ms are left out; their stage still counts them.
+
+Measuring this costs next to nothing, and only while the list is shown. The same numbers are columns of `--benchmark` files (`GPU: Game / Post-processing / Bloom`), and code can read them with `Performance.Find` while the list is shown or a benchmark runs. On WebGPU the parts are measured only where the browser allows it, without the whole frame.
+
+With V-Sync or another frame limit all of these times can be higher than without one, at the same FPS: a graphics card with time to spare lowers its clocks, and the same work takes longer. Compare times of the card with V-Sync off and no frame rate limit.
 
 Your own zones: `using (Profiler.Zone("AI: paths")) { ... }` in C# (`.Arg(text)` / `.Arg(number)` adds a value), `ME_PROFILE_SCOPE("Name")` in C++. A metric of your own goes everywhere at once: `Performance.Metric("AI", Unit.Milliseconds)` is a zone in recordings, a counter in the Modules view, a value in the statistics and a series a `Chart` can bind to by name.
 
