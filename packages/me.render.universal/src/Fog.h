@@ -99,6 +99,8 @@ private:
             float color[3];  // without pre-exposure, times its strength in the fog
             float cosOuter;
             uint32_t frame;
+            LightType type;
+            bool here = false;  // (while the lights of two frames are compared)
         };
         std::unordered_map<uint64_t, Light> lights;
     };
@@ -134,6 +136,7 @@ private:
     Volume3D dummy_;
     std::unordered_map<uint32_t, TargetState> targets_;
     FrameResources frames_[rhi::Device::kFramesInFlight];
+    std::vector<TargetState::Light> lightsGone_;  // of this view: there in the last frame, not in this one
     std::vector<FogVolumeGpu> lightsBefore_;  // of this view, one per light (empty: none has changed)
     float frameData_[16] = {};
     RGTexture frameVolume_;

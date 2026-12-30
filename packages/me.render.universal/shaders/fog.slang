@@ -285,7 +285,8 @@ struct FogChange
     float3 light;    // how many times as much light there is now, all lights together
     float3 with;     // where the light of the moving lights was in the last frame: the place that keeps its distance to them
     float3 there;    // and how many times as much light there is now as was there
-    float share;     // how much of the light in the cell is theirs at most (0: none has moved)
+    float moving;    // what they bring here at most (0: none has moved)
+    float all;       // and that with the light here of all that stands still
 };
 
 // Light scattered by a unit of fog at a place towards the camera, per unit of
@@ -388,14 +389,15 @@ float3 fogLight(FogPlace place, FogPlace middle, float width, out float3 most, o
     change.light = 1;
     change.with = center;
     change.there = 1;
-    change.share = 0;
+    change.moving = change.all = 0;
     if (any(now != before))
         change.light = (rest + now * scale + 1e-9) / (rest + before * scale + 1e-9);
     if (with.w > 0.0)
     {
         change.with = with.xyz / with.w;
         change.there = (rest + now * scale + 1e-9) / (rest + beside * scale + 1e-9);
-        change.share = meLuminance(mostMoving * scale) / max(meLuminance(rest + mostMoving * scale), 1e-9);
+        change.moving = meLuminance(mostMoving * scale);
+        change.all = meLuminance(rest + mostMoving * scale);
     }
     // (more by what differs between the places of a cell in one frame and the next)
     most = sun * 1.1 + air * 1.5 + mostLocal * (2.0 * ME_FOG_PI * fog.mult.y);
@@ -486,12 +488,17 @@ void csInject(uint3 id : SV_DispatchThreadID)
         {
             h.rgb *= change.light;  // (little is left of it where there was almost none)
             weight *= fogKept(change.light);
-            if (change.share > 0.0)
+            if (change.moving > 0.0)
             {
-                const float known = fogHistory(change.with, moved) ? change.share * fogKept(change.there) : 0.0;
+                // How much of the light is theirs, at most. What there is beyond that where they were is the light of others, and that has not
+                // come along: a torch turns with the camera, but the beam in the window it passed stays where it is.
+                const bool seen = fogHistory(change.with, moved);
                 moved.rgb *= change.there;
-                const float sum = weight * (1.0 - change.share) + known;
-                h = (h * (weight * (1.0 - change.share)) + moved * known) / max(sum, 1e-6);
+                const float held = meLuminance(moved.rgb * extinction / max(scattering * moved.a, 1e-12));
+                const float share = change.moving / max(max(change.all, held), 1e-9);
+                const float known = seen ? share * fogKept(change.there) : 0.0;
+                const float sum = weight * (1.0 - share) + known;
+                h = (h * (weight * (1.0 - share)) + moved * known) / max(sum, 1e-6);
                 weight = sum;
             }
             h.rgb = min(h.rgb, most * h.a);

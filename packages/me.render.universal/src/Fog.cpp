@@ -330,19 +330,53 @@ bool Fog::record(const Inputs& in) {
 
     // ---- lights that are not what they were in the last frame
     const uint32_t frameNumber = t.frame;
+    auto followed = [](const SceneLight* l) { return l && l->id && l->type != LightType::Directional; };
+    // Those of the last frame that are not here any more. A game may make a lamp anew instead of keeping it, even every frame: one that
+    // comes where another has gone is the same lamp. Taken for a new one, it would brighten the last frame's fog again and again.
+    lightsGone_.clear();
+    bool anyNew = false;
+    for (const SceneLight* l : in.lights) {
+        if (!followed(l)) continue;
+        const auto it = t.lights.find(l->id);
+        if (it == t.lights.end() || it->second.frame + 1 != frameNumber) anyNew = true;
+        else it->second.here = true;
+    }
+    for (auto& [id, l] : t.lights) {
+        if (anyNew && !l.here && l.frame + 1 == frameNumber) lightsGone_.push_back(l);
+        l.here = false;
+    }
+    auto replaced = [&](const TargetState::Light& now, TargetState::Light& before) {
+        constexpr float kSamePlace = 0.25f;  // m
+        size_t nearest = lightsGone_.size();
+        float least = kSamePlace * kSamePlace;
+        for (size_t i = 0; i < lightsGone_.size(); ++i) {
+            const Vec3 d = lightsGone_[i].position - now.position;
+            if (lightsGone_[i].type != now.type || dot(d, d) > least) continue;
+            least = dot(d, d);
+            nearest = i;
+        }
+        if (nearest == lightsGone_.size()) return false;
+        before = lightsGone_[nearest];
+        lightsGone_[nearest] = lightsGone_.back();
+        lightsGone_.pop_back();
+        return true;
+    };
     lightsBefore_.clear();
     bool lightsChanged = false;
     for (const SceneLight* l : in.lights) {
         FogVolumeGpu& r = lightsBefore_.emplace_back();
-        if (!l || !l->id || l->type == LightType::Directional) continue;
+        if (!followed(l)) continue;
         const Vec3 direction = normalize(l->direction);
         const float k = std::max(l->fogIntensity, 0.0f) / std::max(in.preExposure, 1e-12f);
         const TargetState::Light now{l->position, direction, {l->color[0] * l->intensity * k, l->color[1] * l->intensity * k, l->color[2] * l->intensity * k},
-                                     std::cos(std::clamp(l->outerAngle, 0.001f, 3.13f)), frameNumber};
+                                     std::cos(std::clamp(l->outerAngle, 0.001f, 3.13f)), frameNumber, l->type};
         const auto [it, added] = t.lights.try_emplace(l->id, now);
         TargetState::Light before = it->second;
-        const bool there = !added && before.frame + 1 == frameNumber;
-        if (!there) before.color[0] = before.color[1] = before.color[2] = 0.0f;
+        const bool there = (!added && before.frame + 1 == frameNumber) || replaced(now, before);
+        if (!there) {
+            before = now;
+            before.color[0] = before.color[1] = before.color[2] = 0.0f;
+        }
         it->second = now;
         const Vec3 moved = before.position - now.position, turned = before.direction - now.direction;
         const bool movedOrTurned = dot(moved, moved) > 1e-10f || dot(turned, turned) > 1e-10f;
