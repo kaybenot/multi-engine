@@ -499,16 +499,18 @@ PositionKnown ActionsClientSystem::positionAt(EntityId e, NetTime time, WorldPos
 }
 
 // Where each entity with a run of the last second is shown, at the time it is shown at: others this frame (their
-// interpolation time is already set), its own entities the previous frame (the client predicts them after the systems,
-// so their pose now is the one shown at the previous netNow()).
+// interpolation time is already set), the own character too (the client predicts it before the systems, for netNow()),
+// its other own entities the previous frame (systems and game code that move them may still run after this one, so their
+// pose now is the one shown at the previous netNow()).
 void ActionsClientSystem::recordShown(World& world) {
     const NetTime previousNow = shownNow_;
     shownNow_ = client_.netNow();
     for (const auto& [e, seen] : seen_) {
         if (seen.action == 0) continue;
-        const bool own = client_.owns(e);
+        const bool character = e == client_.predictedEntity();
+        const bool own = !character && client_.owns(e);
         if (own && previousNow == 0) continue;
-        const NetTime view = own ? previousNow : viewTime(e);
+        const NetTime view = character ? shownNow_ : own ? previousNow : viewTime(e);
         if (view - seen.end > kNetSecond) continue;
         Transform t;
         if (!client_.sampleTransform(e, t)) continue;
