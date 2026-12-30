@@ -56,7 +56,33 @@ bool startModeFromName(std::string_view name, StartMode& out);
 // like, what it waits for, and how much of a frame work cut into pieces (C#: Work.Yield) may take.
 // How the engine draws its start screen and its loading screen: the game's own pictures and colors for both.
 enum class ScreenMotion : uint8_t { Still, Zoom, Rise, Breathe };  // of the game's picture; it fades in and out with all of them
-enum class ScreenProgress : uint8_t { Bar, Edge, Off };            // a bar in the middle, a line along the lower edge, nothing
+enum class ScreenProgress : uint8_t { Bar, Edge, Off };            // a bar, a line along the lower edge, nothing
+// Sizes are those of a screen 900 pixels high and grow with it.
+struct ScreenBarLook {
+    ScreenProgress kind = ScreenProgress::Bar;
+    float y = 0.82f;                  // where the bar and its captions are, down the screen, 0..1
+    float width = 0.26f;              // a part of the screen's width (Bar)
+    float thickness = 5.0f;           // pixels
+    float rounding = 1.0f;            // of its ends, 0..1 (Bar)
+    bool ownColors = false;           // false: ScreenLook::accentColor on a faint line
+    uint32_t color = 0x2f6fed;        // 0xRRGGBB
+    uint32_t trackColor = 0x262b35;   // of the part that is still to come
+};
+// The captions of the engine's steps: the game's own words. "" = the engine's, "@key" = a text of the game's translations.
+struct ScreenCaptions {
+    std::string files, map, models, world, shaders, loading;  // loading: a wait that says nothing about itself
+    std::string firstLaunch;                                  // below the bar while the first launch prepares its shaders
+};
+struct ScreenTextLook {
+    bool steps = true;        // what loads now, above the bar
+    bool percent = false;     // and how far it is
+    bool firstLaunch = true;  // the line below the bar
+    uint64_t font = 0;        // a font asset (package me.ui); 0 = the engine's
+    float size = 18.0f;       // pixels
+    bool ownColor = false;    // false: light or dark, whatever the background needs
+    uint32_t color = 0xffffff;
+    ScreenCaptions captions;
+};
 struct ScreenLook {
     uint64_t picture = 0;                 // the game's logo or title in the middle (a texture); 0 = none
     float pictureSize = 0.5f;             // the part of the screen it fills at most, across and down, 0..1
@@ -66,8 +92,8 @@ struct ScreenLook {
     uint32_t backgroundColor = 0x0b0e14;  // 0xRRGGBB; texts and the engine's logo are light on dark colors and dark on light ones
     uint32_t accentColor = 0x2f6fed;      // of the bar and the glow
     float glow = 0.5f;                    // a light in the middle of the plain background, 0..1
-    ScreenProgress progress = ScreenProgress::Bar;
-    bool texts = true;                    // what loads now
+    ScreenBarLook bar;
+    ScreenTextLook text;
 };
 
 struct LoadingScreenSettings {

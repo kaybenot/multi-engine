@@ -2794,13 +2794,17 @@ static void testGameTypeSettings() {
     CHECK(!coopRead.player.startScreen.engineLogo && coopRead.player.startScreen.seconds == 1.0f);
     // ... with a picture or a document of the game's own, and the look it shares with the loading screen
     coop.player.startScreen = {true, 3.0f, 0.0f, 1.5f, 0x1234u, ScreenCorner::TopLeft, 0.25f};
-    coop.player.loadingScreen.look = {0xabcdu, 0.3f, ScreenMotion::Rise, 0xef01u, false, 0xf0e1d2u, 0x00ff07u, 0.0f, ScreenProgress::Edge, false};
+    coop.player.loadingScreen.look = {0xabcdu, 0.3f, ScreenMotion::Rise, 0xef01u, false, 0xf0e1d2u, 0x00ff07u, 0.0f, {ScreenProgress::Edge, 0.9f, 0.5f, 12.0f, 0.0f, true, 0x112233u, 0x445566u}, {}};
+    coop.player.loadingScreen.look.text = {false, true, false, 0x77u, 24.0f, true, 0xaabbccu, {"files", "", "", "", "@loading.shaders", "", "once"}};
     coopRead.fromJson(coop.toJson());
     CHECK(coopRead.toJson() == coop.toJson());
     CHECK(coopRead.player.startScreen.document == 0x1234u && coopRead.player.startScreen.corner == ScreenCorner::TopLeft && coopRead.player.startScreen.logoSize == 0.25f);
     CHECK(coopRead.player.loadingScreen.look.picture == 0xabcdu && coopRead.player.loadingScreen.look.backgroundColor == 0xf0e1d2u &&
           coopRead.player.loadingScreen.look.accentColor == 0x00ff07u && coopRead.player.loadingScreen.look.motion == ScreenMotion::Rise &&
-          coopRead.player.loadingScreen.look.progress == ScreenProgress::Edge);
+          coopRead.player.loadingScreen.look.bar.kind == ScreenProgress::Edge && coopRead.player.loadingScreen.look.bar.thickness == 12.0f &&
+          coopRead.player.loadingScreen.look.bar.trackColor == 0x445566u);
+    CHECK(coopRead.player.loadingScreen.look.text.font == 0x77u && coopRead.player.loadingScreen.look.text.percent && coopRead.player.loadingScreen.look.text.captions.shaders == "@loading.shaders" &&
+          coopRead.player.loadingScreen.look.text.captions.firstLaunch == "once" && coopRead.player.loadingScreen.look.text.captions.map.empty());
     // what makes no sense changes nothing, and the engine's logo stays large enough to read
     coopRead.fromJson(nlohmann::json{{"Player", {{"startScreen", {{"logoSize", 0.001}, {"corner", "middle"}, {"fadeOut", -2}}},
                                                  {"loadingScreen", {{"look", {{"backgroundColor", "red"}, {"motion", 7}, {"pictureSize", 9}}}}}}}});

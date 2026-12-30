@@ -76,10 +76,52 @@ void readNumber(const json& j, const char* key, float& value, float least, float
     if (std::isfinite(read)) value = std::clamp(read, least, most);
 }
 
+constexpr struct {
+    const char* key;
+    std::string ScreenCaptions::*text;
+} kCaptions[] = {{"files", &ScreenCaptions::files},     {"map", &ScreenCaptions::map},         {"models", &ScreenCaptions::models},
+                 {"world", &ScreenCaptions::world},     {"shaders", &ScreenCaptions::shaders}, {"loading", &ScreenCaptions::loading},
+                 {"firstLaunch", &ScreenCaptions::firstLaunch}};
+
+json barJson(const ScreenBarLook& s) {
+    return {{"kind", kProgress[static_cast<size_t>(s.kind)]}, {"y", s.y}, {"width", s.width}, {"thickness", s.thickness}, {"rounding", s.rounding},
+            {"ownColors", s.ownColors}, {"color", colorName(s.color)}, {"trackColor", colorName(s.trackColor)}};
+}
+void barFrom(const json& j, ScreenBarLook& s) {
+    if (!j.is_object()) return;
+    readName(j, "kind", kProgress, s.kind);
+    readNumber(j, "y", s.y, 0.0f, 1.0f);
+    readNumber(j, "width", s.width, 0.02f, 1.0f);
+    readNumber(j, "thickness", s.thickness, 1.0f);
+    readNumber(j, "rounding", s.rounding, 0.0f, 1.0f);
+    jsonRead(j, "ownColors", s.ownColors);
+    readColor(j, "color", s.color);
+    readColor(j, "trackColor", s.trackColor);
+}
+
+json textJson(const ScreenTextLook& s) {
+    json captions = json::object();
+    for (const auto& c : kCaptions) captions[c.key] = s.captions.*c.text;
+    return {{"steps", s.steps}, {"percent", s.percent}, {"firstLaunch", s.firstLaunch}, {"font", assetName(s.font)}, {"size", s.size},
+            {"ownColor", s.ownColor}, {"color", colorName(s.color)}, {"captions", std::move(captions)}};
+}
+void textFrom(const json& j, ScreenTextLook& s) {
+    if (!j.is_object()) return;
+    jsonRead(j, "steps", s.steps);
+    jsonRead(j, "percent", s.percent);
+    jsonRead(j, "firstLaunch", s.firstLaunch);
+    readAsset(j, "font", s.font);
+    readNumber(j, "size", s.size, 4.0f);
+    jsonRead(j, "ownColor", s.ownColor);
+    readColor(j, "color", s.color);
+    if (const auto it = j.find("captions"); it != j.end())
+        for (const auto& c : kCaptions) jsonRead(*it, c.key, s.captions.*c.text);
+}
+
 json lookJson(const ScreenLook& s) {
     return {{"picture", assetName(s.picture)}, {"pictureSize", s.pictureSize}, {"motion", kMotions[static_cast<size_t>(s.motion)]},
             {"background", assetName(s.background)}, {"backgroundDrift", s.backgroundDrift}, {"backgroundColor", colorName(s.backgroundColor)},
-            {"accentColor", colorName(s.accentColor)}, {"glow", s.glow}, {"progress", kProgress[static_cast<size_t>(s.progress)]}, {"texts", s.texts}};
+            {"accentColor", colorName(s.accentColor)}, {"glow", s.glow}, {"bar", barJson(s.bar)}, {"text", textJson(s.text)}};
 }
 void lookFrom(const json& j, ScreenLook& s) {
     if (!j.is_object()) return;
@@ -91,8 +133,8 @@ void lookFrom(const json& j, ScreenLook& s) {
     readColor(j, "backgroundColor", s.backgroundColor);
     readColor(j, "accentColor", s.accentColor);
     readNumber(j, "glow", s.glow, 0.0f, 1.0f);
-    readName(j, "progress", kProgress, s.progress);
-    jsonRead(j, "texts", s.texts);
+    if (const auto it = j.find("bar"); it != j.end()) barFrom(*it, s.bar);
+    if (const auto it = j.find("text"); it != j.end()) textFrom(*it, s.text);
 }
 
 json startScreenJson(const StartScreenSettings& s) {

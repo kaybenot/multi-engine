@@ -59,6 +59,7 @@ private:
     bool drawIcon(uint64_t& icon);                                       // Player > Icon
     bool drawLoadingScreen(LoadingScreenSettings& s);                    // Player > Loading screen
     bool drawStartScreen(StartScreenSettings& s, const ScreenLook& look);  // Player > Start screen
+    bool drawScreenBar(ScreenLook& s);                                   // ... its bar and captions
     bool drawScreenLook(ScreenLook& s);                                  // Player > Look of the start and loading screens
 
     MapsPanel& maps_;  // the Maps page

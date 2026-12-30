@@ -60,10 +60,14 @@ public:
     bool drawLoadingScreen(const render::LoadingPicture& picture) override { return loading_.draw(picture); }
     void prepareLoadingScreen(uint64_t document) override { loading_.prepare(document); }
     bool loadingText(const std::string& text, std::string& out) override {
-        const std::string* found = text.size() > 1 && text[0] == '@' ? ui::Localization::instance().find(std::string_view(text).substr(1)) : nullptr;
+        std::string_view key;
+        if (!ui::isLocalizationKey(text, &key)) return false;
+        ui::refreshLocalization();  // no UiSystem has read the string tables yet while a game starts
+        const std::string* found = ui::Localization::instance().find(key);
         if (found) out = *found;
         return found != nullptr;
     }
+    ImFont* loadingFont(uint64_t font) override { return ui::ImGuiResources::instance().font(font); }
 
 private:
     ui::UiLoadingScreens loading_;

@@ -8,6 +8,7 @@
 #include "me/runtime/LoadingScreen.h"
 
 struct ImDrawList;
+struct ImFont;
 
 namespace me::render {
 
@@ -37,14 +38,19 @@ public:
     virtual void prepareLoadingScreen(uint64_t /*document*/) {}
     // A text of the game ("@loading.city") in the player's language; false: not known here.
     virtual bool loadingText(const std::string& /*text*/, std::string& /*out*/) { return false; }
+    // A font asset for the engine's captions; null: not known here.
+    virtual ImFont* loadingFont(uint64_t /*font*/) { return nullptr; }
 };
 
 // packages: may be null. Draws nothing when LoadingScreenSettings::builtIn is off.
 void drawLoadingPicture(const PackageSet* packages, LoadingPicture picture);
 // The engine's own steps ("Models") in the system's language (English or Polish); other texts as they are.
 std::string loadingStepText(const std::string& step);
-// The same, and texts of the game ("@loading.city") as its packages translate them.
-std::string loadingStepText(const PackageSet* packages, const std::string& step);
+// The same with the game's own words for the engine's steps, and texts of the game ("@loading.city") as its packages
+// translate them.
+std::string loadingStepText(const PackageSet* packages, const std::string& step, const ScreenTextLook& look);
+// The line below the bar (`note`: the engine's, "" none) in the game's own words.
+std::string loadingNoteText(const PackageSet* packages, const std::string& note, const ScreenTextLook& look);
 // Why the first launch takes longer: the line below the bar while its shaders are prepared.
 std::string firstLaunchNote();
 bool systemPolish();

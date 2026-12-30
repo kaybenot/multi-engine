@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <type_traits>
@@ -25,6 +26,7 @@
 #include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
+#include "me/render/LoadingPicture.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -334,6 +336,90 @@ bool ProjectSettingsPanel::drawStartScreen(StartScreenSettings& s, const ScreenL
     return changed;
 }
 
+namespace {
+
+bool colorEdit(const char* label, uint32_t& value) {
+    float rgb[] = {static_cast<float>((value >> 16) & 0xFF) / 255.0f, static_cast<float>((value >> 8) & 0xFF) / 255.0f, static_cast<float>(value & 0xFF) / 255.0f};
+    if (!ImGui::ColorEdit3(label, rgb, ImGuiColorEditFlags_DisplayHex)) return false;
+    value = 0;
+    for (const float part : rgb) value = value << 8 | static_cast<uint32_t>(std::lround(std::clamp(part, 0.0f, 1.0f) * 255.0f));
+    return true;
+}
+
+bool percentSlider(const char* label, float& value, float least) {
+    float shown = value * 100.0f;
+    if (!ui::sliderFloat(label, &shown, least, 100.0f, "%.0f %%", least, 100.0f, 1.0f)) return false;
+    value = shown / 100.0f;
+    return true;
+}
+
+}  // namespace
+
+// The bar and what is written around it.
+bool ProjectSettingsPanel::drawScreenBar(ScreenLook& s) {
+    bool changed = false;
+    ScreenBarLook& b = s.bar;
+    const char* kinds[] = {tr("Bar"), tr("Along the lower edge"), tr("None")};
+    int kind = static_cast<int>(b.kind);
+    if (ImGui::Combo(tr("Progress"), &kind, kinds, 3)) {
+        b.kind = static_cast<ScreenProgress>(kind);
+        changed = true;
+    }
+    changed |= percentSlider(tr("Height on the screen"), b.y, 0.0f);
+    help(tr("Where the bar and its captions are: 0 % is the upper edge, 100 % the lower one."));
+    if (b.kind != ScreenProgress::Off) {
+        if (b.kind == ScreenProgress::Bar) changed |= percentSlider(tr("Width of the bar"), b.width, 2.0f);
+        changed |= ui::sliderFloat(tr("Thickness of the bar"), &b.thickness, 1.0f, 40.0f, "%.0f px", 1.0f, FLT_MAX, 1.0f);
+        help(tr("On a screen 900 pixels high; it grows with the screen."));
+        if (b.kind == ScreenProgress::Bar) changed |= percentSlider(tr("Round ends"), b.rounding, 0.0f);
+        changed |= ImGui::Checkbox(tr("Bar in its own colors"), &b.ownColors);
+        help(tr("Off: the bar has the accent color, on a faint line."));
+        if (b.ownColors) {
+            changed |= colorEdit(tr("Color of the bar"), b.color);
+            changed |= colorEdit(tr("Color behind the bar"), b.trackColor);
+        }
+    }
+    if (!ImGui::TreeNodeEx(tr("Captions"), ImGuiTreeNodeFlags_DefaultOpen)) return changed;
+    ScreenTextLook& t = s.text;
+    changed |= ImGui::Checkbox(tr("Say what loads"), &t.steps);
+    changed |= ImGui::Checkbox(tr("Percent"), &t.percent);
+    changed |= ImGui::Checkbox(tr("Explain the first launch"), &t.firstLaunch);
+    help(tr("The line below the bar while the first launch prepares its shaders, which takes longer than any launch after it."));
+    if (t.steps || t.percent || t.firstLaunch) {
+        changed |= assets_.field("captionFont", t.font, 1u << static_cast<uint32_t>(AssetType::Font));
+        ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+        ImGui::TextUnformatted(tr("Font"));
+        help(tr("None: the engine's font. Needs the package UI (me.ui)."));
+        changed |= ui::sliderFloat(tr("Text size"), &t.size, 8.0f, 60.0f, "%.0f px", 4.0f, FLT_MAX, 1.0f);
+        help(tr("On a screen 900 pixels high; it grows with the screen."));
+        changed |= ImGui::Checkbox(tr("Text in its own color"), &t.ownColor);
+        if (t.ownColor) changed |= colorEdit(tr("Text color"), t.color);
+        ImGui::TextDisabled("%s", tr("Your own words (empty: the engine's, @key: a text of your translations)"));
+        const auto words = [&](const char* id, const char* label, const char* engine, std::string& text) {
+            ImGui::PushID(id);
+            char buffer[256];
+            std::snprintf(buffer, sizeof(buffer), "%s", text.c_str());
+            if (ImGui::InputTextWithHint(label, render::loadingStepText(engine).c_str(), buffer, sizeof(buffer))) {
+                text = buffer;
+                changed = true;
+            }
+            ImGui::PopID();
+        };
+        ScreenCaptions& c = t.captions;
+        if (t.steps) {
+            words("files", tr("Map files"), "Map files", c.files);
+            words("map", tr("Map"), "Map", c.map);
+            words("models", tr("Models"), "Models", c.models);
+            words("world", tr("World"), "World", c.world);
+            words("shaders", tr("Shaders"), "Shaders", c.shaders);
+            words("loading", tr("Anything else"), "Loading", c.loading);
+        }
+        if (t.firstLaunch) words("firstLaunch", tr("First launch"), render::firstLaunchNote().c_str(), c.firstLaunch);
+    }
+    ImGui::TreePop();
+    return changed;
+}
+
 bool ProjectSettingsPanel::drawScreenLook(ScreenLook& s) {
     bool changed = false;
     const auto texture = [&](const char* id, uint64_t& value, const char* label) {
@@ -341,19 +427,8 @@ bool ProjectSettingsPanel::drawScreenLook(ScreenLook& s) {
         ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
         ImGui::TextUnformatted(label);
     };
-    const auto percent = [&](const char* label, float& value, float least) {
-        float shown = value * 100.0f;
-        if (!ui::sliderFloat(label, &shown, least, 100.0f, "%.0f %%", least, 100.0f, 1.0f)) return;
-        value = shown / 100.0f;
-        changed = true;
-    };
-    const auto color = [&](const char* label, uint32_t& value) {
-        float rgb[] = {static_cast<float>((value >> 16) & 0xFF) / 255.0f, static_cast<float>((value >> 8) & 0xFF) / 255.0f, static_cast<float>(value & 0xFF) / 255.0f};
-        if (!ImGui::ColorEdit3(label, rgb, ImGuiColorEditFlags_DisplayHex)) return;
-        value = 0;
-        for (const float part : rgb) value = value << 8 | static_cast<uint32_t>(std::lround(std::clamp(part, 0.0f, 1.0f) * 255.0f));
-        changed = true;
-    };
+    const auto percent = [&](const char* label, float& value, float least) { changed |= percentSlider(label, value, least); };
+    const auto color = [&](const char* label, uint32_t& value) { changed |= colorEdit(label, value); };
     const auto choice = [&](const char* label, auto& value, std::initializer_list<const char*> names) {
         int index = static_cast<int>(value);
         if (!ImGui::Combo(label, &index, names.begin(), static_cast<int>(names.size()))) return;
@@ -375,8 +450,7 @@ bool ProjectSettingsPanel::drawScreenLook(ScreenLook& s) {
     help(tr("Texts and the engine's logo are light on a dark color and dark on a light one."));
     color(tr("Accent color"), s.accentColor);
     if (!s.background) percent(tr("Glow"), s.glow, 0.0f);
-    choice(tr("Progress"), s.progress, {tr("Bar"), tr("Along the lower edge"), tr("None")});
-    changed |= ImGui::Checkbox(tr("Say what loads"), &s.texts);
+    changed |= drawScreenBar(s);
     return changed;
 }
 

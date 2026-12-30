@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <map>
 #include <numbers>
 
@@ -154,34 +155,39 @@ void drawScreenPicture(const ScreenArea& a, const ScreenLook& look, double time,
 }
 
 void drawScreenBar(const ScreenArea& a, const ScreenLook& look, const ScreenBar& bar) {
-    const bool light = lightBackground(look), edge = look.progress == ScreenProgress::Edge;
-    const uint32_t ink = light ? 0x12151c : 0xffffff;
-    const float unit = a.height / 900.0f;  // sizes are those of a window 900 high
-    const float cx = a.x + a.width * 0.5f, y = a.y + a.height * (edge ? 0.92f : bar.y);
-    ImFont* font = ImGui::GetFont();
-    const float size = std::max(18.0f * unit, a.preview ? 5.0f : 13.0f);  // (a small window: still to be read)
-    const auto text = [&](const std::string& t, float top, float strength) {
-        if (t.empty()) return;
-        const ImVec2 box = font->CalcTextSizeA(size, a.width * 0.9f, a.width * 0.9f, t.c_str());
-        a.draw->AddText(font, size, ImVec2(std::floor(cx - box.x * 0.5f), std::floor(top)), screenColor(mix(look.backgroundColor, ink, strength), 1.0f), t.c_str(),
-                        nullptr, a.width * 0.9f);
-    };
-    if (look.progress != ScreenProgress::Off) {
-        const float h = std::max((edge ? 4.0f : 5.0f) * unit, edge ? 1.5f : 2.0f), w = edge ? a.width : std::min(420.0f * unit, a.width * 0.6f), round = edge ? 0.0f : h * 0.5f;
-        const ImVec2 from(cx - w * 0.5f, edge ? a.y + a.height - h : y), to(cx + w * 0.5f, from.y + h);
-        a.draw->AddRectFilled(from, to, screenColor(ink, 0.13f), round);
-        const float progress = std::clamp(bar.progress, 0.0f, 1.0f);
-        if (progress > 0.0f) a.draw->AddRectFilled(from, ImVec2(from.x + std::max(w * progress, h), to.y), screenColor(look.accentColor, 1.0f), round);
+    const ScreenBarLook& b = look.bar;
+    const ScreenTextLook& t = look.text;
+    const uint32_t ink = lightBackground(look) ? 0x12151c : 0xffffff, fill = b.ownColors ? b.color : look.accentColor;
+    const float unit = a.height / 900.0f, cx = a.x + a.width * 0.5f;  // sizes are those of a screen 900 high
+    const bool edge = b.kind == ScreenProgress::Edge;
+    const float progress = std::clamp(bar.progress, 0.0f, 1.0f), thickness = b.kind == ScreenProgress::Off ? 0.0f : std::max(b.thickness * unit, a.preview ? 1.0f : 1.5f);
+    const float y = a.y + a.height * b.y;  // the upper edge of the bar: its captions keep their place when it moves to the edge
+    if (b.kind != ScreenProgress::Off) {
+        const float w = edge ? a.width : std::max(a.width * b.width, thickness), round = edge ? 0.0f : thickness * 0.5f * b.rounding;
+        const ImVec2 from(cx - w * 0.5f, edge ? a.y + a.height - thickness : y), to(cx + w * 0.5f, from.y + thickness);
+        a.draw->AddRectFilled(from, to, b.ownColors ? screenColor(b.trackColor, 1.0f) : screenColor(ink, 0.13f), round);
+        if (progress > 0.0f) a.draw->AddRectFilled(from, ImVec2(from.x + std::max(w * progress, std::min(thickness, w)), to.y), screenColor(fill, 1.0f), round);
         if (bar.busy) {
             const float at = static_cast<float>(std::fmod(bar.time * 0.6, 1.0)) * w * 1.25f - w * 0.25f, left = std::max(at, 0.0f), right = std::min(at + w * 0.25f, w);
-            const ImU32 bright = screenColor(mix(look.accentColor, ink, 0.45f), 0.8f), none = screenColor(look.accentColor, 0.0f);
+            const ImU32 bright = screenColor(mix(fill, ink, 0.45f), 0.8f), none = screenColor(fill, 0.0f);
             const float middle = std::clamp(at + w * 0.125f, left, right);
             a.draw->AddRectFilledMultiColor(ImVec2(from.x + left, from.y), ImVec2(from.x + middle, to.y), none, bright, bright, none);
             a.draw->AddRectFilledMultiColor(ImVec2(from.x + middle, from.y), ImVec2(from.x + right, to.y), bright, none, none, bright);
         }
     }
-    if (look.texts) text(bar.step, y - size * 1.75f, 0.68f);
-    text(bar.note, y + size * 1.1f, 0.5f);
+    ImFont* font = bar.font ? bar.font : ImGui::GetFont();
+    const float size = std::max(t.size * unit, a.preview ? 5.0f : std::min(t.size, 13.0f)), wrap = a.width * 0.9f;  // (a small window: still to be read)
+    // strength: how far from the background's color; above: the text ends at `top` instead of beginning there
+    const auto text = [&](const std::string& s, float top, float strength, bool above) {
+        if (s.empty()) return;
+        const ImVec2 box = font->CalcTextSizeA(size, wrap, wrap, s.c_str());
+        a.draw->AddText(font, size, ImVec2(std::floor(cx - box.x * 0.5f), std::floor(above ? top - box.y : top)),
+                        screenColor(mix(look.backgroundColor, t.ownColor ? t.color : ink, t.ownColor ? std::min(strength + 0.32f, 1.0f) : strength), 1.0f), s.c_str(), nullptr, wrap);
+    };
+    std::string step = t.steps ? bar.step : std::string();
+    if (t.percent && !bar.busy) step += std::format("{}{:.0f}%", step.empty() ? "" : "  ", std::floor(progress * 100.0f));
+    text(step, y - size * 0.6f, 0.68f, true);
+    if (t.firstLaunch) text(bar.note, y + (edge ? 0.0f : thickness) + size * 0.8f, 0.5f, false);
 }
 
 }  // namespace me::render

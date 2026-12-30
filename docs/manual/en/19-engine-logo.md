@@ -20,7 +20,9 @@ The start screen can be yours. Project Settings → Player → **Look of the sta
 | **Background picture** | covers the whole screen and comes slowly closer (*Comes slowly closer*) |
 | **Background color** | without a picture, and where the picture gets darker towards the bar. Texts and the engine's logo are dark on a light color |
 | **Accent color**, **Glow** | the bar, and the light in the middle of a plain background |
-| **Progress**, **Say what loads** | a bar, a line along the lower edge or nothing; the text over it |
+| **Progress** | a bar, a line along the lower edge or nothing. Its height on the screen, width, thickness, round ends and colors are yours too |
+| **Captions** | what loads now, a percentage and the line that explains the first launch, each on or off, with your font, size and color |
+| **Your own words** | your text for each of the engine's steps: "Lighting the lanterns" instead of "Shaders". Empty: the engine's, in English or Polish. `@loading.shaders` is a text of your [translations](package:me.ui) |
 
 The engine's [loading screen](loading-screens.md) has the same look, so the game shows one style from its start to its last map.
 
@@ -33,6 +35,8 @@ Project Settings → Player → **Start screen**:
 | **Engine's logo**, **Size of the engine's logo** | its corner, and its width as a part of the screen's (16 %, at least 10 %). Only with a picture or a document of yours |
 | **Shown for at least** | 2 s by default, 1 s or more. Loading counts, so a game that takes longer starts no later |
 | **Fade in**, **Fade out** | how softly it comes and goes |
+
+Sizes are those of a screen 900 pixels high and grow with it. A font and `@keys` need the package [me.ui](package:me.ui).
 
 If your picture is missing or takes too long to load, the engine's logo is shown in the middle, and the log says so.
 

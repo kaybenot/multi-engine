@@ -6,7 +6,7 @@ The very first screen of a built game is the [start screen](engine-logo.md): you
 
 ## Your picture and colors
 
-Without any document, Project Settings → Player → **Look of the start and loading screens** gives the engine's screen your picture, background and colors, with a preview. The [start screen](engine-logo.md#with-your-own-picture) has the same look.
+Without any document, Project Settings → Player → **Look of the start and loading screens** gives the engine's screen your picture, background and colors, your own bar and captions, with a preview. The [start screen](engine-logo.md#with-your-own-picture) has the same look.
 
 ## The game's own document
 
@@ -16,7 +16,8 @@ For full control, make a UI document (Project window → *Create → UI document
 |---|---|
 | `$progress` | 0 to 1, for a progress bar; it never goes back while the screen is up |
 | `$busy` | true while the current step cannot tell how long it takes: show something that moves instead of the bar |
-| `$step` | what happens now: "Models", "Shaders", or the text your code gave |
+| `$step` | what happens now: "Models", "Shaders" (or your own words for them, set in *Captions*), or the text your code gave |
+| `$note` | why the first launch takes longer, while it does; empty otherwise |
 | `$map` | the map being loaded; empty without a change of map |
 
 Your own values come from [LoadingScreen.SetVar](api:LoadingScreen.SetVar): `LoadingScreen.SetVar("tip", "Rain hides your steps.")` is `$tip` in the document. The package [me.ui](package:me.ui) has a sample to start from (*Loading Screen*).

@@ -179,8 +179,8 @@ void StartScreen::draw(const Picture& p) {
             LoadingPicture picture;
             picture.screen = screen_;
             picture.document = settings_.document;
-            picture.step = loadingStepText(p.packages, screen_->step());
-            picture.note = p.note;
+            picture.step = loadingStepText(p.packages, screen_->step(), look.text);
+            picture.note = loadingNoteText(p.packages, p.note, look.text);
             picture.draw = p.draw;
             picture.x = p.x, picture.y = p.y, picture.width = p.width, picture.height = p.height;
             picture.renderer = p.renderer;
@@ -219,12 +219,13 @@ void StartScreen::draw(const Picture& p) {
 
     // what loads meanwhile: a map, the shaders of the first launch. The game's document shows that itself
     if (middle_ == Middle::Document) return;
-    const std::string step = leaving ? std::string() : loadingStepText(p.packages, screen_->step());
+    const std::string step = leaving ? std::string() : loadingStepText(p.packages, screen_->step(), look.text);
     bar_ = std::clamp(bar_ + (step.empty() ? -dt_ : dt_) / 0.3f, 0.0f, 1.0f);
     if (!step.empty()) step_ = step;
     if (bar_ <= 0.0f || step_.empty()) return;
     first = p.draw->VtxBuffer.Size;
-    drawScreenBar(area, look, {step_, p.note, screen_->easedProgress(), screen_->busy() && !step.empty(), screen_->time()});
+    drawScreenBar(area, look, {step_, loadingNoteText(p.packages, p.note, look.text), screen_->easedProgress(), screen_->busy() && !step.empty(), screen_->time(),
+                                 captionFont(p.packages, look.text)});
     fadeDrawn(*p.draw, first, smoothStep(bar_) * content);
 }
 

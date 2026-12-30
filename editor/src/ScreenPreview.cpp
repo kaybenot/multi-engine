@@ -99,7 +99,7 @@ void ScreenPreview::draw(const PlayerSettings& settings, float width, const Pack
         picture.preview = true;
         render::drawLoadingPicture(&packages, picture);
     }
-    if (start_.shown()) start_.draw({draw, at.x, at.y, size.x, size.y, &packages, {}, &renderer, kPlace - 1, true});
+    if (start_.shown()) start_.draw({draw, at.x, at.y, size.x, size.y, &packages, render::firstLaunchNote(), &renderer, kPlace - 1, true});
     screen_.drawn();
     draw->PopClipRect();
 }

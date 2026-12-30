@@ -30,6 +30,7 @@ Added on 2026-12-30: a start screen that shows only the engine's logo says nothi
 - **Movement is small and never waits for anything**: parts of the logo arrive one after another (0.8 s), pictures come a little closer, the bar runs after the real progress instead of jumping. All of it eases in and out.
 - **The game's picture may be late** (it is a texture like any other): the plain background is up until it is there, three seconds at most, and the time on the screen counts from the picture. A missing one gives way to the engine's logo, with a line in the log.
 - **Text on any background picture** can be read because the background color comes up from the edge where the text is.
+- **The bar and its captions are the game's too**: place, size, colors, font, and words for each of the engine's steps, because "Shaders" says little to a player. A document gets the same words in `$step` and `$note`. The font comes from me.ui through `LoadingScreenHooks`, so the renderer still knows no fonts but its own.
 - **The preview** in Project Settings runs the same code with a loading that is only played.
 
-Left out: a choice of fonts and texts for the engine's screen (a document does that), and a sequence of several logos, which a document's timeline does too.
+Left out: a sequence of several logos, which a document's timeline does.

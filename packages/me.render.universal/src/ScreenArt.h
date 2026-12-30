@@ -9,6 +9,10 @@
 
 #include "me/runtime/ProjectSettings.h"
 
+namespace me {
+class PackageSet;
+}
+
 namespace me::render {
 
 class SceneRenderer;
@@ -40,8 +44,10 @@ struct ScreenBar {
     float progress = 0.0f;    // 0..1
     bool busy = false;        // nobody knows how long: a light runs along the bar
     double time = 0.0;
-    float y = 0.82f;          // a part of the height
+    ImFont* font = nullptr;   // of the texts; null: the UI's
 };
+// The font asset the game chose for them; null: none, or no package knows it.
+ImFont* captionFont(const PackageSet* packages, const ScreenTextLook& look);
 void drawScreenBar(const ScreenArea& area, const ScreenLook& look, const ScreenBar& bar);
 
 }  // namespace me::render

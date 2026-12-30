@@ -62,6 +62,7 @@
 #include "me/render/ClientFrame.h"
 #include "me/render/GameFrame.h"
 #include "me/render/GameWarmup.h"
+#include "me/render/LoadingPicture.h"
 #include "me/render/StartScreen.h"
 #include "me/runtime/LoadingScreen.h"
 #include "me/rendering/TextureStreaming.h"
@@ -4385,6 +4386,15 @@ static void testStartScreen() {
             for (int i = 0; i < 20; ++i) frame(start, s, 0);
             CHECK(!start.shown() && !s.shown());
         }
+    }
+    {  // the game's own words for the engine's steps; its own steps stay as they are
+        ScreenTextLook look;
+        CHECK(loadingStepText(nullptr, "Shaders", look) == loadingStepText("Shaders") && loadingNoteText(nullptr, firstLaunchNote(), look) == firstLaunchNote());
+        look.captions.shaders = "Lighting the lanterns";
+        look.captions.firstLaunch = "Only once";
+        CHECK(loadingStepText(nullptr, "Shaders", look) == "Lighting the lanterns" && loadingStepText(nullptr, "Preparing shaders", look) == "Lighting the lanterns");
+        CHECK(loadingStepText(nullptr, "Models", look) == loadingStepText("Models") && loadingStepText(nullptr, "The city", look) == "The city");
+        CHECK(loadingNoteText(nullptr, firstLaunchNote(), look) == "Only once" && loadingNoteText(nullptr, "", look).empty());
     }
     {  // the game's picture is missing: the engine's logo takes its place and is seen in full for a second at least
         LoadingScreen s;

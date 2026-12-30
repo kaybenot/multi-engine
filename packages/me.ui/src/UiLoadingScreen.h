@@ -2,7 +2,8 @@
 // The game's own loading screen (docs/design/loading-screens.md): a .meui document over the picture, drawn by the process
 // and not by a client's world, which ends when a menu becomes a game. The documents live in a small world of their own.
 //
-// The document reads variables: $progress (0..1), $busy (nobody knows how long), $step (what happens now), $map (the map
+// The document reads variables: $progress (0..1), $busy (nobody knows how long), $step (what happens now), $note (why the first
+// launch takes longer, "" otherwise), $map (the map
 // being loaded, "" for none), and what game code set (LoadingScreen.SetVar). Its show and hide animations play; its buttons
 // do nothing.
 #include <map>

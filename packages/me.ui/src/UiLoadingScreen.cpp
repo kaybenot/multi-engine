@@ -66,6 +66,7 @@ bool UiLoadingScreens::draw(const render::LoadingPicture& picture) {
     set("progress", Value::num(screen.progress()));
     set("busy", Value::num(screen.busy() ? 1.0 : 0.0));
     set("step", Value::str(picture.step));
+    set("note", Value::str(picture.note));
     set("map", Value::str(screen.map()));
 
     render::ViewOverlay view;
