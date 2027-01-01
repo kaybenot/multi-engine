@@ -4,6 +4,10 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.3] - 2027-01-01
+
+- Games start from any folder, and say why when they cannot start (#292)
+
 ## [0.11.2] - 2026-12-30
 
 - Walking is smooth on Windows: uploads no longer make pictures reach the display in pairs (#289)
