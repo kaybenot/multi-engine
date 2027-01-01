@@ -4,6 +4,11 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.4] - 2027-01-01
+
+- Parked vehicles and other resting objects no longer load the network and the processor (#294)
+- Things moved by the server stay smooth after a hitch (#296)
+
 ## [0.11.3] - 2027-01-01
 
 - Games start from any folder, and say why when they cannot start (#292)
