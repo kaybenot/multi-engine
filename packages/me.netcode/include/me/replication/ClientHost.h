@@ -632,6 +632,19 @@ private:
     void notePredictionJump(ClientPredicted& p, std::span<const uint8_t> before, std::span<const uint8_t> after);
     void addPredictionOffset(ClientPredicted& p, Vec3 jump);
     void decayPredictionOffsets(float dt);
+
+    // ---- the server's clock, held back when it ran ahead of the ticks that come (last: no other member moves)
+    struct ClockPace {
+        Tick seen = 0;         // the newest tick counted
+        int ticks = 0;         // what came in the running second
+        double time = 0.0;
+        double lead = 1e9;     // ticks: how far ahead the clock was at the tick that came best
+        double beyond = -1e9;  // ticks: the farthest the interpolation looked past the newest tick
+        double excess = 0.0;   // ticks still to lose
+    };
+    ClockPace clockPace_;
+    void noteServerTick();
+    void holdServerClock(float dt);
 };
 
 }  // namespace me
