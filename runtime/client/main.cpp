@@ -290,6 +290,39 @@ void applyDisplay(render::AppWindow& app) {
 
 }  // namespace
 
+namespace {
+
+// What a player sees when the game cannot start or stops with an error: the reason, and the log to send to the developers.
+struct FailureReport {
+    std::filesystem::path log;
+    std::string title = "Game";
+    bool dialogs = true;  // off with --background
+};
+FailureReport g_failure;
+
+std::string utf8(const std::filesystem::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+void reportFailure(const std::string& what, const std::string& why) {
+    logError("{}: {}", what, why);
+    if (!g_failure.dialogs) return;
+    std::string text = g_failure.title + ": " + what + ".\n\n" + why;
+#ifndef __EMSCRIPTEN__
+    if (!g_failure.log.empty()) text += "\n\nThe log has the details. Please send it to the developers of the game:\n" + utf8(g_failure.log);
+#endif
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_failure.title.c_str(), text.c_str(), nullptr);
+}
+
+// What the game runs on: the first thing to know about a log from a player's computer.
+void logComputer() {
+    logInfo("computer: {}, {} ({} logical cores, {} MB of memory{})", SDL_GetPlatform(), sizeof(void*) == 8 ? "64-bit" : "32-bit", SDL_GetNumLogicalCPUCores(),
+            SDL_GetSystemRAM(), SDL_HasAVX2() ? ", AVX2" : "");
+}
+
+}  // namespace
+
 // The client from the start to the end. A coroutine: one resumption is one frame (co_await NextFrame{}), so the same
 // code runs on the desktop, which resumes it in a loop (main), and in a browser, which resumes it from its animation
 // frames (WebMain at the end of this file) because nothing there may wait or loop.
@@ -309,11 +342,11 @@ ClientRun runClient(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--log-file") == 0 && i + 1 < argc) logFileArg = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[++i])));
     }
     if (background) prepareBackgroundProcess();
+    g_failure.dialogs = !background;
     // a game client has no console: its log goes into client.log next to the game (or the temp folder when the
     // game's folder is read-only), so a player can send it when something goes wrong; --log-file: there instead.
     // Crash reports go next to the log (Crashes/): what crashed, the call stack and a minidump.
     {
-        auto utf8 = [](const std::filesystem::path& p) { const std::u8string s = p.u8string(); return std::string(s.begin(), s.end()); };
         std::error_code ec;
         std::filesystem::path logFile = logFileArg;
         if (logFile.empty() || !setLogFile(utf8(logFile).c_str())) {
@@ -323,9 +356,11 @@ ClientRun runClient(int argc, char** argv) {
                 setLogFile(utf8(logFile).c_str());
             }
         }
-        const std::filesystem::path exe = argc > 0 ? std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[0]))) : std::filesystem::path("Game");
-        installGameCrashHandler(logFile.parent_path() / "Crashes", utf8(exe.stem()), !background);
-        logInfo("{} starting in {}", utf8(exe.filename()), utf8(executableDirectory()));
+        g_failure.log = logFile;
+        g_failure.title = executableName();
+        installGameCrashHandler(logFile.parent_path() / "Crashes", g_failure.title, !background);
+        logInfo("{} starting in {}", g_failure.title, utf8(executableDirectory()));
+        logComputer();
     }
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--crash-test") == 0) {  // checks the crash report: a write through a null pointer
@@ -342,10 +377,10 @@ ClientRun runClient(int argc, char** argv) {
     }
 #endif
     if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {
-        logError("cannot start: {}", error);
-        if (!background) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
+        reportFailure("the game cannot start", error);
         co_return 1;
     }
+    g_failure.title = game.config().productName();
 
     const ProjectSettings& project = game.config().settings;
     // the editor's Profiler > Remote (Project Settings > Player > Remote profiler, or --remote-profiler)
@@ -489,8 +524,8 @@ ClientRun runClient(int argc, char** argv) {
         settings.windowMode = render::WindowMode::Windowed;
         settings.width = std::clamp(backgroundWidth, 320, 8192);
         settings.height = std::clamp(backgroundHeight, 240, 8192);
-        settings.errorDialogs = false;
     }
+    settings.errorDialogs = false;  // reportFailure shows it, with the place of the log
 #ifdef __EMSCRIPTEN__
     // the browser's WebGPU device: its promises are answered between frames (--webgpu-cpu: an adapter drawing on the
     // processor too, for tests in a headless browser)
@@ -504,15 +539,17 @@ ClientRun runClient(int argc, char** argv) {
         co_await NextFrame{};
     }
 #endif
-    if (!app.init(settings, &error)) co_return 1;  // logged and shown to the player
+    if (!app.init(settings, &error)) {
+        reportFailure("the game cannot start", error);
+        co_return 1;
+    }
     g_display.app = &app;
     app.setHdr(hdr);
     g_display.background = background;
     setDisplayBridge(&kDisplayBridge);
     render::SceneRenderer renderer;
     if (!renderer.init(app.device(), settings.shaderDirectory, &error)) {
-        logError("renderer: {}", error);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), error.c_str(), nullptr);
+        reportFailure("the game cannot start its renderer", error);
         co_return 1;
     }
     renderer.setLabel("Game");
@@ -1028,9 +1065,14 @@ ClientRun runClient(int argc, char** argv) {
 
 #ifndef __EMSCRIPTEN__
 int main(int argc, char** argv) {
-    ClientRun run = runClient(argc, argv);
-    while (!run.done()) run.resume();
-    return run.result();
+    try {
+        ClientRun run = runClient(argc, argv);
+        while (!run.done()) run.resume();
+        return run.result();
+    } catch (const std::exception& e) {
+        reportFailure("the game stopped because of an error", e.what());
+    }
+    return 1;
 }
 #else
 // A web game: the browser's .NET runtime starts first (C#: MultiEngine.Interop.WebHost.Run) and calls this with its

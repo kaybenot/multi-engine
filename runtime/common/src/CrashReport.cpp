@@ -161,8 +161,8 @@ void report(EXCEPTION_POINTERS* ep, const std::string& what) {
     // the log (client.log, the server's console): after the files, in case the crash came from inside the log
     logError("CRASH: {}. Report: {}", summary, utf8(file));
     if (g_showMessage) {
-        const std::wstring product(g_product.begin(), g_product.end());
-        const std::wstring text = product + L" crashed.\n\nPlease send these files to the developers:\n" + file.wstring() + L"\n" +
+        const std::wstring product = fs::path(std::u8string(g_product.begin(), g_product.end())).wstring();
+        const std::wstring text = product + L" crashed: " + fs::path(std::u8string(summary.begin(), summary.end())).wstring() + L"\n\nPlease send these files to the developers:\n" + file.wstring() + L"\n" +
                                   fs::path(file).replace_extension(".dmp").wstring();
         MessageBoxW(nullptr, text.c_str(), product.c_str(), MB_ICONERROR | MB_OK | MB_TOPMOST);
     }
@@ -201,10 +201,26 @@ void onSignal(int sig) {
 
 #endif
 
+// The exception std::terminate was called for, as far as it is still there.
+std::string uncaughtException() {
+    std::string what = "std::terminate (a C++ exception nobody caught)";
+    if (const std::exception_ptr error = std::current_exception()) {
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::exception& e) {
+            what += std::string(": ") + e.what();
+        } catch (...) {
+        }
+    }
+    return what;
+}
+
 void onTerminate() {
+    const std::string what = uncaughtException();
 #ifdef _WIN32
-    if (!g_crashing.exchange(true)) report(nullptr, "std::terminate (a C++ exception nobody caught)");
+    if (!g_crashing.exchange(true)) report(nullptr, what);
 #else
+    logError("CRASH: {}", what);
     onSignal(SIGABRT);
 #endif
     std::_Exit(3);

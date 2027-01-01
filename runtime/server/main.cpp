@@ -79,6 +79,15 @@
 #include "me/netcode/NetworkSettings.h"
 #include "me/scripting/ManagedModule.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <io.h>
+#include <windows.h>
+#endif
+
 using namespace me;
 
 namespace {
@@ -104,13 +113,12 @@ struct ConsoleInput {
 };
 }  // namespace
 
-int main(int argc, char** argv) {
+namespace {
+int runServer(int argc, char** argv) {
     me::profiling::setThreadName("Main");
     {
         // a crash: a report and a minidump in Crashes/ next to the server, a line on the console
-        const std::filesystem::path exe = argc > 0 ? std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[0]))) : std::filesystem::path("Server");
-        const std::u8string stem = exe.stem().u8string();
-        installGameCrashHandler(executableDirectory() / "Crashes", std::string(stem.begin(), stem.end()), false);
+        installGameCrashHandler(executableDirectory() / "Crashes", executableName(), false);
         for (int i = 1; i < argc; ++i)
             if (std::strcmp(argv[i], "--crash-test") == 0) {  // checks the crash report: a write through a null pointer
                 logInfo("--crash-test: crashing on purpose");
@@ -389,4 +397,24 @@ int main(int argc, char** argv) {
     notifyServerDestroyed(&game.packages(), server);
     logInfo("server stopped");
     return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    int result = 1;
+    try {
+        result = runServer(argc, argv);
+    } catch (const std::exception& e) {
+        logError("the server stopped because of an error: {}", e.what());
+    }
+#ifdef _WIN32
+    // started with a double click: the window would be gone before anyone read why (a window of its own, nobody's pipe)
+    if (DWORD process = 0; result != 0 && GetConsoleWindow() && _isatty(_fileno(stdin)) && GetConsoleProcessList(&process, 1) == 1) {
+        std::printf("\nThe server did not start or stopped with an error (see above). Press Enter to close this window.\n");
+        std::fflush(stdout);
+        std::cin.clear();
+        for (std::string line; std::getline(std::cin, line);) break;
+    }
+#endif
+    return result;
 }

@@ -1,0 +1,32 @@
+# A game in a player's folder: names with letters of several alphabets, as user names and download folders have them. On
+# Windows such a path cannot be written in the system's code page (runtime/common/Game.manifest): the client then ended
+# without a word. The folder has no game.json, so a start that works ends with an error that names it.
+#   cmake -DPROGRAMS=<executables> -DBIN_DIR=<their folder> -DWORK_DIR=<folder> -P game_start_tests.cmake
+file(REMOVE_RECURSE "${WORK_DIR}")
+set(game "${WORK_DIR}/Łukasz игра 遊戯")
+file(MAKE_DIRECTORY "${game}")
+file(GLOB libraries "${BIN_DIR}/me.*.dll" "${BIN_DIR}/SDL3*.dll" "${BIN_DIR}/imgui*.dll" "${BIN_DIR}/libme.*" "${BIN_DIR}/libSDL3*" "${BIN_DIR}/libimgui*")
+list(FILTER libraries EXCLUDE REGEX "\\.editor\\.|me\\.editor")
+foreach(file IN LISTS libraries PROGRAMS)
+    get_filename_component(name "${file}" NAME)
+    get_filename_component(real "${file}" REALPATH)
+    file(CREATE_LINK "${real}" "${game}/${name}" COPY_ON_ERROR)
+endforeach()
+foreach(program IN LISTS PROGRAMS)
+    get_filename_component(name "${program}" NAME)
+    file(REMOVE "${game}/client.log")
+    set(arguments "")
+    if(name MATCHES "Client")
+        set(arguments --background)  # no message box
+    endif()
+    execute_process(COMMAND "${game}/${name}" ${arguments} RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE out TIMEOUT 60)
+    if(EXISTS "${game}/client.log")
+        file(READ "${game}/client.log" log)
+        string(APPEND out "\nclient.log:\n${log}")
+    elseif(name MATCHES "Client")
+        message(FATAL_ERROR "${name}: no client.log (${result})\n${out}")
+    endif()
+    if(result EQUAL 0 OR NOT out MATCHES "cannot start: [^\n]*Łukasz игра 遊戯[^\n]*game\\.json")
+        message(FATAL_ERROR "${name}: ended with ${result} and did not say that game.json is missing:\n${out}")
+    endif()
+endforeach()

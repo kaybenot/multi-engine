@@ -529,7 +529,8 @@ void* PackageCatalog::loadLibrary(const PackageManifest& m, const std::string& b
         return nullptr;
     }
     Library lib;
-    lib.file = file.string();
+    const std::u8string path = file.u8string();  // string() throws on Windows when a folder's name is not in the system's code page
+    lib.file.assign(path.begin(), path.end());
     lib.handle = handle;
     libraries_.emplace_back(base, lib);
     return handle;

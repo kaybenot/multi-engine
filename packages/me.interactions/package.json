@@ -23,6 +23,9 @@
     "runtime",
     "editor"
   ],
+  "libraries": [
+    "me.actions"
+  ],
   "managed": [
     "MultiEngine.Interactions"
   ],

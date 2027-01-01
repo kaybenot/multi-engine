@@ -33,5 +33,6 @@ target_link_libraries(GameClient PRIVATE me_game_runtime me_net_enet me_net_webs
 add_dependencies(GameClient me_packages)  # packages are loaded at run time: build them too
 me_warnings(GameClient)
 if(MSVC)
+    target_sources(GameClient PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/Game.manifest)
     target_link_options(GameClient PRIVATE /ENTRY:mainCRTStartup)
 endif()

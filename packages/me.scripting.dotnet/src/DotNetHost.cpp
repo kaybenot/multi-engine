@@ -9,6 +9,8 @@
 #include <map>
 #include <utility>
 
+#include "me/packages/Package.h"
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -82,6 +84,8 @@ using hostfxr_initialize_for_runtime_config_fn = int32_t(ME_HOSTFXR_CALLTYPE*)(c
 using hostfxr_get_runtime_delegate_fn = int32_t(ME_HOSTFXR_CALLTYPE*)(void* hostContext, hostfxr_delegate_type type,
                                                                        void** delegate);
 using hostfxr_close_fn = int32_t(ME_HOSTFXR_CALLTYPE*)(void* hostContext);
+using hostfxr_error_writer_fn = void(ME_HOSTFXR_CALLTYPE*)(const char_t* message);
+using hostfxr_set_error_writer_fn = hostfxr_error_writer_fn(ME_HOSTFXR_CALLTYPE*)(hostfxr_error_writer_fn writer);
 struct hostfxr_initialize_parameters {
     size_t size;
     const char_t* host_path;
@@ -104,6 +108,28 @@ string_t toNative(const std::string& utf8) {
 #else
     return utf8;
 #endif
+}
+
+// A path for messages: string() on Windows is the system's code page, and throws when that lacks a character.
+std::string utf8(const std::filesystem::path& p) {
+    const std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
+// What hostfxr says when .NET cannot start (which framework it looked for and where): it goes to stderr otherwise,
+// which a game with a window does not have. Called on the thread that called hostfxr.
+thread_local std::string t_hostMessages;
+void ME_HOSTFXR_CALLTYPE collectHostMessage(const char_t* message) {
+    if (!message) return;
+#ifdef _WIN32
+    const int n = WideCharToMultiByte(CP_UTF8, 0, message, -1, nullptr, 0, nullptr, nullptr);
+    std::string text(static_cast<size_t>(std::max(n, 1)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, message, -1, text.data(), n, nullptr, nullptr);
+    text.pop_back();  // the terminator
+#else
+    const std::string text = message;
+#endif
+    t_hostMessages += "\n" + text;
 }
 
 void* loadLibrary(const std::filesystem::path& p) {
@@ -143,23 +169,9 @@ bool versionLess(const std::string& a, const std::string& b) {
 }
 }  // namespace
 
-namespace {
-// The folder of the running program (a game build keeps its own .NET runtime in <that>/dotnet).
-std::filesystem::path programDirectory() {
-#ifdef _WIN32
-    wchar_t buffer[32768];
-    const DWORD n = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
-    return n ? std::filesystem::path(std::wstring(buffer, n)).parent_path() : std::filesystem::path();
-#else
-    std::error_code ec;
-    return std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
-#endif
-}
-}  // namespace
-
 std::filesystem::path bundledDotnetRoot() {
-    const std::filesystem::path dir = programDirectory();
-    return dir.empty() ? dir : dir / "dotnet";
+    // (a game build keeps its own .NET runtime next to its executable)
+    return native::executableDirectory() / "dotnet";
 }
 
 std::filesystem::path findHostFxr(std::string* error) {
@@ -214,7 +226,7 @@ bool DotNetHost::initialize(const std::filesystem::path& runtimeConfig, std::str
 
     library_ = loadLibrary(fxrPath);
     if (!library_) {
-        if (error) *error = "could not load " + fxrPath.string();
+        if (error) *error = "could not load " + utf8(fxrPath);
         return false;
     }
     auto init = reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(
@@ -235,21 +247,24 @@ bool DotNetHost::initialize(const std::filesystem::path& runtimeConfig, std::str
     string_t config = runtimeConfig.string();
     string_t root = fxrPath.parent_path().parent_path().parent_path().parent_path().string();
 #endif
+    t_hostMessages.clear();
+    if (auto setWriter = reinterpret_cast<hostfxr_set_error_writer_fn>(getSymbol(library_, "hostfxr_set_error_writer"))) setWriter(&collectHostMessage);
     hostfxr_initialize_parameters parameters{sizeof(hostfxr_initialize_parameters), nullptr, root.c_str()};
     int32_t rc = init(config.c_str(), &parameters, &hostContext_);
     if (rc < 0 || !hostContext_) {  // 0 = ok, 1/2 = ok (runtime already loaded)
         if (error) {
-            *error = "hostfxr_initialize_for_runtime_config failed with " + hex(rc) + " for " + runtimeConfig.string();
+            *error = "hostfxr_initialize_for_runtime_config failed with " + hex(rc) + " for " + utf8(runtimeConfig);
             if (static_cast<uint32_t>(rc) == 0x80008096u)  // FrameworkMissingFailure
-                *error += ": no .NET 11 or newer in " + fxrPath.parent_path().parent_path().parent_path().parent_path().string() +
+                *error += ": no .NET 11 or newer in " + utf8(fxrPath.parent_path().parent_path().parent_path().parent_path()) +
                           " (install the .NET Runtime 11 or newer from https://dotnet.microsoft.com/download, "
                           "or build the game again: builds carry their own runtime in dotnet/)";
+            *error += t_hostMessages;
         }
         return false;
     }
     rc = getDelegate(hostContext_, hdt_load_assembly_and_get_function_pointer, &loadAssemblyAndGetFunctionPointer_);
     if (rc < 0 || !loadAssemblyAndGetFunctionPointer_) {
-        if (error) *error = "hostfxr_get_runtime_delegate failed with " + hex(rc);
+        if (error) *error = "hostfxr_get_runtime_delegate failed with " + hex(rc) + t_hostMessages;
         loadAssemblyAndGetFunctionPointer_ = nullptr;
         return false;
     }
@@ -271,9 +286,10 @@ void* DotNetHost::getFunction(const std::filesystem::path& assembly, const std::
     string_t type = toNative(typeName);
     string_t name = toNative(method);
     void* fn = nullptr;
+    t_hostMessages.clear();
     int rc = load(asmPath.c_str(), type.c_str(), name.c_str(), kUnmanagedCallersOnly, nullptr, &fn);
     if (rc < 0 || !fn) {
-        if (error) *error = std::format("could not get {}::{} from {} ({})", typeName, method, assembly.string(), hex(rc));
+        if (error) *error = std::format("could not get {}::{} from {} ({})", typeName, method, utf8(assembly), hex(rc)) + t_hostMessages;
         return nullptr;
     }
     return fn;

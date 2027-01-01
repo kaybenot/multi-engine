@@ -1,12 +1,15 @@
 // The content of a finished game build put into packages (me/runtime/GameContent.h): the packages of every build, and
-// what a web build keeps apart for each map (docs/design/web-builds.md, docs/design/content-packages.md).
+// what a web build keeps apart for each map (docs/design/web-builds.md, docs/design/content-packages.md). And how an
+// error of a starting game gets out of the client's run.
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "../runtime/client/ClientRun.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/ContentPackage.h"
 #include "me/core/VirtualFiles.h"
@@ -78,6 +81,26 @@ static void testGamePackaging() {
     db.close();
     me::vfs::unmountAll();
     fs::remove_all(side.parent_path(), ec);
+}
+
+// The game client's run (runtime/client/ClientRun.h): what goes wrong before the first frame must come out too. It was
+// kept in the coroutine nobody resumed again: the game ended with code 0 and said nothing.
+static void testClientRun() {
+    const auto run = [](int frames, bool fails) -> me::ClientRun {
+        for (int i = 0; i < frames; ++i) co_await me::NextFrame{};
+        if (fails) throw std::runtime_error("no luck");
+        co_return 7;
+    };
+    const auto play = [](me::ClientRun r) -> std::string {
+        try {
+            while (!r.done()) r.resume();
+            return std::to_string(r.result());
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+    };
+    CHECK(play(run(0, false)) == "7" && play(run(3, false)) == "7");
+    CHECK(play(run(0, true)) == "no luck" && play(run(3, true)) == "no luck");
 }
 
 // The strings of an assembly as the C# compiler stores them: "#US" in the metadata, UTF-16 with a length in front.
@@ -211,5 +234,6 @@ static void testMapContent() {
 int main() {
     testGamePackaging();
     testMapContent();
+    testClientRun();
     return me::testing::report("game_content_tests");
 }

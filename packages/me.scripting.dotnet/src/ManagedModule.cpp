@@ -797,7 +797,7 @@ std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& 
     std::error_code ec;
     // (in a browser Engine.Managed is part of the .NET bundle that started the engine, not a file)
     if (!kWebHosted && (!fs::exists(dll, ec) || !fs::exists(config, ec))) {
-        if (error) *error = "Engine.Managed.dll not found in " + engineManagedDir.string() + " - run build.bat";
+        if (error) *error = "Engine.Managed.dll not found in " + engineManagedDir.string() + " (an engine from source: run build.bat; a game: some of its files are missing, unpack or build it again)";
         return nullptr;
     }
     if (!host().initialize(config, error)) return nullptr;
@@ -811,10 +811,11 @@ std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& 
     }
 
     std::unique_ptr<ManagedModule> module(new ManagedModule());
-    std::string dir = gameDir.string();
-    int32_t rc = init(&nativeApi(), dir.c_str(), &module->exports_);
+    const std::u8string dir = gameDir.u8string();  // C# reads UTF-8: string() is the system's code page on Windows
+    int32_t rc = init(&nativeApi(), reinterpret_cast<const char*>(dir.c_str()), &module->exports_);
     if (rc != 0) {
-        if (error) *error = "managed Init failed (code " + std::to_string(rc) + "), see log above";
+        if (error) *error = rc == 2 ? "the C# files are from another version of the engine than the program (build the game again into an empty folder)"
+                                 : "the game's C# code could not be loaded (the reason is in the log)";
         return nullptr;
     }
     perf::addSampler(&ManagedModule::samplePerformance, module.get());

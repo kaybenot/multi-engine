@@ -67,6 +67,7 @@ cmake --install build\Release --prefix "%OUT%" --config Release >"build\Release\
 for %%f in (cmake\MultiEngineConfig.cmake bin\editor.exe bin\GameServer.exe bin\GameClient.exe bin\managed\Engine.Managed.dll bin\slang\slangc.exe templates\project) do (
     if not exist "%OUT%\%%f" ( echo ERROR: the package is missing %%f & exit /b 1 )
 )
+if exist "%OUT%\bin\me.graphics.webgpu.dll" if not exist "%OUT%\bin\webgpu_dawn.dll" ( echo ERROR: the package is missing bin\webgpu_dawn.dll & exit /b 1 )
 if not exist "%OUT%\bin\shaders\*.spv" ( echo ERROR: the package is missing the compiled shaders ^(bin\shaders^). & exit /b 1 )
 
 rem ---------------------------------------------------------------- MSVC libraries next to the exe (for computers without the Visual C++ Redistributable)

@@ -40,11 +40,19 @@ public:
     // runs one frame; an exception the run did not catch comes out here
     void resume() {
         handle_.resume();
-        if (handle_.done() && handle_.promise().error) std::rethrow_exception(std::exchange(handle_.promise().error, {}));
+        rethrow();
     }
-    int result() const { return handle_ ? handle_.promise().result : 1; }
+    // The exit code. An exception from before the first frame comes out here: the run is done then, nobody resumes it.
+    int result() {
+        rethrow();
+        return handle_ ? handle_.promise().result : 1;
+    }
 
 private:
+    void rethrow() {
+        if (handle_ && handle_.done() && handle_.promise().error) std::rethrow_exception(std::exchange(handle_.promise().error, {}));
+    }
+
     std::coroutine_handle<promise_type> handle_;
 };
 

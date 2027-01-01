@@ -1,5 +1,6 @@
 #include "me/runtime/GameRuntime.h"
 
+#include <iterator>
 #include <string_view>
 
 #include <nlohmann/json.hpp>
@@ -119,6 +120,7 @@ int GameRuntime::managedArgCount(int argc, char** argv, int i) {
 bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* error, const nlohmann::json& managedArgs) {
     dir_ = gameDir;
     if (!config_.load(gameDir / "game.json", error)) return false;
+    logInfo("{} {} made with Multi Engine {}", config_.productName(), config_.settings.player.version, config_.engineVersion);
     // A build: its files do not change while it runs, so nothing checks them again (me/assets/AssetManager.h).
     if (!loaded_) hotReloadBefore_ = AssetManager::instance().hotReload();
     loaded_ = true;
@@ -148,21 +150,25 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     std::vector<std::string> warnings;
     packages_.load(config_.settings, context, &warnings);
     for (const auto& w : warnings) logWarn("packages: {}", w);
+    // what the C# code misses when it cannot start below: a package that did not load is the usual reason
+    const auto failed = [&](const std::string& why) {
+        if (!error) return false;
+        *error = why;
+        for (const auto& w : warnings) *error += "\n" + w;
+        return false;
+    };
     std::string list;
     for (const auto& id : packages_.enabledIds()) list += (list.empty() ? "" : ", ") + id;
     logInfo("packages: {}", list);
 
     const fs::path managed = gameDir / "Managed";
     module_ = ManagedModule::load(managed, managed, error, ManagedModule::packageAssemblies(packages_, managed, context));
-    if (!module_) return false;
+    if (!module_) return failed(error ? *error : std::string());
     module_->configure(context & kContextClient ? "client" : "server", gameDir, config_.name, config_.settings, packages_.enabledIds(),
                        managedArgs);
     registerBuiltins(components_, positionEncoding(config_.settings));
     packages_.registerComponents(components_);
-    if (!module_->registerTypes(components_, rpcs_)) {
-        if (error) *error = "registering C# types failed";
-        return false;
-    }
+    if (!module_->registerTypes(components_, rpcs_)) return failed("registering C# types failed (the log says which)");
     components_.finalize();
     logInfo("{}: {} components, {} messages", config_.name, components_.count(), rpcs_.count());
     std::vector<std::string> mapWarnings;
@@ -172,5 +178,23 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
 }
 
 fs::path executableDirectory() { return native::executableDirectory(); }
+
+std::string executableName() {
+#ifdef _WIN32
+    wchar_t buffer[MAX_PATH * 4];
+    const fs::path file(std::wstring(buffer, GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)))));
+#elif defined(__APPLE__)
+    char buffer[4096];
+    uint32_t size = sizeof(buffer);
+    const fs::path file = _NSGetExecutablePath(buffer, &size) == 0 ? fs::path(buffer) : fs::path();
+#elif defined(__EMSCRIPTEN__)
+    const fs::path file;
+#else
+    std::error_code ec;
+    const fs::path file = fs::read_symlink("/proc/self/exe", ec);
+#endif
+    const std::u8string name = file.stem().u8string();
+    return name.empty() ? std::string("Game") : std::string(name.begin(), name.end());
+}
 
 }  // namespace me
