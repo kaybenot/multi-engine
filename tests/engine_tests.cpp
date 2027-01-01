@@ -3576,6 +3576,104 @@ static void testLocalServerLoops() {
     session.end();
 }
 
+// A hitch longer than the local server catches up with: it drops the ticks, and the client's clock has to come back to
+// it. Left ahead, the interpolation finds nothing newer to go towards and everything the server moves goes on in steps.
+static void testClockAfterHitch() {
+    demo::NativeDemoModule module({.npcCount = 40, .areaSize = 60.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+    ProjectSettings project;
+    project.player.gameType = GameType::Singleplayer;
+    // how often the interpolation looks past the newest tick, in the seconds [from, to) after the hitch; and the ticks
+    // the clock is ahead of the newest one at the most
+    struct Seen {
+        double past = 0.0, ahead = -1e9, largestStep = 0.0;
+        bool backwards = false;
+    };
+    auto run = [&](float fps, float hitch, double seconds, double from) {
+        GameSession::Setup setup;
+        setup.module = &module;
+        setup.components = &components;
+        setup.rpcs = &rpcs;
+        setup.gameType = GameType::Singleplayer;
+        setup.localServer = serverSettings(project, true);
+        setup.localClient = clientSettings(project, true);
+        setup.remoteClient = clientSettings(project);
+        GameSession session(std::move(setup));
+        session.begin(StartMode::Auto, {});
+        const float dt = 1.0f / fps;
+        for (int i = 0; i < static_cast<int>(fps * 3); ++i) session.update(dt);
+        CHECK(session.client() && session.client()->connected());
+        if (hitch > 0.0f) session.update(hitch);
+        Seen seen;
+        int frames = 0, past = 0;
+        double before = session.client()->renderTick();
+        for (double time = 0.0; time < seconds; time += dt) {
+            session.update(dt);
+            const ClientHost& client = *session.client();
+            const double step = client.renderTick() - before;
+            before = client.renderTick();
+            seen.backwards |= step < 0.0;
+            if (time < from) continue;
+            const double ahead = client.renderTick() - client.latestServerTick();
+            ++frames;
+            past += ahead > 0.05 ? 1 : 0;  // (the clock leaves so much alone)
+            seen.ahead = std::max(seen.ahead, ahead);
+            seen.largestStep = std::max(seen.largestStep, std::abs(step / (dt * 60.0) - 1.0));
+        }
+        seen.past = frames ? static_cast<double>(past) / frames : 1.0;
+        session.end();
+        return seen;
+    };
+    for (const float fps : {37.0f, 60.0f, 100.0f, 144.0f}) {
+        const Seen calm = run(fps, 0.0f, 6.0, 0.0);
+        const Seen after = run(fps, 0.5f, 6.0, 4.0);
+        std::printf("  %.0f FPS: past the newest tick %.0f %% of the frames without a hitch, %.0f %% from 4 s after one (clock %.2f ticks past it)\n", fps,
+                    calm.past * 100.0, after.past * 100.0, after.ahead);
+        CHECK(calm.past == 0.0);
+        CHECK(calm.largestStep < 0.05);  // without a hitch the clock runs evenly: nothing holds it back
+        CHECK(after.past < 0.02);
+        CHECK(!calm.backwards && !after.backwards);
+    }
+
+    // Over a network: packets that come late now and then do not hold the clock back, a way that got longer does.
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.network = {.latencyMs = 40, .jitterMs = 15, .lossPercent = 5};
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    const float dt = 1.0f / 100.0f;
+    auto play = [&](int seconds, double& held) {  // the share of the frames past the newest tick
+        int frames = 0, past = 0;
+        held = 0.0;
+        double before = session.client(0).renderTick();
+        for (int i = 0; i < seconds * 100; ++i) {
+            session.update(dt);
+            const ClientHost& client = session.client(0);
+            held += std::max(0.0, dt * client.tickRate() - (client.renderTick() - before));
+            before = client.renderTick();
+            past += before - client.latestServerTick() > 0.05 ? 1 : 0;
+            ++frames;
+        }
+        return static_cast<double>(past) / frames;
+    };
+    double held = 0.0, heldAfter = 0.0, unused = 0.0;
+    play(5, unused);
+    const double uneven = play(20, held);
+    ps.network.latencyMs = 240;
+    session.setNetworkConditions(ps.network);
+    play(5, heldAfter);
+    const double longer = play(10, unused);
+    std::printf("  network: past the newest tick %.1f %% of the frames, clock held back %.2f ticks in 20 s; 200 ms more on the way: %.1f %%, held back %.2f ticks\n",
+                uneven * 100.0, held, longer * 100.0, heldAfter);
+    CHECK(held < 1.0);
+    CHECK(longer < uneven + 0.05);
+    CHECK(heldAfter > 1.5);  // (4 ticks longer on the way, 2 of them in the interpolation's delay)
+}
+
 // Session (C#) in play mode: test clients start as the built game would (Player > Start mode), the
 // game's code takes them into the play server (StartLocal / Connect) and back offline (Leave).
 static void testPlayModeSession() {
@@ -9846,6 +9944,7 @@ int main(int argc, char** argv) {
         {"local game: host co-op (a second transport, guests)", testHostCoop},
         {"local game: friends over a platform's network beside UDP", testTransportProviders},
         {"local game: server loops (frame, after commands, own thread)", testLocalServerLoops},
+        {"local game: the client's clock after a hitch", testClockAfterHitch},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"split screen: parts, numbers and devices of the players (LocalPlayers)", testLocalPlayers},
         {"split screen: a connection and an account per player (GameSession)", testSplitScreenSession},

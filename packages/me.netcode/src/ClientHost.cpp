@@ -445,6 +445,7 @@ void ClientHost::update(float dt) {
     // A paused server: the clock (and with it the interpolation) stands still.
     if (!serverStill()) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
+    holdServerClock(dt);
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
     updateRates(dt);
     updateViews(dt);  // groups, elastic stops (nothing to do without them)
@@ -515,8 +516,54 @@ void ClientHost::receive() {
     if (!connected_) return;
     // the newest tick is shown at once (no dt passed: the clock does not move, it only catches up)
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
+    noteServerTick();
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
     showPredicted();  // the snapshots wrote the server's older state over the own character
+}
+
+void ClientHost::noteServerTick() {
+    if (latestTick_ == clockPace_.seen) return;
+    clockPace_.seen = latestTick_;
+    clockPace_.lead = std::min(clockPace_.lead, serverTickEstimate_ - latestTick_);
+    ++clockPace_.ticks;
+}
+
+// The estimate of the server's clock runs by this client's time, and a newer tick only ever pulls it forward. A server
+// that lost time (a local server drops the ticks of a long hitch, a dedicated one was busy, the way to it got longer)
+// left it ahead for good: the interpolation then asked for states that were not there yet and showed the newest one
+// again and again, so everything the server moves went on in steps of a tick beside the predicted character. What a
+// second shows decides: every tick came late, and there was nothing to interpolate towards. Less of both is a late
+// packet, or a tick and a frame that meet at another moment each time.
+void ClientHost::holdServerClock(float dt) {
+    constexpr double kWindow = 1.0;       // seconds
+    constexpr int kFewest = 5;            // ticks that say something about the way they come
+    constexpr double kTolerance = 0.05;   // ticks
+    ClockPace& pace = clockPace_;
+    if (serverStill()) {
+        pace = {};
+        pace.seen = latestTick_;
+        return;
+    }
+    noteServerTick();
+    const double delay = settings_.interpolationDelay * tickRate_;
+    pace.beyond = std::max(pace.beyond, serverTickEstimate_ - delay - latestTick_);
+    pace.time += dt;
+    if (pace.time >= kWindow && pace.ticks >= kFewest) {
+        const double ahead = std::min(pace.lead, pace.beyond);
+        pace.excess = ahead > kTolerance ? ahead : 0.0;
+        pace.time = 0.0;
+        pace.ticks = 0;
+        pace.lead = ClockPace{}.lead;
+        pace.beyond = ClockPace{}.beyond;
+    }
+    if (serverTickEstimate_ <= latestTick_) pace.excess = 0.0;  // the ticks come sooner again
+    if (pace.excess <= 0.0) return;
+    // At half the speed of time at most: what is shown never goes backwards.
+    const double step = std::min(pace.excess, static_cast<double>(dt) * tickRate_ * 0.5);
+    serverTickEstimate_ -= step;
+    pace.excess -= step;
+    pace.lead -= step;  // what this second has shown so far, by the clock as it is now
+    pace.beyond -= step;
 }
 
 void ClientHost::flush() {
@@ -856,6 +903,8 @@ void ClientHost::changeMap(BitReader& r) {
     resetRealtime();
     latestTick_ = tick;
     serverTickEstimate_ = tick;
+    clockPace_ = {};
+    clockPace_.seen = tick;
     renderTick_ = tick - settings_.interpolationDelay * tickRate_;
     // the old instance's screens end with it, and the new map's covers the picture before the map is loaded
     for (const auto& [number, hold] : serverHolds_) screen_->release(hold.hold);
