@@ -108,6 +108,7 @@ internal static partial class Program
         Test("Color32: packing, hex, lerp", ColorValues);
         Test("project settings: the game's sections, settings pages, server-only keys", ProjectSettingsAccess);
         Test("assets: ids in JSON, the game's data files without the engine", AssetRefsInJson);
+        Test("systems: who is told of changes", SystemsToldOfChanges);
         Test("auth: settings, profiles, ${NAME}", AuthSettings);
         Test("auth: session tickets", AuthSessionTickets);
         Test("auth: the server's pipeline (providers, bans, admission, duplicates, no blocking)", AuthServerPipeline);

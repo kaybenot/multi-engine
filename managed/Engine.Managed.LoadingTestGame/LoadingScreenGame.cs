@@ -83,9 +83,14 @@ internal sealed class LoadingServer : ServerSystem
 
 internal sealed class LoadingClient : ClientSystem
 {
-    private int _shown, _hidden;
+    private int _shown, _hidden, _spawned, _changed;
 
     public override void OnStart() => _ = Prepare();
+    public override void OnEntitySpawned(EntityId entity) => LoadingScreen.SetVar("spawned", (double)++_spawned);
+    public override void OnComponentChanged(EntityId entity, ComponentType type, ulong fieldMask)
+    {
+        if (type.Is<Transform>()) LoadingScreen.SetVar("changed", (double)++_changed);
+    }
 
     // without a change of map, as soon as the game starts
     private async Task Prepare()

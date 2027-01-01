@@ -2,7 +2,7 @@
 
 The multiplayer core of the engine. The **server is authoritative**: it runs the game logic and owns the state; clients send what the player wants to do and receive what they can see. Everything that travels between them goes through this package:
 
-- **Replication** of components: fields marked [Sync](api:SyncAttribute) reach clients automatically, only for entities within the *view distance* of the player (interest management), as deltas against what the client already has, quantized ([Quantize](api:QuantizeAttribute)) and packed into a per-tick budget.
+- **Replication** of components: fields marked [Sync](api:SyncAttribute) reach clients automatically, only for entities within the *view distance* of the player (interest management), as deltas against what the client already has, quantized ([Quantize](api:QuantizeAttribute)) and packed into a per-tick budget. What moved by less than one step of its quantization is not sent: a car at rest that trembles on its springs costs nothing, nor do the parts attached to it.
 - **Messages (RPC)**: [ServerRpc](api:ServerRpcAttribute) from a client to the server, [ClientRpc](api:ClientRpcAttribute) from the server to clients, received by [Handler](api:HandlerAttribute) methods.
 - **Prediction** of the player's own character: the client moves it at once, the server confirms or corrects (with smoothing).
 - **Play mode**: the editor runs a server and several clients in one process over an in-memory network with simulated latency, jitter and packet loss (Play settings panel).

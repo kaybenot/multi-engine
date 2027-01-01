@@ -167,7 +167,8 @@ public abstract class ClientSystem : GameSystem
     public virtual void OnEntitySpawned(EntityId entity) { }
     /// <summary>Called before the entity disappears, so its components can still be read.</summary>
     public virtual void OnEntityDespawned(EntityId entity) { }
-    /// <summary>A replicated component was added or updated. <paramref name="fieldMask"/> bit i = field i changed.</summary>
+    /// <summary>A replicated component was added or updated. <paramref name="fieldMask"/> bit i = field i changed.
+    /// Comes very often in a busy world: systems without this method cost nothing, one that has it should return early for types it does not want.</summary>
     public virtual void OnComponentChanged(EntityId entity, ComponentType type, ulong fieldMask) { }
     /// <summary>A replicated component was removed from an entity on the server.</summary>
     /// <param name="entity">The entity.</param>

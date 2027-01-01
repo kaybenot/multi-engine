@@ -326,9 +326,14 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             using var scope = WorldContext.Enter(context);
-            context?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntitySpawned), s => s.OnEntitySpawned(new EntityId(entity)));
+            if (context is null) return;
+            var systems = context.Listening<ClientSystem>(nameof(ClientSystem.OnEntitySpawned), static s => s.OnEntitySpawned);
+            if (systems.Length > 0) Tell(context, systems, new EntityId(entity));
         }
         catch (Exception ex) { Fail("EntitySpawned", ex); }
+
+        static void Tell(WorldContext context, GameSystem[] systems, EntityId entity) =>
+            context.ForEachOf<ClientSystem>(systems, nameof(ClientSystem.OnEntitySpawned), s => s.OnEntitySpawned(entity));
     }
 
     [UnmanagedCallersOnly]
@@ -338,9 +343,14 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             using var scope = WorldContext.Enter(context);
-            context?.ForEach<ClientSystem>(nameof(ClientSystem.OnEntityDespawned), s => s.OnEntityDespawned(new EntityId(entity)));
+            if (context is null) return;
+            var systems = context.Listening<ClientSystem>(nameof(ClientSystem.OnEntityDespawned), static s => s.OnEntityDespawned);
+            if (systems.Length > 0) Tell(context, systems, new EntityId(entity));
         }
         catch (Exception ex) { Fail("EntityDespawned", ex); }
+
+        static void Tell(WorldContext context, GameSystem[] systems, EntityId entity) =>
+            context.ForEachOf<ClientSystem>(systems, nameof(ClientSystem.OnEntityDespawned), s => s.OnEntityDespawned(entity));
     }
 
     [UnmanagedCallersOnly]
@@ -350,11 +360,16 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             if (context is null) return;
+            var systems = context.Listening<ClientSystem>(nameof(ClientSystem.OnComponentChanged), static s => s.OnComponentChanged);
+            if (systems.Length == 0) return;
             using var scope = WorldContext.Enter(context);
-            var type = new ComponentType(component, context.World.Handle);
-            context.ForEach<ClientSystem>(nameof(ClientSystem.OnComponentChanged), s => s.OnComponentChanged(new EntityId(entity), type, mask));
+            Tell(context, systems, new EntityId(entity), new ComponentType(component, context.World.Handle), mask);
         }
         catch (Exception ex) { Fail("ComponentChanged", ex); }
+
+        // (apart: what the lambda holds is only made when somebody is told)
+        static void Tell(WorldContext context, GameSystem[] systems, EntityId entity, ComponentType type, ulong mask) =>
+            context.ForEachOf<ClientSystem>(systems, nameof(ClientSystem.OnComponentChanged), s => s.OnComponentChanged(entity, type, mask));
     }
 
     [UnmanagedCallersOnly]
@@ -364,11 +379,16 @@ public static unsafe class Bootstrap
         {
             var context = Get(handle);
             if (context is null) return;
+            var systems = context.Listening<ClientSystem>(nameof(ClientSystem.OnComponentRemoved), static s => s.OnComponentRemoved);
+            if (systems.Length == 0) return;
             using var scope = WorldContext.Enter(context);
-            var type = new ComponentType(component, context.World.Handle);
-            context.ForEach<ClientSystem>(nameof(ClientSystem.OnComponentRemoved), s => s.OnComponentRemoved(new EntityId(entity), type));
+            Tell(context, systems, new EntityId(entity), new ComponentType(component, context.World.Handle));
         }
         catch (Exception ex) { Fail("ComponentRemoved", ex); }
+
+        // (apart: what the lambda holds is only made when somebody is told)
+        static void Tell(WorldContext context, GameSystem[] systems, EntityId entity, ComponentType type) =>
+            context.ForEachOf<ClientSystem>(systems, nameof(ClientSystem.OnComponentRemoved), s => s.OnComponentRemoved(entity, type));
     }
 
     /// <summary>
