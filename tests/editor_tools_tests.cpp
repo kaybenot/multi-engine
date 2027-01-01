@@ -30,6 +30,7 @@
 #include "FontFiles.h"
 #include "GameIcon.h"
 #include "LayeredLit.h"
+#include "LibraryImports.h"
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
@@ -2207,6 +2208,71 @@ void testOrmMaps() {
     fs::remove_all(root, ec);
 }
 
+// A 64-bit Windows library that imports `names`, as small as one can be: the headers, one section, the import table.
+std::string windowsLibrary(const std::vector<std::string>& names) {
+    std::string data(0x400, '\0');
+    const auto put = [&](size_t at, uint32_t v, size_t bytes) {
+        if (data.size() < at + bytes) data.resize(at + bytes);
+        for (size_t i = 0; i < bytes; ++i) data[at + i] = static_cast<char>(v >> (8 * i) & 0xFF);
+    };
+    data[0] = 'M';
+    data[1] = 'Z';
+    put(0x3C, 0x80, 4);
+    put(0x80, 0x00004550, 4);      // "PE"
+    put(0x84, 0x8664, 2);          // x64
+    put(0x86, 1, 2);               // sections
+    put(0x94, 240, 2);             // the optional header's size
+    put(0x98, 0x20B, 2);           // PE32+
+    put(0x98 + 108, 16, 4);        // data directories
+    put(0x98 + 120, 0x2000, 4);    // the import table's place in memory
+    const size_t section = 0x98 + 240;
+    put(section + 8, 0x1000, 4);   // size and place in memory, then in the file
+    put(section + 12, 0x2000, 4);
+    put(section + 16, 0x1000, 4);
+    put(section + 20, 0x400, 4);
+    size_t text = (names.size() + 1) * 20;
+    for (size_t i = 0; i < names.size(); ++i) {
+        put(0x400 + i * 20 + 12, static_cast<uint32_t>(0x2000 + text), 4);
+        if (data.size() < 0x400 + text) data.resize(0x400 + text);
+        data += names[i] + '\0';
+        text = data.size() - 0x400;
+    }
+    data.resize(0x1400);
+    return data;
+}
+
+// What a Windows build of a game lacks is copied, and named when nobody has it
+void testLibraryImports() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_library_imports_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const auto write = [&](const char* file, const std::string& text) {
+        fs::create_directories((root / file).parent_path(), ec);
+        std::ofstream(root / file, std::ios::binary) << text;
+    };
+    write("game/Game.exe", windowsLibrary({"me.core.dll", "KERNEL32.dll", "api-ms-win-crt-heap-l1-1-0.dll"}));
+    write("game/me.core.dll", windowsLibrary({"MSVCP140.dll", "VCRUNTIME140_THREADS.dll"}));
+    write("game/msvcp140.dll", windowsLibrary({}));
+    write("game/me.interactions.dll", windowsLibrary({"me.actions.dll", "vendor.dll"}));
+    write("game/readme.txt", "not a library");
+    write("game/broken.dll", "MZ");
+    write("engine/me.actions.dll", windowsLibrary({"me.core.dll", "me.other.dll"}));
+    write("plugins/me.other.dll", windowsLibrary({"kernel32.dll"}));
+    write("system/kernel32.dll", "");
+    write("system/KERNEL32.dll", "");  // (a file system that tells them apart)
+    write("system/VCRUNTIME140_THREADS.dll", "");  // Visual Studio put it there: no part of Windows
+    CHECK((importedLibraries(root / "game/me.interactions.dll") == std::vector<std::string>{"me.actions.dll", "vendor.dll"}));
+    CHECK(importedLibraries(root / "game/broken.dll").empty() && importedLibraries(root / "game/readme.txt").empty() && importedLibraries(root / "none.dll").empty());
+    std::vector<std::string> copied;
+    const std::vector<std::string> missing =
+        completeLibraries(root / "game", {root / "engine", root / "plugins"}, root / "system", [&](const std::string& line) { copied.push_back(line); });
+    CHECK((copied == std::vector<std::string>{"me.actions.dll (needed by me.interactions.dll)", "me.other.dll (needed by me.actions.dll)"}));
+    CHECK((missing == std::vector<std::string>{"VCRUNTIME140_THREADS.dll (needed by me.core.dll)", "vendor.dll (needed by me.interactions.dll)"}));
+    CHECK(fs::exists(root / "game/me.actions.dll") && fs::exists(root / "game/me.other.dll"));
+    fs::remove_all(root, ec);
+}
+
 // The icon of a game (Project Settings > Player > Icon): the sizes a build makes of one picture
 void testGameIcon() {
     namespace fs = std::filesystem;
@@ -2689,6 +2755,7 @@ int main() {
                           {"textures by their names", testTextureNames},
                           {"ORM maps", testOrmMaps},
                           {"icon of a game", testGameIcon},
+                          {"libraries a game build needs", testLibraryImports},
                           {".NET SDKs on this computer", testDotNetSdks},
                           {"engine updates", testEngineUpdates},
                           {"engine update check", testEngineUpdateCheck},

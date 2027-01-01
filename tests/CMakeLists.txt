@@ -101,6 +101,17 @@ target_link_libraries(game_content_tests PRIVATE me_core me_game_runtime)
 me_warnings(game_content_tests)
 add_test(NAME game_content_tests COMMAND game_content_tests)
 
+# The server and the client of a game in a folder whose name no single code page of Windows can write: they start, and say
+# in their log what is missing (here: the game)
+if(ME_WITH_DOTNET)
+    set(_game_programs $<TARGET_FILE:GameServer>)
+    if(ME_BUILD_GRAPHICS)
+        list(APPEND _game_programs $<TARGET_FILE:GameClient>)
+    endif()
+    add_test(NAME game_start_tests COMMAND ${CMAKE_COMMAND} "-DPROGRAMS=${_game_programs}" -DBIN_DIR=${ME_BIN_DIR}
+        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/game_start -P ${CMAKE_CURRENT_SOURCE_DIR}/game_start_tests.cmake)
+endif()
+
 # The package registry and signed packages (docs/design/package-registry.md): the core only.
 add_executable(package_registry_tests package_registry_tests.cpp)
 target_link_libraries(package_registry_tests PRIVATE me_core)

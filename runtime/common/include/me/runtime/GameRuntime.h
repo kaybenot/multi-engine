@@ -97,5 +97,8 @@ private:
 
 // Folder of the running executable.
 std::filesystem::path executableDirectory();
+// Its name without the extension, in UTF-8. Asked of the system, not taken from argv[0]: on Windows that is in the
+// system's code page, and a player's folder may have any name.
+std::string executableName();
 
 }  // namespace me

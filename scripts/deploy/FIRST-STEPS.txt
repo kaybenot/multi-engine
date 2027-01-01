@@ -32,13 +32,18 @@ Documentation: the Help menu in the editor (engine guide, C# API reference, pack
 Logs and crash reports: Help -> logs and crash reports (the folder %APPDATA%\MultiEngine\Editor).
 
 
+Games for your players
+----------------------
+
+Give them the whole folder Builds\Windows\<Game>. It brings .NET and the Visual C++ runtime, so players
+install nothing. When a game does not start: the message it shows, and client.log in its folder.
+
+
 What this package does not do
 -----------------------------
 
 - It does not rebuild the editor from source (that item is not in the Tools menu).
 - It does not build games for Linux (that needs the engine's sources and WSL). Windows builds work.
-- Game builds (Builds/...) run on another computer only with the .NET 11 runtime and the
-  Visual C++ Redistributable x64 there (https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 
 Updating

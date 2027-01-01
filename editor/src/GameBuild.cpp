@@ -12,6 +12,7 @@
 
 #include "DotNetSdk.h"
 #include "GameIcon.h"
+#include "LibraryImports.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/PrefabInstances.h"
 #include "me/assets/Scene.h"
@@ -110,24 +111,37 @@ std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
 #endif
 }
 
+// System32 of this computer; empty on other systems.
+fs::path windowsSystemFolder() {
+#ifdef _WIN32
+    const wchar_t* root = _wgetenv(L"SystemRoot");
+    return fs::path(root ? root : L"C:\\Windows") / "System32";
+#else
+    return {};
+#endif
+}
+
 // The Microsoft C++ runtime (msvcp140.dll, vcruntime140.dll, ...) next to a Windows game's executable (app-local,
-// as Microsoft's redistribution terms allow): players need no Visual C++ Redistributable. Taken from the Windows
-// folder of this machine (where Visual Studio installed them). Returns how many files were copied.
-int copyMsvcRuntime(const fs::path& to) {
+// as Microsoft's redistribution terms allow): players need no Visual C++ Redistributable. Taken from the engine's folder
+// (a released engine brings the runtime its libraries were compiled for), else from the Windows folder of this machine,
+// where Visual Studio installed it: that one may be older than the engine's compiler, and then the game crashes in
+// its first std::mutex. Returns how many files were copied.
+int copyMsvcRuntime(const fs::path& binDir, const fs::path& to) {
 #ifdef _WIN32
     std::error_code ec;
-    const char* root = std::getenv("SystemRoot");
-    const fs::path system = fs::path(root ? root : "C:\\Windows") / "System32";
+    const fs::path system = windowsSystemFolder();
     int count = 0;
     for (const char* name : {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
-                             "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll"}) {
-        const fs::path from = system / name;
+                             "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "concrt140.dll"}) {
+        fs::path from = binDir / name;
+        if (!fs::is_regular_file(from, ec)) from = system / name;
         if (!fs::is_regular_file(from, ec)) continue;
         fs::copy_file(from, to / name, fs::copy_options::overwrite_existing, ec);
         if (!ec) ++count;
     }
     return count;
 #else
+    (void)binDir;
     (void)to;
     return 0;
 #endif
@@ -488,12 +502,12 @@ GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir
     GameBuildOutput out;
     out.folder = base;
     if (platform == GamePlatform::Web) {  // a site; the server of a multiplayer game is a Windows or Linux build
-        out.clientExe = base / project.name / "index.html";
+        out.clientExe = base / pathFromUtf8(project.name) / "index.html";
         return out;
     }
     if (project.settings.player.hasDedicatedServer())
-        out.serverExe = base / (project.name + "Server") / (project.name + "Server" + info.exeSuffix);
-    out.clientExe = base / project.name / (project.name + info.exeSuffix);
+        out.serverExe = base / pathFromUtf8(project.name + "Server") / pathFromUtf8(project.name + "Server" + info.exeSuffix);
+    out.clientExe = base / pathFromUtf8(project.name) / pathFromUtf8(project.name + info.exeSuffix);
     return out;
 }
 
@@ -714,7 +728,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     std::vector<fs::path> dirs;
     if (dedicated) dirs.push_back(serverDir);
     if (!in.serverOnly) dirs.push_back(clientDir);
-    if (!dedicated && !web) fs::remove_all(out.folder / (p.name + "Server"), ec);
+    if (!dedicated && !web) fs::remove_all(out.folder / pathFromUtf8(p.name + "Server"), ec);
     if (web) {
         dirs.push_back(out.clientExe.parent_path());  // the site
         if (p.settings.player.hasDedicatedServer()) {
@@ -798,17 +812,19 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
                 ok = writeIconPng(scaledIcon(icon, in.platform == GamePlatform::MacOS ? 1024 : kGameIconFullSize), side.dir / kGameIconFile, &why) && ok;
             if (!ok) log("build:   warning: the icon is not set: " + why);
         }
-        if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {  // the editor's own runtime fits only its platform
-            if (!debugRuntime) {
-                const int crt = copyMsvcRuntime(side.dir);
+        if (in.platform == hostPlatform()) {  // the editor's own runtime fits only its platform
+            if (in.platform == GamePlatform::Windows && !debugRuntime) {
+                const int crt = copyMsvcRuntime(binDir, side.dir);
                 if (crt > 0) log("build:   Microsoft C++ runtime (" + std::to_string(crt) + " files): players need no Visual C++ Redistributable");
                 else log("build:   warning: Microsoft C++ runtime not found: players need the Visual C++ Redistributable (x64)");
             }
             std::string runtimeError;
             const std::string version = copyDotnetRuntime(side.dir, &runtimeError);
             if (!version.empty()) log("build:   .NET runtime " + version + " (dotnet/): players need no .NET installed");
-            else log("build:   no .NET runtime to carry along" + (runtimeError.empty() ? std::string() : ": " + runtimeError) +
-                     " (players need .NET 11 or newer installed)");
+            else log("build:   warning: no .NET runtime to carry along" + (runtimeError.empty() ? std::string() : ": " + runtimeError) +
+                     ": the game starts only where .NET 11 or newer is installed");
+        } else if (!web) {
+            log(std::string("build:   warning: a ") + platform.name + " build made on another system brings no .NET: the game starts only where .NET 11 or newer is installed");
         }
         const fs::path managed = side.dir / "Managed";
         if (copyMatching(in.engineManagedDir, "Engine.Managed.", managed, error) < 1) {
@@ -941,6 +957,15 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
                 log(std::string("build:   ") + name + " (kept)");
             }
         log("build:   " + std::to_string(files) + " content files");
+        // a library one of them needs and nobody copied: the game would run here and not start for the players
+        if (in.platform == GamePlatform::Windows && in.platform == hostPlatform()) {
+            std::vector<fs::path> sources{binDir};
+            for (const std::string& id : modules)
+                if (const PackageManifest* m = PackageCatalog::instance().find(id); m && m->source == PackageSource::Project)
+                    sources.push_back(m->folder / "Plugins" / pluginFolder(in.platform));
+            for (const std::string& lib : completeLibraries(side.dir, sources, windowsSystemFolder(), [&](const std::string& line) { log("build:   " + line); }))
+                log("build:   warning: " + lib + " is not in the build and not a part of Windows: the game does not start on other computers without it");
+        }
         // debug symbols of the engine's executable and libraries in this side: not for players, beside the build
         // (Symbols/<side>/), so a crash report (Crashes/crash-*.dmp) of exactly this build can be read later
         if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {
