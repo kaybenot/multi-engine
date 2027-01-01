@@ -87,6 +87,7 @@ internal abstract unsafe class WorldContext
         Sync = new WorldSyncContext();
         ReleaseLoadingScreens();
         Systems.Clear();
+        _listening.Clear();
         _handlers.Clear();
         _byType.Clear();
         Events.Reset();
@@ -122,6 +123,7 @@ internal abstract unsafe class WorldContext
         ReleaseLoadingScreens();  // code after an await would have: it never runs
         _prefs?.ReleaseSections();
         Systems.Clear();
+        _listening.Clear();
         _handlers.Clear();
         _byType.Clear();
     }
@@ -210,6 +212,29 @@ internal abstract unsafe class WorldContext
         using var sync = Sync.Enter();
         bool profile = Native.Api->ProfileActive() != 0;
         foreach (var s in Systems) Run(s, what, action, profile);
+    }
+
+    private readonly Dictionary<string, GameSystem[]> _listening = new();
+
+    /// <summary>The systems with code of their own for a callback that may come thousands of times a second: a replicated world
+    /// has hundreds of changes a tick, and most systems want none of them. Worked out once; empty: nobody needs to be called.</summary>
+    /// <param name="what">The callback's name.</param>
+    /// <param name="callback">The method, as a delegate of a system: <c>s => s.OnComponentChanged</c>.</param>
+    public GameSystem[] Listening<TSystem>(string what, Func<TSystem, Delegate> callback) where TSystem : GameSystem
+    {
+        if (_listening.TryGetValue(what, out var found)) return found;
+        return _listening[what] = Overriding(Systems, callback);
+    }
+
+    internal static GameSystem[] Overriding<TSystem>(IEnumerable<GameSystem> systems, Func<TSystem, Delegate> callback) where TSystem : GameSystem =>
+        systems.Where(s => s is TSystem typed && callback(typed).Method.DeclaringType != typeof(TSystem)).ToArray();
+
+    /// <summary>As <see cref="ForEach"/>, for the systems <see cref="Listening"/> gave.</summary>
+    public unsafe void ForEachOf<TSystem>(GameSystem[] systems, string what, Action<TSystem> action) where TSystem : GameSystem
+    {
+        using var sync = Sync.Enter();
+        bool profile = Native.Api->ProfileActive() != 0;
+        foreach (var s in systems) Run(s, what, action, profile);
     }
 
     private unsafe void Run<TSystem>(GameSystem s, string what, Action<TSystem> action, bool profile) where TSystem : GameSystem

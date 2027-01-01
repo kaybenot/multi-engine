@@ -1253,6 +1253,11 @@ public:
         }
         void onClientConnected(ClientId c) override { s_.setViewer(c, m_.entity); }
         void onTick(float dt) override {
+            if (m_.tremble != 0.0f) {  // like a body at rest: never exactly still
+                m_.tremble = -m_.tremble;
+                *s_.world().get<Transform>(m_.entity) = m_.rest;
+                s_.world().get<Transform>(m_.entity)->position.x += m_.tremble;
+            }
             if (!m_.spinning) return;
             m_.time += dt;
             s_.world().get<Spin>(m_.entity)->angle += 7.0f * dt;
@@ -1267,8 +1272,19 @@ public:
         SpinModule& m_;
     };
     std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
-    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<Client>(*this); }
+    class Client final : public IClientListener {
+    public:
+        explicit Client(SpinModule& m) : m_(m) {}
+        void onComponentChanged(EntityId, ComponentId, uint64_t) override { ++m_.changes; }
+
+    private:
+        SpinModule& m_;
+    };
     bool spinning = true;
+    float tremble = 0.0f;  // how far it trembles around `rest` (0: not at all)
+    Transform rest;
+    int changes = 0;  // the client was told of
     float time = 0.0f;
     EntityId entity = kInvalidEntity;
 };
@@ -1322,6 +1338,25 @@ static void testAnglesWrap() {
     CHECK(angleDiff(ss->angle, cs->angle) < 0.01f);
     CHECK(cs->angle >= -kPi && cs->angle <= kPi);
     CHECK(angleBetween(sw.get<Transform>(module.entity)->rotation, cw.get<Transform>(module.entity)->rotation) < 0.005f);
+    // it trembles by less than what a client is sent (a car on its springs, with a hundred parts attached to it): nothing is
+    // sent, and the client hears of nothing
+    module.rest = *cw.get<Transform>(module.entity);  // the middle of a step
+    module.tremble = 0.0002f;
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    const uint64_t sentBefore = session.server().defaultInstance()->stats().unreliableBytes;
+    module.changes = 0;
+    for (int i = 0; i < 60; ++i) session.update(dt);
+    std::printf("  at rest: %d changes, %llu bytes in a second\n", module.changes,
+                static_cast<unsigned long long>(session.server().defaultInstance()->stats().unreliableBytes - sentBefore));
+    CHECK(module.changes == 0);
+    // small steps add up: after a slow way the client is where the server is
+    for (int i = 0; i < 60; ++i) {
+        module.rest.position.x += 0.0005f;
+        session.update(dt);
+    }
+    for (int i = 0; i < 30; ++i) session.update(dt);
+    CHECK(module.changes > 0);
+    CHECK(std::abs(sw.get<Transform>(module.entity)->position.x - cw.get<Transform>(module.entity)->position.x) < 0.0025f);
 }
 
 // Rotations: Euler conversions, the wire format (smallest three, 32 bits) and old scene files.
@@ -7298,6 +7333,19 @@ static void testDeltaFields() {
     const Tick old[6] = {1, 1, 1, 1, 1, 1};
     BitWriter tooOld;
     CHECK(proto::writeSnapshotFields(tooOld, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), old, 1 + proto::kDeltaWindow}) == 0);
+    // what counts as a change: as it would be sent (q in steps of 0.003, p of 0.001 ..., raw floats by every bit)
+    const auto differs = [&](const D& x, const D& y) { return proto::diffFields(desc, reinterpret_cast<const uint8_t*>(&x), reinterpret_cast<const uint8_t*>(&y), all); };
+    D near = seen;  // (the client's values: the middle of a step)
+    near.q += 0.0005f;
+    near.a += 1e-8f;
+    near.p.y += 1e-4f;
+    near.raw = std::nextafter(near.raw, 9.0f);
+    CHECK(differs(seen, seen) == 0 && differs(near, seen) == uint64_t{1} << 5);
+    near = seen;
+    near.q += 0.01f;
+    near.p.z += 0.01f;
+    near.i += 1;
+    CHECK(differs(near, seen) == (uint64_t{1} | uint64_t{1} << 2 | uint64_t{1} << 4));
     // malformed: an age of 0
     BitWriter bad;
     bad.writeBool(true);

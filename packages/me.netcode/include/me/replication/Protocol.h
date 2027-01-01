@@ -138,7 +138,8 @@ inline uint64_t readMask(BitReader& r, const ComponentDesc& desc) {
     return r.readBits(static_cast<int>(desc.fields.size()));
 }
 
-// Bit i set when field i (restricted to `candidates`) differs between a and b.
+// Bit i set when field i (restricted to `candidates`) differs between a and b as it would be sent: a quantized value that
+// moved by less than its step is the same.
 uint64_t diffFields(const ComponentDesc& desc, const uint8_t* a, const uint8_t* b, uint64_t candidates);
 void copyFields(const ComponentDesc& desc, uint8_t* dst, const uint8_t* src, uint64_t mask);
 

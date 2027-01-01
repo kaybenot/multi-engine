@@ -1,6 +1,7 @@
 #include "me/replication/Protocol.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -91,7 +92,8 @@ float quatMax(int bits) {
     return kQuatRange * (half + 1.0f) / half;
 }
 
-void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
+// What is sent of a rotation: which component is left out, then the steps of the other three.
+std::array<uint64_t, 4> packedQuat(const FieldDesc& f, const uint8_t* p) {
     float q[4];
     std::memcpy(q, p, 16);
     float len = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
@@ -104,9 +106,17 @@ void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
     for (int i = 1; i < 4; ++i)
         if (std::abs(q[i]) > std::abs(q[largest])) largest = i;
     const float k = (q[largest] < 0.0f ? -1.0f : 1.0f) / len;
-    w.writeBits(static_cast<uint64_t>(largest), 2);
+    std::array<uint64_t, 4> out{static_cast<uint64_t>(largest)};
+    size_t n = 1;
     for (int i = 0; i < 4; ++i)
-        if (i != largest) w.writeQuantized(q[i] * k, -kQuatRange, quatMax(quatBits(f)), quatBits(f));
+        if (i != largest) out[n++] = BitWriter::quantize(q[i] * k, -kQuatRange, quatMax(quatBits(f)), quatBits(f));
+    return out;
+}
+
+void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
+    const std::array<uint64_t, 4> packed = packedQuat(f, p);
+    w.writeBits(packed[0], 2);
+    for (size_t i = 1; i < packed.size(); ++i) w.writeBits(packed[i], quatBits(f));
 }
 
 void readQuat(BitReader& r, const FieldDesc& f, uint8_t* p) {
@@ -263,13 +273,26 @@ bool readFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t
     return r.ok();
 }
 
+namespace {
+// The values of a quantized field are the same once they are sent: what trembles by less than a step (a body at rest and
+// everything attached to it) did not change for a client.
+bool sameWhenSent(const FieldDesc& f, const uint8_t* a, const uint8_t* b) {
+    if (f.kind == FieldKind::Quat) return packedQuat(f, a) == packedQuat(f, b);
+    if ((f.kind != FieldKind::Float && f.kind != FieldKind::Vec3) || deltaLanes(f) == 0) return false;
+    int64_t la[3], lb[3];
+    fieldLanes(f, a, la);
+    fieldLanes(f, b, lb);
+    return std::equal(la, la + deltaLanes(f), lb);
+}
+}  // namespace
+
 uint64_t diffFields(const ComponentDesc& desc, const uint8_t* a, const uint8_t* b, uint64_t candidates) {
     uint64_t result = 0;
     for (size_t i = 0; i < desc.fields.size(); ++i) {
         uint64_t bit = uint64_t{1} << i;
         if (!(candidates & bit)) continue;
         const FieldDesc& f = desc.fields[i];
-        if (std::memcmp(a + f.offset, b + f.offset, f.size) != 0) result |= bit;
+        if (std::memcmp(a + f.offset, b + f.offset, f.size) != 0 && !sameWhenSent(f, a + f.offset, b + f.offset)) result |= bit;
     }
     return result;
 }

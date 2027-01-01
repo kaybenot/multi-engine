@@ -97,6 +97,7 @@ int main() {
                 return probe()->state == 2 && !screen.shown();
             }));
             CHECK(!seen);
+            CHECK(var(screen, "spawned") >= 1.0 && var(screen, "changed") >= 1.0);  // told of the player and of its moves
             CHECK(probe()->ticks == 9);  // the first of ten pieces runs in the tick that starts the work
             CHECK(!town->holdsLoading());
         }
@@ -106,6 +107,9 @@ int main() {
         CHECK(until([&] { return screen.covers(); }));
         CHECK(module->reload(false));
         CHECK(until([&] { return !screen.shown() && !town->holdsLoading(); }));
+        // the new systems are told of changes as the old ones were (they count from 0)
+        town->world().get<Transform>(player)->position = {7, 0, 7};
+        CHECK(until([&] { return var(screen, "changed") == 1.0; }));
         session.stop();
     }
     module.reset();
