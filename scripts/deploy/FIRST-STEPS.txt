@@ -38,6 +38,10 @@ Games for your players
 Give them the whole folder Builds\Windows\<Game>. It brings .NET and the Visual C++ runtime, so players
 install nothing. When a game does not start: the message it shows, and client.log in its folder.
 
+A game for browsers: Build Settings > Web. It needs no other tools (the first time it downloads .NET for
+browsers, about 30 MB). Build And Run opens it in your browser; players get the folder Builds\Web\<Game>
+from any web server.
+
 
 What this package does not do
 -----------------------------

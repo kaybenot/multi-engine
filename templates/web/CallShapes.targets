@@ -1,0 +1,125 @@
+<Project>
+  <!--
+    Calls through function pointers: how C# talks to the engine (NativeApi.cs), and its packages and games may too.
+    .NET's interpreter can only call native functions of the shapes ("two ints and a float, returns a long") that its
+    build made a bridge for, and it makes them for [DllImport] methods alone. MeWriteCallShapes finds the shapes in the
+    metadata of assemblies: signatures (ECMA-335 II.23.2.3) that are not managed ones.
+
+      Output  C# with a [DllImport] for each: the engine's module is linked with it (runtime/web/WebModule.csproj)
+      List    the shapes, a line each: CallShapes.txt beside the module
+      Known   such a list: a shape that is not in it gets a warning (a game's own; templates/web)
+  -->
+  <UsingTask TaskName="MeWriteCallShapes" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Assemblies ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Output ParameterType="System.String" />
+      <List ParameterType="System.String" />
+      <Known ParameterType="System.String" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var shapes = new SortedSet<string>(System.StringComparer.Ordinal);
+        var known = new HashSet<string>(string.IsNullOrEmpty(Known) ? new string[0] : File.ReadAllLines(Known));
+        foreach (var assembly in Assemblies)
+        {
+            byte[] b = File.ReadAllBytes(assembly.ItemSpec);
+            int at = 0;
+            System.Func<int> compressed = () =>  // a number of 1, 2 or 4 bytes
+            {
+                int first = b[at++];
+                if ((first & 0x80) == 0) return first;
+                if ((first & 0x40) == 0) return (first & 0x3F) << 8 | b[at++];
+                at += 3;
+                return (first & 0x1F) << 24 | b[at - 3] << 16 | b[at - 2] << 8 | b[at - 1];
+            };
+            System.Action skipType = null, skipSignature = null;
+            skipSignature = () =>
+            {
+                ++at;
+                for (int types = compressed() + 1; types > 0; --types) skipType();
+            };
+            skipType = () =>
+            {
+                int type = b[at++];
+                if (type == 0x0F || type == 0x10 || type == 0x1D) skipType();                       // pointer, ref, array
+                else if (type == 0x11 || type == 0x12) compressed();                                 // struct, class
+                else if (type == 0x1B) skipSignature();                                              // function pointer
+                else if (type == 0x1F || type == 0x20) { compressed(); skipType(); }                 // modifier
+                else if (type == 0 || type > 0x1C || type >= 0x13 && type <= 0x17) throw new InvalidDataException();
+            };
+            System.Func<char> letter = () =>
+            {
+                while (b[at] == 0x1F || b[at] == 0x20) { ++at; compressed(); }
+                int type = b[at], start = at;
+                skipType();
+                if (type == 0x01) return 'V';
+                if (type >= 0x02 && type <= 0x09 || type == 0x0F || type == 0x18 || type == 0x19) return 'I';
+                if (type == 0x1B) return 'X';  // the interpreter does not know it
+                if (type == 0x0A || type == 0x0B) return 'L';
+                if (type == 0x0C) return 'F';
+                if (type == 0x0D) return 'D';
+                throw new InvalidDataException();  // a struct by value: use a pointer
+            };
+
+            int root = 0;
+            while (root + 4 <= b.Length && !(b[root] == 'B' && b[root + 1] == 'S' && b[root + 2] == 'J' && b[root + 3] == 'B')) ++root;
+            if (root + 20 > b.Length) continue;  // not a .NET assembly
+            at = root + 16 + System.BitConverter.ToInt32(b, root + 12) + 2;
+            int streams = System.BitConverter.ToInt16(b, at), blobs = 0, blobsEnd = 0;
+            at += 2;
+            for (; streams > 0; --streams)
+            {
+                int offset = System.BitConverter.ToInt32(b, at), size = System.BitConverter.ToInt32(b, at + 4), name = at += 8;
+                while (b[at] != 0) ++at;
+                if (Encoding.ASCII.GetString(b, name, at - name) == "#Blob") { blobs = root + offset; blobsEnd = blobs + size; }
+                at = name + (at - name) / 4 * 4 + 4;
+            }
+            // (every blob is tried: one of another kind that reads like a signature only adds a bridge nobody uses)
+            for (int next = blobs; next < blobsEnd;)
+            {
+                at = next;
+                int size = compressed(), start = at;
+                next = at + size;
+                if (size < 3 || next > blobsEnd || b[at] != 1 && b[at] != 2 && b[at] != 9) continue;  // cdecl, stdcall, unmanaged
+                ++at;
+                try
+                {
+                    int types = compressed() + 1;
+                    var shape = new StringBuilder();
+                    for (; types > 0 && at < next; --types) shape.Append(letter());
+                    if (types == 0 && at == next && shape.ToString().IndexOf('V', 1) < 0)
+                    {
+                        if (shape.ToString().IndexOf('X') < 0)
+                        {
+                            if (shapes.Add(shape.ToString()) && !string.IsNullOrEmpty(Known) && !known.Contains(shape.ToString()))
+                                Log.LogWarning(assembly.ItemSpec + ": seems to call a native function through a function pointer of a kind (" + shape +
+                                               ": what it returns, then its parameters; I int, L long, F float, D double, V void) that the engine for " +
+                                               "the browser has no way to call. Calling it ends the game in a browser.");
+                        }
+                        else Log.LogWarning(assembly.ItemSpec + ": a native function (a function pointer's type) takes or returns a function pointer. " +
+                                            "Calling it ends the game in a browser: make that a void*.");
+                    }
+                }
+                catch (InvalidDataException) { }
+                catch (System.IndexOutOfRangeException) { }
+            }
+        }
+        if (!string.IsNullOrEmpty(List)) File.WriteAllLines(List, shapes);
+        if (!string.IsNullOrEmpty(Output))
+        {
+            var names = new Dictionary<char, string> { { 'V', "void" }, { 'I', "int" }, { 'L', "long" }, { 'F', "float" }, { 'D', "double" } };
+            var code = new StringBuilder("// generated by templates/web/CallShapes.targets: never called, see there\nstatic class CallShapes\n{\n");
+            foreach (string shape in shapes)
+                code.Append("    [System.Runtime.InteropServices.DllImport(\"call.shapes\")] static extern ").Append(names[shape[0]]).Append(" ").Append(shape).Append("(")
+                    .Append(string.Join(", ", shape.Skip(1).Select((c, i) => names[c] + " a" + i))).Append(");\n");
+            string text = code.Append("}\n").ToString();
+            if (!File.Exists(Output) || File.ReadAllText(Output) != text) File.WriteAllText(Output, text);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

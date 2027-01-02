@@ -8,9 +8,11 @@ how it works and what is still open. The renderer part started as the browser pr
 ## 1. Decision
 
 - **C# runs as .NET's own WebAssembly runtime (Mono, `browser-wasm`), with the engine linked into its module.**
-  The engine's C++ is compiled with Emscripten into one object (`MultiEngineWeb.o`), and the game's .NET WebAssembly
-  project (`templates/web`) links it as a native library: C# and C++ share one memory and call each other directly,
+  The engine's C++ is compiled with Emscripten into one object (`MultiEngineWeb.o`), which a .NET WebAssembly
+  project links as a native library: C# and C++ share one memory and call each other directly,
   the way `NativeApi.h` does on the desktop (function pointers), with no JavaScript in between.
+- **The module is linked once, when the engine is built, not for every game** (§3.3). C# is interpreted, so a game adds only
+  its assemblies. A release brings the module, and an installed engine makes Web builds with nothing but the .NET SDK.
 - **.NET 11.** Its workload (`wasm-tools`) has the engine's Emscripten, 6.0.2, so the runtime links with the engine as it
   is. Web builds started on .NET 10 (Emscripten 3.1.56) with a patched copy of the runtime's JavaScript glue (§8).
 - **Nothing waits.** A browser page must return to the browser every frame; the engine never blocks and the build
@@ -26,6 +28,7 @@ how it works and what is still open. The renderer part started as the browser pr
 | Question | Options | Chosen, why |
 |---|---|---|
 | C# | (a) wait for .NET 11 (newer Emscripten in the workload); (b) .NET 10 + the engine's Emscripten + a glue patch; (c) NativeAOT-LLVM (experimental, no supported workload); (d) C# compiled to JavaScript | (b) at first, (a) since .NET 11 is out: the same Emscripten on both sides and no patch |
+| What a game's author installs | (a) emsdk, `wasm-tools` and the engine's sources, as at first; (b) the editor downloads and runs all of them; (c) the release has `MultiEngineWeb.o` and each game links it; (d) the release has the linked module | (d): (a) is a day of work for one button; (b) hides it, but takes gigabytes of disk and a long first build; (c) still needs Emscripten and the workload. (d) adds about 14 MB to a release and makes every Web build faster, since nothing is linked. Its price: §7 |
 | Waiting for the GPU | (a) `-sASYNCIFY` (the probe's first version); (b) JSPI; (c) never wait | (c): Asyncify costs size and time on every wait and unwinds the stack under Mono's feet; JSPI is not in every browser. The backend only had a few waits (§3.2) |
 | The main loop | (a) a callback per frame with the client's state in a struct; (b) a C++20 coroutine | (b): `runClient` keeps its locals and its order; `co_await NextFrame{}` is the only difference, the desktop resumes it in a loop |
 | Networking | (a) WebSocket (TCP); (b) WebTransport (HTTP/3 datagrams) | (a): every browser, any proxy or host, a small server in the engine. Head-of-line blocking under loss is the price; the server drops unreliable messages to a connection that falls behind. (b) needs HTTP/3 and QUIC on the server: a later transport behind the same interface |
@@ -45,8 +48,10 @@ how it works and what is still open. The renderer part started as the browser pr
   and `me_link_packages` links every package of the build. `package.json` `"platforms"` says where a package runs;
   one without `web` (ENet, Steam Audio, editor tools) is not built for the web and `PackageSet` skips it at load.
 - The client (`runtime/client/main.cpp`) and every web package are partially linked (`-r`) into
-  `build/web/bin/MultiEngineWeb.o` (about 41 MB), with `MultiEngineWeb.rsp`: the link flags
-  the final link needs (the WebGPU port, `-lwebsocket.js`, the engine's flags).
+  `build/web/bin/MultiEngineWeb.o`, with `MultiEngineWeb.rsp`: the link flags the final link needs (the WebGPU port,
+  `-lwebsocket.js`, the engine's flags).
+- Then `runtime/web/WebModule.csproj` links it with .NET's runtime into the module games use, `build/web/module` (§3.3). This
+  takes the `wasm-tools` workload and the engine's C# (`bin/managed`).
 - `web test` also builds `engine_tests`, `prefab_tests`, `content_package_tests` and `realtime_tests` and runs them in
   Node.js (all pass; the replication fingerprint check is skipped there, since `sin`/`cos` of the wasm libm differ by
   a few bits).
@@ -65,16 +70,33 @@ The desktop backend waited on WebGPU futures in a few places. In a browser:
   warning (the renderer reads them two frames late anyway). Destroying a buffer abandons its map.
 - Shader and pipeline errors are logged when the browser reports them (callbacks), not waited for.
 
-### 3.3. C# in the module (`templates/web`)
+### 3.3. C# in the module (`runtime/web`, `templates/web`)
 
-- `Game.Web.csproj`: `Microsoft.NET.Sdk.WebAssembly`, net11.0, `WasmBuildNative`, SIMD and wasm exceptions (as the
-  engine), `InvariantGlobalization`, trimmed (below), no native
-  debug symbols and no `wasm-opt` (its DWARF and `trunc_sat` handling fails on the engine's object), and
-  `NativeFileReference` `MultiEngineWeb.o` with `EmccExtraLDFlags @MultiEngineWeb.rsp`. The game's `Managed/*.dll`
-  are references; `GameAssemblies.g.cs` lists them for the engine.
-- `WebRuntime.targets` makes the .NET workload link with the active emsdk, whose cache has the WebGPU port: it points
+**The engine's module** (`runtime/web/WebModule.csproj`, run by `build.bat web`) is `dotnet.native.wasm` and
+`dotnet.native.js`: .NET's runtime, its interpreter and the engine.
+
+- `Microsoft.NET.Sdk.WebAssembly`, net11.0, `WasmBuildNative`, SIMD and wasm exceptions (as the engine),
+  `InvariantGlobalization`, no native debug symbols and no `wasm-opt` (its DWARF and `trunc_sat` handling fails on the
+  engine's object), and `NativeFileReference` `MultiEngineWeb.o` with `EmccExtraLDFlags @MultiEngineWeb.rsp`.
+- `WebModule.targets` makes the .NET workload link with the active emsdk, whose cache has the WebGPU port: it points
   `EmscriptenSdkToolsPath`, `EmscriptenUpstreamBinPath`, `EmscriptenUpstreamEmscriptenPath`, `EmscriptenNodeToolsPath`,
   `EmscriptenPrependPATH` and `WasmCachePath` at it.
+- What C# can call is fixed when a module is linked: a table of the `[DllImport]` functions, bridges for the shapes of calls
+  (below), entries for `[UnmanagedCallersOnly]` methods. The build makes them from the assemblies it is given: all of .NET's
+  (so it is not trimmed), `Engine.Managed` and every package's.
+- `WasmLinkIcalls` is off: the table of .NET's internal calls that the build links otherwise finds them by metadata token, and
+  the tokens of a game's trimmed `System.Private.CoreLib` are other ones ("runtime and class libraries are out of sync").
+  .NET's usual table finds them by name. The other tables do that anyway.
+- Beside the module are `MeWebModule.props`, the exact version of .NET it was linked with, and `CallShapes.txt`.
+
+**A game's project** (`templates/web/Game.Web.csproj`) builds nothing native:
+
+- The module goes in the place of the runtime pack's `dotnet.native.*` (`WasmNativeAsset`, as the workload hands over what it
+  linked). The rest of the runtime pack (`System.Private.CoreLib`, `dotnet.runtime.js`) must be of the same version, so
+  `WebRuntime.targets` sets the version of `KnownRuntimePack` from `MeWebModule.props`, whatever SDK the author has. NuGet
+  downloads it once (25 MB, and 6 MB for the WebAssembly SDK and the trimmer).
+- `WasmNativeWorkload` is off: an SDK that has the `wasm-tools` workload would otherwise insist on linking.
+- The game's `Managed/*.dll` are references; `GameAssemblies.g.cs` lists them for the engine.
 - `Program.cs` calls `WebHost.Run("/game", args, assemblies)`: C# calls `me_web_main` (`DllImport("MultiEngineWeb")`)
   with the address of `Bootstrap.Init`; the engine registers it with `DotNetHost::registerFunction` (there is no
   hostfxr in a browser), changes to `/game`, and starts the client coroutine from `emscripten_set_main_loop`. `Main`
@@ -87,8 +109,9 @@ The desktop backend waited on WebGPU futures in a few places. In a browser:
   `TrimmerRootAssembly` for its assembly.
 - **Calls through function pointers** (all of `NativeApi`): .NET's interpreter calls native functions only of shapes
   the build made a bridge for, and the build makes them for `[DllImport]` methods. The untrimmed framework happened to
-  have enough of those. `WebRuntime.targets` now reads the shapes from the assemblies' metadata and generates
-  a `[DllImport]` for each (`CallShapes.g.cs`). A function that takes a function pointer has no bridge at all: such a
+  have enough of those. `templates/web/CallShapes.targets` reads the shapes from the assemblies' metadata, and the module is
+  linked with a `[DllImport]` for each (`CallShapes.g.cs`). A game's build warns about a shape in the game's own code that the
+  module does not have. A function that takes a function pointer has no bridge at all: such a
   parameter must be a `void*` (`EventSubscribe` was one: any `[Handler]` of an event ended the game), the build warns.
 - `wwwroot/main.js` downloads the game's packages (§3.7) and the runtime side by side, starts .NET, writes the loose
   files (`game.json`, `client.json`) to `/game` in its file system, then runs `Main`. A web server that does not
@@ -97,16 +120,20 @@ The desktop backend waited on WebGPU futures in a few places. In a browser:
 - **The packages' C#** calls its package's C functions with `[DllImport("me.audio")]` and the like. In a browser there
   are no such libraries, so the .NET build has to know that they are in the module: CMake links every package whole
   (`--whole-archive`; nothing in C++ refers to those functions) and lists the packages in `MultiEngineWeb.packages`,
-  which `WebRuntime.targets` adds to the libraries the runtime's P/Invoke table is generated for.
+  which `WebModule.targets` adds to the libraries the runtime's P/Invoke table is generated for.
 
 ### 3.4. The editor's Web build
 
 Build Settings → Web (and the MCP tool `game_build` with `platform: "Web"`): the client folder is assembled as for
-any platform in `Library/WebBuild/game` (C# of the packages that run in a browser, WGSL shaders from the engine's web
-build, content packed into `.mepak` packages, §3.7), then `templates/web` is published with `dotnet publish` against
-`build/web/bin`, which the editor makes with `build.bat web` the first time. The result is a static site in
+any platform in `Library/WebBuild/game` (C# of the packages that run in a browser, WGSL shaders of the engine
+for the browser, content packed into `.mepak` packages, §3.7), then `templates/web` is published with `dotnet publish`. The
+engine for the browser is in `<engine>/web` of an installed engine (with `threads/` and `shaders/`; the release workflow's job
+`web` makes it for the archives of all platforms); from the engine's sources the editor makes `build/web/module` with `build.bat web`
+the first time. `me.graphics.webgpu` is part of every Web build, also when the project has it off: a browser has no other
+graphics API. The result is a static site in
 `Builds/Web/<Game>/` (`index.html`, `_framework/`, `game/`) to put on any web server. The toolchain check looks for
-emsdk (`EMSDK`) and the .NET 11 SDK with `wasm-tools`. A multiplayer game's Web build has no server folder; its
+the .NET 11 SDK, and only where the engine for the browser is missing for emsdk (`EMSDK`) and `wasm-tools`. Build And Run starts
+`Engine.Tools serve`, a small web server for this computer alone with the headers for threads (§3.8), which opens the browser. A multiplayer game's Web build has no server folder; its
 client gets `client.json` as usual.
 
 ### 3.5. Networking (`me.net.websocket`)
@@ -181,7 +208,7 @@ and `Cross-Origin-Embedder-Policy: require-corp`. Many hosts cannot, and a modul
   The game's content is shared.
 - **A project turns it on** (Project Settings → Player → Threads in the browser, `webThreads`, off by default): it doubles
   the time a Web build takes and helps only on a server with the headers. The build writes them into `_headers`, which Netlify
-  and Cloudflare Pages read. `scripts/serve_web.py` serves a build on this computer with the headers (or `--no-threads`).
+  and Cloudflare Pages read. `Engine.Tools serve` serves a build on this computer with the headers (or `--no-threads`).
 - **The game runs in a worker.** .NET's threaded runtime moves `Main` off the page's thread. A worker has WebGPU, but no
   document and no `AudioContext`: what needs them is called on the page's thread and waited for (`me::onPage`, `me/core/WebPage.h`, and
   `MAIN_THREAD_EM_ASM`). It draws into an `OffscreenCanvas`: a second canvas, `#picture`, under `#canvas`, which stays with SDL for its input.
@@ -216,6 +243,9 @@ and `Cross-Origin-Embedder-Policy: require-corp`. Many hosts cannot, and a modul
   | everything | 11.1 MB | 5.4 MB |
   | of it `dotnet.native.wasm` (runtime + engine) | 4.2 MB | 3.7 MB |
 
+- The module linked once for every game (§3.3) keeps the whole native part of .NET: the smoke game's `_framework` is 6.3 MB
+  (brotli), `dotnet.native.wasm` 4.8 MB of it. In a release archive it takes about 6.5 MB without threads, as much with them, and
+  0.6 MB for the WGSL shaders.
 - `wasm-opt -Os` over the trimmed module saves another 0.25 MB and takes 50 s: not done.
 - Headless Chromium with SwiftShader (CPU WebGPU, 4 cores): about 0.6 s a frame for the probe's scene. Not measured on
   a real GPU in a browser yet.
@@ -236,7 +266,8 @@ and `Cross-Origin-Embedder-Policy: require-corp`. Many hosts cannot, and a modul
 - `websocket_tests` (package me.net.websocket): RFC examples, plaintext and encrypted connections, a pinned key,
   refusals, limits.
 - With `ME_WEB_THREADS=1` the smoke test plays the build with threads on a page with the headers.
-- CI runs the smoke test (singleplayer) and the tests in Node.js in its jobs `web` and `web-threads`, which install emsdk and `wasm-tools`.
+- CI runs the smoke test (singleplayer) and the tests in Node.js in its jobs `web` and `web-threads`, which install emsdk and `wasm-tools` to build the
+  module; the game itself is published without emsdk's variables.
 
 ## 7. Limits and open issues
 
@@ -250,8 +281,9 @@ and `Cross-Origin-Embedder-Policy: require-corp`. Many hosts cannot, and a modul
   breaks it off; mixing on the audio thread is possible in the build with threads, but not done.
 - **Host co-op** cannot run in a page (it cannot listen); joining a friend by code needs UDP. A browser can play
   singleplayer or on a dedicated server.
-- **An installed engine** (from the hub) has no `build/web`: Web builds need the engine's sources or a future release
-  archive with `build/web/bin` and its shaders.
+- **One module for every game** has what .NET and the engine's packages call, not what a game's own C# might add: a
+  `[DllImport]` of a C function no package has, an `[UnmanagedCallersOnly]` method or a call through a function pointer of a new
+  shape (the build warns about that one) ends the game in a browser. C++ of a project's own packages is not there either, as before.
 - The canvas is configured as `rgba8unorm`; browsers that prefer `bgra8unorm` add a copy (a console message in
   Chromium). The swapchain could use the preferred format.
 - The editor's Web build was written and checked for syntax in the cloud, not run: the same steps are run by the smoke
@@ -267,3 +299,8 @@ and `Cross-Origin-Embedder-Policy: require-corp`. Many hosts cannot, and a modul
   that has them (Chrome and Edge 137, Firefox 131, Safari 18.4), not only WebGPU.
 - `SecureChannel` moved to `me.netcode` so that both transports share it.
 - The client's loop became a coroutine instead of a per-frame callback, so the desktop and the browser share all of it.
+- At first every game linked the engine with .NET itself, which took emsdk, the `wasm-tools` workload and the engine's
+  sources. The first person who tried it from an installed engine was told so by the editor and gave up. Now the engine's
+  build links it once and releases bring the result.
+- An installed engine had no `.wgsl` files, only SPIR-V, so `--rhi=webgpu` and Web builds found no shaders there. Builds of games with
+  WebGPU take them from `<engine>/web/shaders`.
