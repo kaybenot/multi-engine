@@ -552,6 +552,7 @@ private:
         bool isOwner = false;
         uint32_t starvation = 0;  // ticks with pending changes that did not fit into the budget
         Tick lastSent = 0;        // the last snapshot it was in (distance-based send interval)
+        Tick quiet = 0;           // the last tick that found nothing to send, with everything confirmed (see noteChanges)
         std::unordered_map<ComponentId, CompShadow> comps;
         // a far member of a crowd (CrowdMember): this client has only its look, and its place from sheets
         bool simplified = false;
@@ -666,6 +667,9 @@ private:
     // radii and positions (replicated entities only).
     void syncInterest();
     void reclassify(EntityId e);
+    // Which entities have a replicated value that changed since the last tick: once for all players, so that what rests
+    // costs each of them nothing.
+    void noteChanges();
     EntityId controlledCharacter(const Member& m);
     void applyAck(Member& m, Tick tick);
     void replicate();
@@ -773,6 +777,14 @@ private:
     std::unordered_map<uint64_t, uint64_t> driven_;
     std::unordered_map<ClientId, Member> members_;
     Stats stats_;
+    // noteChanges: by component id, the values its entities had when they last changed (in the order of the world's storage),
+    // and the tick in which something of an entity changed last.
+    struct Seen {
+        std::vector<EntityId> entities;
+        std::vector<uint8_t> data;
+    };
+    std::vector<Seen> seen_;
+    detail::SparsePages<Tick, Tick{0}> changedAt_;
 };
 
 }  // namespace me
