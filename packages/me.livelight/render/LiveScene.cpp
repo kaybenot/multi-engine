@@ -322,7 +322,8 @@ void LiveScene::gather(const ExtensionFrame& frame, const Settings& settings, co
         }
         if (k.looked != groupsMade_) findGroup(k);
         if (!near && !k.joined.group) continue;  // (what is in a group of near objects stays in it)
-        if (k.mesh.indexCount < 3 || lookOf(k.material).transparent) continue;
+        if (k.mesh.indexCount < 3) continue;
+        if (const MaterialLook& look = lookOf(k.material); look.transparent || (raysPass(look) && !items[i].values)) continue;
         if (near && k.entity && k.seen && (k.moves || k.carrier)) {
             LiveCarriers::Body& b = bodies_.emplace_back();
             b.entity = k.entity;

@@ -25,6 +25,7 @@
 #include "Graph.h"
 #include "LiveCarriers.h"
 #include "LiveLightRendering.h"
+#include "LiveScene.h"
 #include "StandardLitGraph.h"
 #include "SurfaceGraphs.h"
 #include "me/core/Log.h"
@@ -1328,6 +1329,24 @@ void testGround(Stage& s) {
     CHECK(std::abs(is.x / 1.4f - 0.93f) < 0.12f && std::abs(is.y - 0.095f) < 0.05f);
 }
 
+// Leaves with a cutoff above every alpha are left out of the scene for rays, without a graphics card.
+void testPassed() {
+    std::printf("what rays pass\n");
+    MaterialLook leaves;
+    leaves.clip = true;
+    leaves.baseMap = 1;
+    leaves.cutoff = 2.0f;
+    CHECK(raysPass(leaves));
+    leaves.cutoff = 1.0f;  // (a full alpha still stops a ray)
+    CHECK(!raysPass(leaves));
+    leaves.cutoff = 2.0f;
+    leaves.baseMap = 0;  // (without a texture nothing is cut)
+    CHECK(!raysPass(leaves));
+    leaves.baseMap = 1;
+    leaves.clip = false;
+    CHECK(!raysPass(leaves));
+}
+
 // Who moves with whom (LiveCarriers.h), without a graphics card.
 void testCarriers() {
     std::printf("what moves as one\n");
@@ -1490,6 +1509,7 @@ int main(int argc, char** argv) {
         else if (arg == "--validation") context.validation = true;
         else if (std::string flagError; parseGraphicsFlag(argv[i], context, &flagError) && !flagError.empty()) std::printf("%s\n", flagError.c_str());
     }
+    if (only.empty() || only == "passed") testPassed();
     if (only.empty() || only == "carriers") testCarriers();
     if (only == "carriers") return me::testing::report("livelight_tests");
     const char* skip = std::getenv("ME_TEST_SKIP_GPU");

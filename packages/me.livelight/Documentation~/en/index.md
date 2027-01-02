@@ -74,4 +74,5 @@ public static class RayTracingOption
 
 - After a change, most of the light follows within a second. In closed bright rooms it takes longer, because light goes from wall to wall.
 - Off the screen, rays see simple materials: the properties `_BaseColor`, `_BaseMap`, `_EmissionColor`, `_EmissionMap`, `_Smoothness` and the alpha clip. Name the properties of your shader graphs like this. What a graph computes itself shows in reflections only while it is on screen.
+- Rays through many cut-out leaves are the most expensive ones. A material whose shader cuts by itself can have a `_Cutoff` above 1: its leaves and grass are then left out for rays, neither block light nor reflect it, and cost the rays nothing.
 - Transparent objects do not show up in traced reflections.
