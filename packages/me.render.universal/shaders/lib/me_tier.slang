@@ -83,7 +83,8 @@ float meLoadLevel(int4 c) { return float(c.w); }
 // Browsers let a fragment shader read 16 textures, the renderer's and the material's together. Some of the renderer's give way
 // in WGSL when a material brings many (ME_MATERIAL_TEXTURES: how many; shader graphs get it from the compiler, other shaders
 // define it before their includes), what is missed least first: contact shadows, the normals screen-space GI is told apart by,
-// the clouds' shadows, decals (and the patterns of lights in the same texture), the directions of lightmaps. Ambient occlusion and screen-space reflections are off on the
+// the clouds' shadows, decals (and the patterns of lights in the same texture), the directions of lightmaps, reflection probes (the sky
+// is reflected instead). Ambient occlusion and screen-space reflections are off on the
 // Compat tier, so its shaders do not name them (me_lighting.slang). shadergraph_tests counts.
 #ifndef ME_MATERIAL_TEXTURES
 #define ME_MATERIAL_TEXTURES 0
@@ -106,12 +107,14 @@ float meLoadLevel(int4 c) { return float(c.w); }
 #define ME_CLOUD_SHADOWS (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES)
 #define ME_DECALS (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES + 1)
 #define ME_LIGHTMAP_DATA (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES + 2)
+#define ME_REFLECTION_PROBES (ME_TEXTURES_OVER <= ME_SCREEN_TEXTURES + 3)
 #else
 #define ME_CONTACT_SHADOWS 1
 #define ME_SSGI_NORMALS 1
 #define ME_CLOUD_SHADOWS 1
 #define ME_DECALS 1
 #define ME_LIGHTMAP_DATA 1
+#define ME_REFLECTION_PROBES 1
 #endif
 
 // Light on ledges narrower than a texel of the GI: asked in a pass of its own, else by the pixels themselves.

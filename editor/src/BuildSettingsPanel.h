@@ -17,6 +17,7 @@ public:
     struct Host {
         std::function<void(bool runAfter)> buildGame;
         std::function<void()> runServer;
+        std::function<void()> runWebGame;
         std::function<void(const std::string& graphics)> runClient;  // the client's graphics as command-line flags
     };
     void setHost(Host host) { host_ = std::move(host); }

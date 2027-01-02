@@ -13,6 +13,8 @@
 #     packages/<id>/          package.json, features.json, include/, locales/, Documentation~/, Samples~/, shaders/
 #     third_party/include/    headers the engine's headers use (nlohmann/json, Vulkan, volk, VMA, ImGui, SDL3)
 #     templates/              new projects and scripts
+#     web/                    the engine for the browser (.NET's runtime and the engine in one WebAssembly module, WGSL
+#                             shaders; threads/: with threads), if it was built: build.bat web, web-threads
 #     branding/               the logo games show ("Made with Multi Engine")
 #     cmake/                  MultiEngineConfig.cmake (find_package(MultiEngine)) + Packages.cmake
 #
@@ -142,6 +144,10 @@ foreach(exe GameServer GameClient MultiEngineRendezvous me-package)
         install(TARGETS ${exe} RUNTIME DESTINATION bin)
     endif()
 endforeach()
+# The engine for the browser (docs/design/web-builds.md): the same files for every platform. OPTIONAL: most builds have none.
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/build/web/module/ DESTINATION web OPTIONAL)
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/build/web-threads/module/ DESTINATION web/threads OPTIONAL)
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/build/web/shaders/ DESTINATION web/shaders OPTIONAL FILES_MATCHING PATTERN "*.wgsl")
 # C# assemblies, tools and documentation built by dotnet (build.bat runs it before CMake)
 foreach(sub managed tools docs generators)
     install(DIRECTORY ${PROJECT_SOURCE_DIR}/bin/${sub}/ DESTINATION bin/${sub} OPTIONAL)

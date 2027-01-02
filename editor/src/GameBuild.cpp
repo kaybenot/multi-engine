@@ -410,30 +410,46 @@ std::string withEmsdk(const fs::path& emsdk, const std::string& command) {
 #endif
 }
 
-// Web: Emscripten (emsdk, the version the engine's web build uses) and the .NET 11 SDK with the wasm-tools workload.
-ToolchainStatus checkWebToolchain() {
+// Web: the .NET SDK, and when the engine's sources have no engine for the browser yet, also what builds it: Emscripten
+// (emsdk) and the wasm-tools workload.
+ToolchainStatus checkWebToolchain(const fs::path& engineDir) {
     ToolchainStatus s;
     s.checked = true;
-    const char* help =
-        "Web builds need emsdk with Emscripten 6.0.2 (emsdk install 6.0.2 && emsdk activate 6.0.2, then set EMSDK to the emsdk folder) "
-        "and the .NET 11 SDK with its WebAssembly tools (dotnet workload install wasm-tools). Then press Check again.";
     std::error_code ec;
+    std::string out;
+    if (GitClient::exec("dotnet --version", out) != 0 || std::atoi(out.c_str()) < kDotNetSdkMajor) {
+        s.summary = "the .NET 11 SDK not found";
+        s.help = "Web builds need the .NET 11 SDK. Then press Check again.";
+        return s;
+    }
+    if (webEngine(engineDir, false).ready()) {
+        s.available = true;
+        s.summary = ".NET 11 and the engine for the browser. The first web build downloads .NET for browsers (about 30 MB).";
+    }
+    if (!installedEngineDir().empty()) {
+        if (!s.available) {
+            s.summary = "this copy of the engine has no engine for the browser (the folder web)";
+            s.help = "Install the engine again: releases have it.";
+        }
+        return s;
+    }
+    // the sources: also wanted for the build with threads, which may not be there yet
     const char* emsdk = std::getenv("EMSDK");
-    if (!emsdk || !*emsdk || !fs::exists(pathFromUtf8(emsdk) / "upstream" / "emscripten" / "emcc.py", ec)) {
+    const bool emscripten = emsdk && *emsdk && fs::exists(pathFromUtf8(emsdk) / "upstream" / "emscripten" / "emcc.py", ec);
+    if (emscripten) s.emsdk = pathFromUtf8(emsdk);
+    if (s.available) return s;
+    const char* help =
+        "The engine's sources build the engine for the browser once. That needs emsdk with Emscripten 6.0.2 (emsdk install 6.0.2 && emsdk activate "
+        "6.0.2, then set EMSDK to the emsdk folder) and .NET's WebAssembly tools (dotnet workload install wasm-tools). Then press Check again. "
+        "An engine installed from a release needs neither.";
+    if (!emscripten) {
         s.summary = "Emscripten not found (the EMSDK variable)";
         s.help = help;
         return s;
     }
-    s.emsdk = pathFromUtf8(emsdk);
     std::string emVersion;
     if (std::ifstream file(s.emsdk / "upstream" / "emscripten" / "emscripten-version.txt"); file) std::getline(file, emVersion);
     emVersion.erase(std::remove(emVersion.begin(), emVersion.end(), '"'), emVersion.end());
-    std::string out;
-    if (GitClient::exec("dotnet --version", out) != 0 || std::atoi(out.c_str()) < kDotNetSdkMajor) {
-        s.summary = "Emscripten " + emVersion + "; the .NET 11 SDK not found";
-        s.help = help;
-        return s;
-    }
     out.clear();
     if (GitClient::exec("dotnet workload list", out) != 0 || out.find("wasm-tools") == std::string::npos) {
         s.summary = "Emscripten " + emVersion + "; .NET without the wasm-tools workload";
@@ -441,14 +457,25 @@ ToolchainStatus checkWebToolchain() {
         return s;
     }
     s.available = true;
-    s.summary = "Emscripten " + emVersion + ", .NET 11 (wasm-tools)";
+    s.summary = "Emscripten " + emVersion + ", .NET 11 (wasm-tools): the first web build also builds the engine for the browser";
     if (emVersion.rfind("6.0.2", 0) != 0) s.summary += "; the engine is tested with Emscripten 6.0.2";
     return s;
 }
 
 }  // namespace
 
-ToolchainStatus checkToolchain(GamePlatform platform) {
+bool WebEngine::ready() const {
+    std::error_code ec;
+    return fs::exists(module / "dotnet.native.wasm", ec) && fs::exists(module / "MeWebModule.props", ec);
+}
+
+WebEngine webEngine(const fs::path& engineDir, bool threads) {
+    const WebEngine released{threads ? engineDir / "web" / "threads" : engineDir / "web", engineDir / "web" / "shaders"};
+    if (released.ready()) return released;
+    return {engineDir / "build" / (threads ? "web-threads" : "web") / "module", engineDir / "build" / "web" / "shaders"};
+}
+
+ToolchainStatus checkToolchain(GamePlatform platform, const fs::path& engineDir) {
     ToolchainStatus s;
     s.checked = true;
     if (platform == hostPlatform()) {
@@ -456,7 +483,7 @@ ToolchainStatus checkToolchain(GamePlatform platform) {
         s.summary = "This machine (the editor's own engine build)";
         return s;
     }
-    if (platform == GamePlatform::Web) return checkWebToolchain();
+    if (platform == GamePlatform::Web) return checkWebToolchain(engineDir);
     if (platform == GamePlatform::MacOS) {
         s.summary = "Only on a Mac";
         s.help = "macOS games are built by the editor running on a Mac (Apple's tools do not run on other systems).";
@@ -532,16 +559,12 @@ bool buildRuntimesInWsl(const GameBuildInput& in, fs::path& binDir, const std::f
     return true;
 }
 
-// The engine for the browser, with threads or without.
-fs::path webEngineBin(const GameBuildInput& in, bool threads) { return in.engineDir / "build" / (threads ? "web-threads" : "web") / "bin"; }
-
-// Web: the engine for the browser (build/web: MultiEngineWeb.o and the WGSL shaders), built with build.bat web /
-// ./build.sh web when it is not there yet (the first web build of an engine takes a while). With threads: web-threads.
+// Web: makes the engine for the browser from the engine's sources when it is not there yet: build.bat web /
+// ./build.sh web, with threads web-threads (it takes a while, once per engine version).
 bool buildEngineForWeb(const GameBuildInput& in, bool threads, const std::function<void(const std::string&)>& log, std::string* error) {
     std::error_code ec;
-    const fs::path bin = webEngineBin(in, threads);
+    if (webEngine(in.engineDir, threads).ready()) return true;
     const std::string target = threads ? "web-threads" : "web";
-    if (fs::exists(bin / "MultiEngineWeb.o", ec)) return true;
 #ifdef _WIN32
     const fs::path script = in.engineDir / "build.bat";
     const std::string command = "cd /d " + quoted(in.engineDir) + " && build.bat " + target;
@@ -549,23 +572,28 @@ bool buildEngineForWeb(const GameBuildInput& in, bool threads, const std::functi
     const fs::path script = in.engineDir / "build.sh";
     const std::string command = "cd " + quoted(in.engineDir) + " && ./build.sh " + target;
 #endif
+    const std::string missing = pathToUtf8(webEngine(in.engineDir, threads).module / "dotnet.native.wasm");
     if (!fs::exists(script, ec)) {
-        if (error) *error = "the engine for the browser is not built (" + pathToUtf8(bin / "MultiEngineWeb.o") + "), and this engine has no sources to build it";
+        if (error) *error = "this copy of the engine has no engine for the browser (" + missing + "): install the engine again";
+        return false;
+    }
+    if (in.toolchain.emsdk.empty()) {
+        if (error) *error = "the engine for the browser is not built (" + missing + "): build it with " + pathToUtf8(script.filename()) + " " + target + " (needs Emscripten: EMSDK)";
         return false;
     }
     log("build: the engine for the browser (" + pathToUtf8(script.filename()) + " " + target + "; once per engine version)");
     const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
         if (!line.empty()) log("[web] " + std::string(line));
     });
-    if (rc != 0 || !fs::exists(bin / "MultiEngineWeb.o", ec)) {
+    if (rc != 0 || !webEngine(in.engineDir, threads).ready()) {
         if (error) *error = "the engine's web build failed (see the console)";
         return false;
     }
     return true;
 }
 
-// Web: the game's client folder (gameDir) linked into a site: templates/web published with dotnet (the runtime, C#
-// and the engine in one WebAssembly module). Returns its wwwroot.
+// Web: the game's client folder (gameDir) made into a site: templates/web published with dotnet (the page, the engine's
+// module and the game's C#). Returns its wwwroot.
 bool publishWebProject(const GameBuildInput& in, bool threads, const fs::path& gameDir, fs::path& wwwroot, const std::function<void(const std::string&)>& log,
                     std::string* error) {
     std::error_code ec;
@@ -576,7 +604,7 @@ bool publishWebProject(const GameBuildInput& in, bool threads, const fs::path& g
         if (error) *error = "the web project template is missing (" + pathToUtf8(templ) + ")";
         return false;
     }
-    // the template over the last build's copy: obj/ stays, so an unchanged runtime is not linked again
+    // the template over the last build's copy: obj/ stays, so what did not change is not made again
     fs::create_directories(project, ec);
     fs::copy(templ, project, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     if (ec) {
@@ -585,9 +613,9 @@ bool publishWebProject(const GameBuildInput& in, bool threads, const fs::path& g
     }
     fs::remove_all(publish, ec);
     const std::string command = "dotnet publish " + quoted(project / "Game.Web.csproj") + " -c Release -nologo -o " + quoted(publish) +
-                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(webEngineBin(in, threads)) + (threads ? " -p:MeThreads=true" : "");
-    log(std::string("build: linking C# and the engine for the browser") + (threads ? ", with threads" : "") + " (dotnet publish, a few minutes the first time)");
-    const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
+                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(webEngine(in.engineDir, threads).module) + (threads ? " -p:MeThreads=true" : "");
+    log(std::string("build: the page with the engine and the game's C#") + (threads ? ", with threads" : "") + " (dotnet publish; the first time it downloads .NET for browsers)");
+    const int rc = runCaptured(command, [&](std::string_view line) {
         if (line.find("error") != std::string_view::npos || line.find("warning") != std::string_view::npos) log("[web] " + std::string(line));
     });
     if (rc != 0 || !fs::exists(publish / "wwwroot" / "index.html", ec)) {
@@ -686,7 +714,6 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (web) {
             if (!buildEngineForWeb(in, false, log, error)) return false;
             if (p.settings.player.webThreads && !buildEngineForWeb(in, true, log, error)) return false;
-            binDir = webEngineBin(in, false);
         } else if (!buildRuntimesInWsl(in, binDir, log, error)) {
             return false;
         }
@@ -758,6 +785,8 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     config.startupScene = p.startupScene;  // projects from before maps (no Maps section): their default map
     config.engineVersion = kEngineVersion;
     config.settings = p.settings;  // network, physics, enabled modules, ...
+    // a browser draws with WebGPU and nothing else: its package is part of every web build, whatever the project enabled
+    if (web) config.settings.packages.enabled["me.graphics.webgpu"] = true;
 
     struct Side {
         const char* label;
@@ -767,7 +796,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         const char* scripts;
     } sides[] = {{"server", serverDir, out.serverExe, serverBin, "Game.Server."}, {"client", clientDir, out.clientExe, clientBin, "Game.Client."}};
 
-    const std::vector<std::string> modules = resolveEnabledPackages(PackageCatalog::instance(), p.settings);
+    const std::vector<std::string> modules = resolveEnabledPackages(PackageCatalog::instance(), config.settings);
     const bool database = std::find(modules.begin(), modules.end(), "me.database") != modules.end();
     // game.json lists the packages (their manifests): the build loads them from its own folder
     for (const std::string& id : modules)
@@ -1010,17 +1039,29 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         ++(ext == ".mesh" ? meshes : ext == ".tex" ? textures : materials);
     }
     // engine shaders: SPIR-V (Vulkan, both tiers), and WGSL when the game has the WebGPU backend (me.graphics.webgpu)
-    // (Web: only WGSL, from the engine's web build)
+    // (Web: only WGSL, from the engine for the browser; an installed engine has those of its desktop games there too)
     const bool webgpu = std::find(modules.begin(), modules.end(), "me.graphics.webgpu") != modules.end();
+    const fs::path webShaders = webEngine(in.engineDir, false).shaders;
     int shaders = 0;
-    for (const auto& entry : fs::directory_iterator(web ? in.engineDir / "build" / "web" / "shaders" : in.shaderDir, ec)) {
-        const fs::path ext = entry.path().extension();
-        if (web ? ext != ".wgsl" : ext != ".spv" && !(webgpu && ext == ".wgsl")) continue;
-        if (!copyFile(entry.path(), clientDir / "shaders" / entry.path().filename(), error)) return false;
-        ++shaders;
+    auto copyShaders = [&](const fs::path& folder, const char* extension) {  // how many; -1: failed
+        int copied = 0;
+        for (const auto& entry : fs::directory_iterator(folder, ec)) {
+            if (entry.path().extension() != extension) continue;
+            if (!copyFile(entry.path(), clientDir / "shaders" / entry.path().filename(), error)) return -1;
+            ++copied;
+        }
+        shaders += copied;
+        return copied;
+    };
+    if (!web && copyShaders(in.shaderDir, ".spv") < 0) return false;
+    if (web || webgpu) {
+        int wgsl = web ? 0 : copyShaders(in.shaderDir, ".wgsl");
+        if (wgsl == 0) wgsl = copyShaders(webShaders, ".wgsl");
+        if (wgsl < 0) return false;
+        if (wgsl == 0 && !web) log("build:   warning: no shaders for WebGPU (" + pathToUtf8(in.shaderDir) + "): the game draws with Vulkan only");
     }
     if (shaders == 0) {
-        if (error) *error = "no compiled shaders in " + pathToUtf8(web ? in.engineDir / "build" / "web" / "shaders" : in.shaderDir);
+        if (error) *error = "no compiled shaders in " + pathToUtf8(web ? webShaders : in.shaderDir);
         return false;
     }
     log("build:   " + std::to_string(meshes) + " meshes, " + std::to_string(textures) + " textures, " + std::to_string(materials) +

@@ -1,15 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
   <!--
-    The web project of a game: the browser's .NET runtime, the game's C# and the engine (MultiEngineWeb.o) in one
-    WebAssembly module, and a page that loads them (docs/design/web-builds.md). The editor's Web build fills it in
-    and publishes it; by hand:
+    The web project of a game: a page with the browser's .NET runtime and the engine in one WebAssembly module (made when
+    the engine was built: runtime/web) and the game's C# beside it (docs/design/web-builds.md). Needs only the .NET SDK. The
+    editor's Web build fills it in and publishes it; by hand:
 
-      dotnet publish Game.Web.csproj -c Release -o out -p:MeGame=<the game's client folder> -p:MeEngineWeb=<engine>/build/web/bin
+      dotnet publish Game.Web.csproj -c Release -o out -p:MeGame=<the game's client folder> -p:MeEngineWeb=<engine>/web
 
     MeGame: a client build (game.json, the content packages or Content/, shaders/ with the .wgsl shaders, Managed/
-    with Engine.Managed.dll, the packages' and the game's assemblies). MeEngineWeb: the engine's web build
-    (build.bat web / ./build.sh web): MultiEngineWeb.o and MultiEngineWeb.rsp. Needs the .NET wasm-tools workload
-    (dotnet workload install wasm-tools) and Emscripten 6.0.2 active (emsdk_env: EMSDK, EMSDK_NODE).
+    with Engine.Managed.dll, the packages' and the game's assemblies). MeEngineWeb: the engine for the browser
+    (dotnet.native.wasm): <engine>/web of an installed engine, <engine>/build/web/module of one built from sources.
   -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -18,10 +17,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>Game.Web</AssemblyName>
-    <!-- the engine's C++ is linked into the runtime's module (NativeFileReference below) -->
-    <WasmBuildNative>true</WasmBuildNative>
-    <WasmEnableSIMD>true</WasmEnableSIMD>
-    <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
+    <!-- nothing native is built: the engine's module has it all (WebRuntime.targets), also where wasm-tools is installed -->
+    <WasmBuildNative>false</WasmBuildNative>
     <!-- .NET's own assemblies are cut down to what the game's, the packages' and the engine's use: half the download.
          Those themselves stay whole (TrimmerRootAssembly below), because the engine finds their types by reflection.
          A game that reaches .NET types only by reflection names their assembly: <TrimmerRootAssembly Include="..." /> -->
@@ -31,18 +28,12 @@
     <!-- (trimming turns this off otherwise: JsonSerializer.Serialize(anyObject) would throw) -->
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <!-- Emscripten 6's binaryen fails on the runtime's DWARF, and the runtime's own wasm-opt pass knows fewer
-         WebAssembly features than the engine uses: neither is needed for a release build -->
-    <WasmNativeDebugSymbols>false</WasmNativeDebugSymbols>
-    <WasmRunWasmOpt>false</WasmRunWasmOpt>
-    <!-- -p:MeThreads=true: the build with threads (MeEngineWeb: the engine's, build/web-threads/bin). It runs only on pages
+    <!-- -p:MeThreads=true: the build with threads (MeEngineWeb: <engine>/web/threads, or build/web-threads/module). It runs only on pages
          sent with the COOP / COEP headers; main.js takes it there, and the build without threads elsewhere -->
     <WasmEnableThreads Condition="'$(MeThreads)' == 'true'">true</WasmEnableThreads>
-    <EmccExtraLDFlags>@&quot;$(MeEngineWeb)/MultiEngineWeb.rsp&quot;</EmccExtraLDFlags>
   </PropertyGroup>
 
   <ItemGroup>
-    <NativeFileReference Include="$(MeEngineWeb)/MultiEngineWeb.o" />
     <!-- Engine.Managed (WebHost), the packages' and the game's assemblies: part of the bundle, loaded by name -->
     <Reference Include="$(MeGame)/Managed/*.dll" />
     <MeGameAssembly Include="$(MeGame)/Managed/*.dll" />

@@ -1,0 +1,73 @@
+<Project>
+  <!--
+    How the .NET WebAssembly build links the engine into its runtime (docs/design/web-builds.md, "C# in the module"):
+
+    1. Emscripten: the emsdk that is active (EMSDK, EMSDK_NODE from emsdk_env), not the workload's copy. Both are 6.0.2,
+       but the engine's objects were compiled with the active one, and its cache has the WebGPU port they need.
+    2. The packages' native functions: C# calls them with [DllImport("me.audio")] and the like, and every such library is
+       in MultiEngineWeb.o (MultiEngineWeb.packages lists them).
+    3. Calls through function pointers (templates/web/CallShapes.targets).
+    4. What a game's build takes: dotnet.native.wasm, dotnet.native.js, CallShapes.txt and MeWebModule.props.
+  -->
+  <Import Project="../../templates/web/CallShapes.targets" />
+
+  <PropertyGroup>
+    <MeEmsdk Condition="'$(MeEmsdk)' == ''">$(EMSDK)</MeEmsdk>
+    <MeEmsdkNode Condition="'$(MeEmsdkNode)' == '' and '$(EMSDK_NODE)' != ''">$([System.IO.Path]::GetDirectoryName($(EMSDK_NODE)))</MeEmsdkNode>
+  </PropertyGroup>
+
+  <Target Name="MeCheckInputs" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(MeWeb)' == '' or !Exists('$(MeWeb)/MultiEngineWeb.o')" Text="MeWeb='$(MeWeb)': MultiEngineWeb.o not found (build.bat web / ./build.sh web makes it and runs this project)" />
+    <Error Condition="!Exists('$(MeManaged)/Engine.Managed.dll')" Text="MeManaged='$(MeManaged)': Engine.Managed.dll not found (dotnet build managed/MultiEngine.sln -c Release)" />
+    <Error Condition="'$(MeEmsdk)' == '' or !Exists('$(MeEmsdk)/upstream/emscripten/emcc.py')" Text="Emscripten not found (EMSDK='$(MeEmsdk)'): install Emscripten 6.0.2 with emsdk and run emsdk_env first" />
+    <Error Condition="'$(MeEmsdkNode)' == '' or !Exists('$(MeEmsdkNode)')" Text="emsdk's Node.js not found (EMSDK_NODE): run emsdk_env first" />
+  </Target>
+
+  <!-- 1. the active emsdk instead of the workload's Emscripten -->
+  <Target Name="MeUseEngineEmscripten" BeforeTargets="_SetupEmscripten">
+    <PropertyGroup>
+      <EmscriptenSdkToolsPath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream'))</EmscriptenSdkToolsPath>
+      <EmscriptenUpstreamBinPath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream', 'bin'))</EmscriptenUpstreamBinPath>
+      <EmscriptenUpstreamEmscriptenPath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream', 'emscripten'))</EmscriptenUpstreamEmscriptenPath>
+      <EmscriptenNodeToolsPath>$([MSBuild]::NormalizeDirectory($(MeEmsdkNode), '..'))</EmscriptenNodeToolsPath>
+      <!-- the emsdk's own cache (not frozen: the WebGPU port and system libraries are built into it once) -->
+      <WasmCachePath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream', 'emscripten', 'cache'))</WasmCachePath>
+    </PropertyGroup>
+    <ItemGroup>
+      <EmscriptenPrependPATH Remove="@(EmscriptenPrependPATH)" />
+      <EmscriptenPrependPATH Include="$(EmscriptenUpstreamBinPath);$(EmscriptenUpstreamEmscriptenPath);$(MeEmsdkNode)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- 2. the libraries that [DllImport] finds in the module -->
+  <Target Name="MePackageLibraries" BeforeTargets="_GenerateManagedToNative">
+    <ReadLinesFromFile File="$(MeWeb)/MultiEngineWeb.packages">
+      <Output TaskParameter="Lines" ItemName="_WasmPInvokeModules" />
+    </ReadLinesFromFile>
+  </Target>
+
+  <!-- 3. a bridge for every shape in the engine's and the packages' assemblies -->
+  <Target Name="MeCallShapes" BeforeTargets="CoreCompile">
+    <MeWriteCallShapes Assemblies="@(MeEngineAssembly)" Output="$(IntermediateOutputPath)CallShapes.g.cs" List="$(IntermediateOutputPath)CallShapes.txt" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)CallShapes.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)CallShapes.g.cs;$(IntermediateOutputPath)CallShapes.txt" />
+    </ItemGroup>
+  </Target>
+
+  <!-- 4. the files of the module -->
+  <Target Name="MeModule" AfterTargets="Publish">
+    <ItemGroup>
+      <_MeModuleFile Include="@(WasmNativeAsset)" Condition="'%(Filename)%(Extension)' == 'dotnet.native.wasm' or '%(Filename)%(Extension)' == 'dotnet.native.js'" />
+      <_MeRuntimePack Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_MeRuntimeVersion>%(_MeRuntimePack.NuGetPackageVersion)</_MeRuntimeVersion>
+    </PropertyGroup>
+    <Error Condition="'@(_MeModuleFile->Count())' != '2' or '$(_MeRuntimeVersion)' == ''" Text="the module was not linked (@(_MeModuleFile)), .NET '$(_MeRuntimeVersion)'" />
+    <Copy SourceFiles="@(_MeModuleFile);$(IntermediateOutputPath)CallShapes.txt" DestinationFolder="$(MeModule)" />
+    <WriteLinesToFile File="$(MeModule)/MeWebModule.props" Overwrite="true"
+                      Lines="&lt;Project&gt;;  &lt;!-- the .NET this engine for the browser was linked with: games take the same (templates/web/WebRuntime.targets) --&gt;;  &lt;PropertyGroup&gt;;    &lt;MeWebRuntimeVersion&gt;$(_MeRuntimeVersion)&lt;/MeWebRuntimeVersion&gt;;  &lt;/PropertyGroup&gt;;&lt;/Project&gt;" />
+    <Message Importance="high" Text="The engine for the browser: $(MeModule) (.NET $(_MeRuntimeVersion))" />
+  </Target>
+</Project>

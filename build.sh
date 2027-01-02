@@ -11,9 +11,10 @@
 #    ./build.sh server              only the dedicated server and the rendezvous service (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
 #    ./build.sh clean               remove build/linux-* (build/macos-*) and bin/
-#    ./build.sh web [test]          the engine for the browser (Emscripten 6.0.2, emsdk_env first): build/web/bin with
-#                                   MultiEngineWeb.o (what a game's web build links, docs/design/web-builds.md) and
-#                                   me_web_probe.html; "web test" also builds the engine tests and runs them in Node.js
+#    ./build.sh web [test]          the engine for the browser (Emscripten 6.0.2, emsdk_env first; .NET's tools: dotnet
+#                                   workload install wasm-tools): build/web/module, what a game's web build takes
+#                                   (docs/design/web-builds.md), and build/web/bin/me_web_probe.html; "web test" also builds
+#                                   the engine tests and runs them in Node.js
 #    ./build.sh web-threads [test]  the same with threads, in build/web-threads: for sites that allow them
 #
 #  Output: build/linux-<config>/bin (build/macos-<config>/bin on a Mac). The Windows editor uses
@@ -70,30 +71,6 @@ LOWER=$(echo "$CONFIG" | tr '[:upper:]' '[:lower:]')
 if [ "$(uname -s)" = Darwin ]; then OS=macos; else OS=linux; fi
 BUILDDIR="build/$OS-$LOWER"
 
-# The browser: its own build folder (Emscripten), no editor, no server, no C# (the game's web project links C#)
-if [ "$WEB" = 1 ]; then
-    command -v emcmake >/dev/null 2>&1 || { echo "ERROR: Emscripten not found: install emsdk 6.0.2 and run 'source <emsdk>/emsdk_env.sh' first."; exit 1; }
-    WEBTHREADS="${WEBTHREADS:-OFF}"
-    WEBDIR=build/web; [ "$WEBTHREADS" = ON ] && WEBDIR=build/web-threads
-    WEBTESTS=OFF
-    [ "$ACTION" = test ] && WEBTESTS=ON
-    echo "=== C++ for the browser (Emscripten, Release, tests $WEBTESTS, threads $WEBTHREADS) ==="
-    emcmake cmake -S . -B $WEBDIR -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=$WEBTESTS -DME_WEB_THREADS=$WEBTHREADS ${ME_CMAKE_ARGS:-}
-    if [ "$WEBTESTS" = ON ]; then cmake --build $WEBDIR; else cmake --build $WEBDIR --target MultiEngineWeb me_web_probe me_pack_game; fi
-    echo "Done: $WEBDIR/bin (MultiEngineWeb.o for game builds, me_web_probe.html: serve the folder over http)"
-    if [ "$WEBTESTS" = ON ]; then
-        echo "=== Tests (Node.js) ==="
-        ctest --test-dir $WEBDIR --output-on-failure -j "$(getconf _NPROCESSORS_ONLN)"
-    fi
-    exit 0
-fi
-
-if [ "$ACTION" = clean ]; then
-    rm -rf "build/$OS-"* bin
-    echo "Cleaned."
-    exit 0
-fi
-
 # changed <stamp> <tag> <outputs> -- <inputs...>: true when the step must run - no stamp, another tag in it (Debug
 # after Release), a missing output (';'-separated), or a file under the inputs newer than the stamp (bin/ and obj/
 # folders skipped). The counterpart of scripts/changed.ps1.
@@ -111,6 +88,46 @@ changed() {
     [ ${#existing[@]} -eq 0 ] && return 1
     [ -n "$(find "${existing[@]}" \( -name bin -o -name obj \) -prune -o -newer "$stamp" -print -quit)" ]
 }
+
+# The browser: its own build folder (Emscripten), no editor and no server
+if [ "$WEB" = 1 ]; then
+    command -v emcmake >/dev/null 2>&1 || { echo "ERROR: Emscripten not found: install emsdk 6.0.2 and run 'source <emsdk>/emsdk_env.sh' first."; exit 1; }
+    WEBTHREADS="${WEBTHREADS:-OFF}"
+    WEBDIR=build/web; [ "$WEBTHREADS" = ON ] && WEBDIR=build/web-threads
+    WEBTESTS=OFF
+    [ "$ACTION" = test ] && WEBTESTS=ON
+    echo "=== C++ for the browser (Emscripten, Release, tests $WEBTESTS, threads $WEBTHREADS) ==="
+    emcmake cmake -S . -B $WEBDIR -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=$WEBTESTS -DME_WEB_THREADS=$WEBTHREADS ${ME_CMAKE_ARGS:-}
+    if [ "$WEBTESTS" = ON ]; then cmake --build $WEBDIR; else cmake --build $WEBDIR --target MultiEngineWeb me_web_probe me_pack_game; fi
+    # .NET's runtime and the engine in one module (runtime/web): the same for every game
+    if command -v dotnet >/dev/null 2>&1 && [[ "$(dotnet workload list)" == *wasm-tools* ]]; then
+        # the engine's C# that is there, whatever its configuration: the module takes only its signatures
+        CS_INPUTS=(managed packages/*/Managed packages/Directory.Build.props)
+        CS_TAG=$(cat bin/.stamps/managed 2>/dev/null || echo Release)
+        if changed bin/.stamps/managed "$CS_TAG" "bin/managed/Engine.Managed.dll" -- "${CS_INPUTS[@]}"; then
+            mkdir -p bin/.stamps
+            echo "$CS_TAG" > bin/.stamps/managed.new
+            dotnet build managed/MultiEngine.sln -c "$CS_TAG" -nologo -v:minimal
+            mv bin/.stamps/managed.new bin/.stamps/managed
+        fi
+        dotnet publish runtime/web/WebModule.csproj -c Release -nologo -v:minimal --artifacts-path $WEBDIR/module-build -o $WEBDIR/module-build/out \
+            -p:MeWeb="$PWD/$WEBDIR/bin" -p:MeModule="$PWD/$WEBDIR/module" $([ "$WEBTHREADS" = ON ] && echo -p:MeThreads=true)
+        echo "Done: $WEBDIR/module (the engine for game builds), $WEBDIR/bin/me_web_probe.html (serve the folder over http)"
+    else
+        echo "WARNING: no .NET SDK with the wasm-tools workload (dotnet workload install wasm-tools): $WEBDIR/module, what game builds need, was not made."
+    fi
+    if [ "$WEBTESTS" = ON ]; then
+        echo "=== Tests (Node.js) ==="
+        ctest --test-dir $WEBDIR --output-on-failure -j "$(getconf _NPROCESSORS_ONLN)"
+    fi
+    exit 0
+fi
+
+if [ "$ACTION" = clean ]; then
+    rm -rf "build/$OS-"* bin
+    echo "Cleaned."
+    exit 0
+fi
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "ERROR: $1 not found. $2"; exit 1; }; }
 need cmake "Install CMake 3.20 or newer."
