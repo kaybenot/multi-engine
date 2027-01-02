@@ -129,7 +129,7 @@ In Intel's Sponza (5.5 million triangles, ivy, curtains; 1440p, RTX 3070, before
 
 - **Walls that were none.** The short ray ran along the surface, and moldings, leaves and the surface's own bumps stopped it. It now runs a little above (at most 0.2 m).
 - **Remembered walls.** A place keeps two bits for each of 4 x 4 parts of its cell: whether its anchor was seen from there, and whether something was in between. A part with both is asked every time, the others once in eight times, because doors move. That needs no memory: the word was only used by the surface cache.
-- **Materials that could cut but do not.** Ivy and curtains use a shader with alpha clipping and a threshold of 0. For rays such a surface is solid, so no texture is read for the triangles a ray passes.
+- **Materials that could cut but do not.** Ivy and curtains use a shader with alpha clipping and a threshold of 0. For rays such a surface is solid, so no texture is read for the triangles a ray passes. The other end is a cutoff above 1, for leaves and grass that are to let every ray pass: they are not in the scene for rays at all, and cost nothing there.
 - **A second ray everywhere is not worth its price.** With a moving camera, two rays per pixel came 5 % closer to the settled picture than one, for twice the cost. *High* now takes four rays where the last picture did not show the surface, and one elsewhere.
 - **Tried and left out**: two rays in place of four for places that have settled. After a fast turn of the camera the picture was twice as far from what it settles at.
 

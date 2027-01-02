@@ -32,6 +32,9 @@ struct LiveInstance {
 };
 static_assert(sizeof(LiveInstance) == 64);
 
+// Cut with more than any alpha has (a cutoff above 1): no ray stops there, but each would ask the texture of every leaf on its way.
+inline bool raysPass(const MaterialLook& look) { return look.clip && look.baseMap && look.cutoff > 1.0f; }
+
 class LiveScene {
 public:
     /// ownTree: for graphics cards without ray tracing units (LiveTree.h). Skinned characters are not in it.
