@@ -218,41 +218,35 @@ void testHeldUploads(render::AppWindow& app) {
     for (const rhi::Buffer x : {first, second, at, back}) device.destroyBuffer(x);
 }
 
-// Held frames that wait for the present before them too (AppWindow::holdPresents): every way, switched between frames and
-// with swapchains made again meanwhile, and no wait that runs out of time.
-void testHeldPresents(render::AppWindow& app) {
-    using Hold = render::WindowBackend::PresentHold;
-    const auto frame = [&] {
-        app.pollEvents({});
-        app.beginUi();
-        app.endFrame({});
-    };
-    if (!app.holdSubmits(true)) return;
-    const std::pair<Hold, const char*> ways[] = {{Hold::Shown, "shown"}, {Hold::Released, "released"}, {Hold::Pause, "a pause"}, {Hold::None, "none"}};
-    for (const auto& [how, name] : ways) {
-        const bool can = app.holdPresents({how});
-        for (int i = 0; i < 4; ++i) frame();
-        double longest = 0;
-        for (int i = 0; i < 12; ++i) {
-            frame();
-            longest = std::max(longest, app.held().ms);
+// The moment a present has to itself before the next held frame (AppWindow::holdSubmits), with and without vsync. A frame
+// that comes later than that anyway does not wait for it, and a short frame loses little.
+void testPresentPause(render::AppWindow& app) {
+    const auto shortest = [&](int beforeMs, int afterMs) {  // sleeps before and after the program looks at the GPU
+        double ms = 1e9;
+        for (int i = 0; i < 6; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(beforeMs));
+            app.waitForFrame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(afterMs));
+            app.pollEvents({});
+            app.beginUi();
+            app.endFrame({});
+            if (i > 0) ms = std::min(ms, app.held().ms);
         }
-        std::printf("  the present before: %s%s, at most %.2f ms\n", name, can ? "" : " (not with this driver)", longest);
-        if (how == Hold::Pause) CHECK(longest >= 1.0);
-        app.setVsync(true);
-        for (int i = 0; i < 3; ++i) frame();
-        app.setVsync(false);
-        for (int i = 0; i < 3; ++i) frame();
+        return ms;
+    };
+    for (const bool vsync : {false, true}) {
+        app.setVsync(vsync);
+        if (!app.holdSubmits(true, 4000)) return;
+        const double right = shortest(40, 0), later = shortest(20, 20);
+        app.holdSubmits(true, 40'000);
+        const double most = shortest(40, 0);  // a fifth of the time since the submit before
+        app.holdSubmits(true, 0);
+        const double none = shortest(40, 0);
+        std::printf("  a present by itself, vsync %s: 4 ms -> %.2f, later anyway %.2f, 40 ms -> %.2f, none %.2f\n", vsync ? "on" : "off", right, later, most, none);
+        CHECK(right > 3.0 && later < 2.0 && most < 20.0 && none < 2.0);
     }
-    // in parts: the first of them before the wait, or none waits (the picture is checked by upscaling_tests' frame in parts)
-    for (const Hold how : {Hold::Pause, Hold::None}) {
-        app.holdPresents({how, 4, 300});
-        for (int i = 0; i < 6; ++i) frame();
-        if (how == Hold::Pause) CHECK(app.held().ms >= 0.3);
-    }
-    // and the window closes right after such a frame, as a game does: its present's fence outlives the swapchain
-    if (app.holdPresents({Hold::Released}))
-        for (int i = 0; i < 4; ++i) frame();
+    app.setVsync(false);
+    app.holdSubmits(false);
 }
 
 }  // namespace
@@ -289,7 +283,7 @@ int main(int argc, char** argv) {
     std::printf("indirect draws on %s\n", app.device().caps().adapterName.c_str());
     testDraws(app.device(), ws.shaderDirectory);
     testHeldUploads(app);
-    testHeldPresents(app);
+    testPresentPause(app);
     app.device().waitIdle();
     app.shutdown();
     CHECK(g_apiErrors == 0);

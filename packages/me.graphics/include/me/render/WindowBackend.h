@@ -124,27 +124,13 @@ public:
 
     /// The wait of holdSubmits() in the last endFrame.
     struct Held {
-        double ms = 0;        ///< how long (0: the GPU was done already)
+        double ms = 0;        ///< how long, with the pause for the present (0: the GPU was done already)
         int64_t untilNs = 0;  ///< when the GPU was done with the frame before (steady clock)
     };
     /// Hands a frame to the GPU only when it is done with the one before, so that nothing stands behind a present. False:
-    /// not possible here, or not needed.
-    virtual bool holdSubmits(bool /*on*/) { return false; }
+    /// not possible here, or not needed. pauseUs: how long the present then has the GPU to itself (AppWindow::holdSubmits).
+    virtual bool holdSubmits(bool /*on*/, uint32_t /*pauseUs*/) { return false; }
     virtual Held held() const { return {}; }
-
-    /// What a held frame waits for besides the GPU, without vsync: the present of the frame before (AppWindow::holdPresents).
-    enum class PresentHold : uint8_t {
-        None,
-        Shown,     ///< the picture reached the display (VK_KHR_present_wait)
-        Released,  ///< the present gave back what it used (VK_KHR / EXT_swapchain_maintenance1)
-        Pause,     ///< nothing to ask: a moment in which the GPU has nothing but the present
-    };
-    struct PresentHolding {
-        PresentHold how = PresentHold::None;
-        uint32_t parts = 0;       ///< over 1: the frame in about this many submissions, the first of them before the wait
-        uint32_t pauseUs = 1000;  ///< how long Pause is, in microseconds
-    };
-    virtual bool holdPresents(const PresentHolding& /*holding*/) { return false; }
 };
 
 using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;

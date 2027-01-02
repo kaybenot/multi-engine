@@ -1163,7 +1163,7 @@ void VulkanContext::legacyBarrier(VkCommandBuffer cmd, const uint8_t* d) {
 
 // ================================================================================ command lists
 
-void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) { translate(cmd, list, 0, nullptr); }
+void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) { translate(cmd, list, nullptr); }
 
 // What stays bound from one pass to the next. A command that replaces an earlier one entirely takes it out; the others keep
 // their order, so that binding them again gives the same state.
@@ -1192,13 +1192,13 @@ void VulkanContext::keepState(rhi::cmd::Op op, const uint8_t* d) {
     boundState_.push_back({op, d});
 }
 
-VkCommandBuffer VulkanContext::translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t parts, uint32_t* split) {
+VkCommandBuffer VulkanContext::translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t* split) {
     using namespace rhi::cmd;
     rhi::CommandList::Reader reader(list);
     Op op;
     const uint8_t* d;
     skipGraphics_ = skipCompute_ = false;
-    const uint32_t perPart = split ? std::max(1u, (frameWork_ + parts - 1) / parts) : 0;
+    const uint32_t perPart = split ? std::max(1u, (frameWork_ + frameParts_ - 1) / frameParts_) : 0;
     uint32_t work = 0, inPart = 0;
     bool rendering = false;
     size_t next = 0;  // in again_

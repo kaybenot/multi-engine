@@ -89,13 +89,14 @@ public:
     // (recording still runs beside the GPU's work). A present needs the GPU for a moment, and with the next frame queued
     // already it may get it only after that frame: two pictures reach the display together, then none for two frames.
     // What Device::submitAsync() was given meanwhile (uploads) goes with the frame too.
+    // The end of a frame is not the end of its present, and a game that submits at once (little CPU work) still gets in
+    // between: pauseUs is the least time from the end of a frame to the next submit, in microseconds (at most a sixth of a
+    // short frame; 0: none). A frame that comes later anyway does not wait. A millisecond was enough on an RTX 3070, 0.3 ms
+    // not always.
     // False when the graphics API does not do it. Without effect while a frame generator is active.
-    bool holdSubmits(bool on);
+    static constexpr uint32_t kPresentPauseUs = 1000;
+    bool holdSubmits(bool on, uint32_t pauseUs = kPresentPauseUs);
     WindowBackend::Held held() const;  // the last endFrame()'s wait for that
-    // Held frames also wait for the present of the frame before, without vsync. The end of a frame is not the end of its
-    // present, and a game that submits at once (little CPU work) still gets in between. False: the driver cannot say
-    // so, and nothing changes.
-    bool holdPresents(const WindowBackend::PresentHolding& holding);
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);

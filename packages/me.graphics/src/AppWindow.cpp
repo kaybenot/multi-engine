@@ -697,8 +697,7 @@ double AppWindow::waitForFrame() {
     return ms;
 }
 
-bool AppWindow::holdPresents(const WindowBackend::PresentHolding& holding) { return backend_ && backend_->holdPresents(holding); }
-bool AppWindow::holdSubmits(bool on) { return backend_ && backend_->holdSubmits(on); }
+bool AppWindow::holdSubmits(bool on, uint32_t pauseUs) { return backend_ && backend_->holdSubmits(on, pauseUs); }
 
 WindowBackend::Held AppWindow::held() const { return backend_ ? backend_->held() : WindowBackend::Held{}; }
 
