@@ -4,6 +4,11 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.6] - 2027-01-02
+
+- Leaves that let every ray pass cost the light's rays nothing (#305)
+- Even pictures without a frame limit on Windows, with and without vertical sync (#306)
+
 ## [0.11.5] - 2027-01-02
 
 - Panes no longer flash white when one pixel has no normal (#298)
