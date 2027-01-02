@@ -156,6 +156,37 @@ void testGiOnTransparent(AppWindow& app, SceneRenderer& scene, const std::string
                 lum(openSky, outsideCard), lum(openGi, outsidePane), lum(openOpaque, outsidePane), lum(openSky, outsidePane));
     if (!compat) CHECK(std::abs(lum(openGi, outsideCard) - lum(openOpaque, outsideCard)) < 0.2f * lum(openOpaque, outsideCard));
     CHECK(std::abs(lum(openGi, outsidePane) - lum(openSky, outsidePane)) < 0.25f * lum(openSky, outsidePane));
+
+    // A mesh with normals that are no numbers (made in code from the cross product of a quad without area) somewhere in the picture: the
+    // grid asks the whole picture, and one such pixel was enough to turn the reflections of every pane in it white or black (section 36).
+    MeshData broken;
+    for (int i = 0; i < 4; ++i) {
+        MeshVertex v{};
+        v.position[0] = (i & 1) ? 0.5f : -0.5f;
+        v.position[1] = (i & 2) ? 1.0f : 0.0f;
+        for (float& n : v.normal) n = std::numeric_limits<float>::quiet_NaN();
+        v.color = 0xffffffffu;
+        broken.vertices.push_back(v);
+    }
+    broken.indices = {0, 1, 2, 1, 3, 2, 0, 2, 1, 1, 2, 3};  // (seen from both sides)
+    computeBounds(broken);
+    const MeshHandle brokenMesh = scene.addMesh(broken);
+    auto paneFrom = [&](float side, bool withBroken) {
+        inTheOpen(true, matteThrough, smoothThrough);
+        if (withBroken) {
+            items.push_back(box({0.3f, 0.2f, -3.0f}, {0.2f, 0.2f, 1.0f}, 0.5f, 0.5f, 0.5f));
+            items.back().mesh = brokenMesh;
+        }
+        look({0.3f, 1.6f, -3.0f + side * 4.5f}, {0.3f, 1.0f, -3.0f - side});
+        const Image img = frame(30);
+        if (withBroken) img.writePpm(outPrefix + (side > 0.0f ? "_gi_transparent_broken_front.ppm" : "_gi_transparent_broken_back.ppm"));
+        return lum(img, {1.6f, 0.9f, -3.0f + side * 0.01f});
+    };
+    for (const float side : {1.0f, -1.0f}) {
+        const float clean = paneFrom(side, false), beside = paneFrom(side, true);
+        std::printf("  a pane from the %s: %.3f, with broken normals in the picture %.3f\n", side > 0.0f ? "front" : "back", clean, beside);
+        CHECK(std::abs(beside - clean) < 0.02f + 0.1f * clean);
+    }
     view.environment.ssgi.enabled = 0;
     for (const MaterialHandle m : {matte, matteThrough, smooth, smoothThrough}) scene.destroyMaterial(m);
 }

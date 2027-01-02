@@ -87,7 +87,8 @@ int2 ssgiFullPixel(uint2 id) { return int2(id) * int(sp.light.z); }
 // The normal of the surface a low-resolution texel stands for (tex0 = depth pyramid, tex1 = the prepass normals).
 float3 ssgiSurfaceNormal(int2 p, float depth)
 {
-    return meScreenSurfaceNormal(tex0, tex1, p, depth, sp.light.z * 0.5, sp.uvToView, sp.full, meInvViewMatrix());
+    const float3 normal = meScreenSurfaceNormal(tex0, tex1, p, depth, sp.light.z * 0.5, sp.uvToView, sp.full, meInvViewMatrix());
+    return all(isfinite(normal)) ? normal : float3(0, 1, 0);  // (drawn without one; a history would keep what is no number)
 }
 
 // ------------------------------------------------------------------------------ SH (luminance L1, chroma L0)

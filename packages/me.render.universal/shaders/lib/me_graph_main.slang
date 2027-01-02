@@ -145,7 +145,7 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
     MEGraphInput g;
     g.instance = inst;
     g.positionOS = input.position;
-    g.normalOS = normalize(input.normal);
+    g.normalOS = meUnitNormal(input.normal);
     const bool hasTangent = input.tangent.w != 0.0;
     const float tangentSide = input.tangent.w < 0.0 ? -1.0 : 1.0;
     g.tangentOS = hasTangent ? normalize(input.tangent.xyz) : meFallbackTangent(g.normalOS);
