@@ -4,6 +4,14 @@ Every release of Multi Engine, newest first. The release workflow (`.github/work
 section from the titles of the pull requests merged since the previous release; see
 [releases](docs/design/releases.md).
 
+## [0.11.5] - 2027-01-02
+
+- Panes no longer flash white when one pixel has no normal (#298)
+- Build games for browsers with nothing but the downloaded engine (#300)
+- Start Steam before the window so its overlay works, and give runtime meshes better mixed ids (#297)
+- Smoother frames for a game that hosts: server on its own thread without waits, cheaper replication, optimized scripts (#299)
+- Borderless games show their picture again after a quick Alt+Tab; windows keep their frame on the screen (#303)
+
 ## [0.11.4] - 2027-01-01
 
 - Parked vehicles and other resting objects no longer load the network and the processor (#294)
