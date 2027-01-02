@@ -48,7 +48,7 @@ The project's and the player's settings are preferences: when that API cannot ru
 | Light assignment and culling on the GPU (multi-draw indirect) | yes | yes; on WebGPU a draw call per batch instead of multi-draw |
 | Occlusion culling | yes | yes |
 
-**Textures on WebGPU, browsers included.** A shader there reads at most 16 textures, the renderer's and the material's together. A lit material with one texture gets everything; one with more goes without some of the renderer's, in this order: contact shadows, a detail of screen-space global illumination (its normals), cloud shadows, decals and the patterns of lights, the directions of lightmaps. A see-through material keeps everything up to 3 textures. The deferred path lights with 5 textures of its own, so patterns of lights (cookies) do not show there. A lit material with more than 6 textures does not work on WebGPU: put maps together in the channels of one texture, or use a texture array.
+**Textures on WebGPU, browsers included.** A shader there reads at most 16 textures, the renderer's and the material's together. A lit material with one texture gets everything; one with more goes without some of the renderer's, in this order: contact shadows, a detail of screen-space global illumination (its normals), cloud shadows, decals and the patterns of lights, the directions of lightmaps, reflection probes (the sky is reflected instead). A see-through material keeps everything up to 3 textures. The deferred path lights with 5 textures of its own, so patterns of lights (cookies) do not show there. A lit material with more than 7 textures does not work on WebGPU: put maps together in the channels of one texture, or use a texture array.
 
 The renderer applies these limits itself; `SceneRenderer::quality()` returns what it really draws. A game may hide options that are not there on Compat (`Graphics.Tier == GraphicsTier.Compat`).
 
@@ -88,9 +88,11 @@ Both give the same picture as the CPU. The Profiler shows them as the passes "Li
 
 ## Browsers and mobile devices
 
-A game runs in browsers with WebGPU: Build Settings → **Web** makes a site with the whole game (`docs/design/web-builds.md`).
+A game runs in browsers with WebGPU: Build Settings → **Web** makes a site with the whole game (`docs/design/web-builds.md`). An installed engine needs no other tools for it. The first Web build downloads .NET for browsers from the internet (about 30 MB), later ones work without it.
 
-What players download: the engine and .NET (about 5.4 MB), then the game's content. In a game with several maps (Project Settings → Maps), meshes, textures and sounds that **only one map uses** are downloaded when a player goes to that map; the [loading screen](loading-screens.md) waits for them. The build finds this out by itself, and the build log lists the package of each map. To keep the start small:
+**Build And Run** (or **Open in the browser** for the last build) plays the game in your browser, from a small web server that only your computer can reach. Opening `index.html` from the folder does not work: browsers load a game only from a web server. Without the editor: `dotnet <engine>/bin/tools/Engine.Tools.dll serve <Builds/Web/Game> --open`.
+
+What players download: the engine and .NET (about 6.3 MB), then the game's content. In a game with several maps (Project Settings → Maps), meshes, textures and sounds that **only one map uses** are downloaded when a player goes to that map; the [loading screen](loading-screens.md) waits for them. The build finds this out by itself, and the build log lists the package of each map. To keep the start small:
 
 - make a light map (a menu, a hub) the default map: what it uses is part of the first download;
 - refer to assets from scenes and prefabs. An asset a script names (its id, path or name) is downloaded at the start, because any map may ask for it. An id the script puts together while the game runs cannot be seen by the build: such an asset arrives late, with a warning in the browser's console.
@@ -107,7 +109,13 @@ Cross-Origin-Embedder-Policy: require-corp
 - Without them the same site works too: the page takes the build without threads. Nothing has to be changed in the game.
 - Netlify and Cloudflare Pages read the headers from the file `_headers` the build puts into the site. Other servers need them in their configuration. GitHub Pages cannot send them. On itch.io it is an option of the game's page (SharedArrayBuffer support).
 - On such a page, files from other sites (ads, analytics, pictures) load only if those sites allow it.
-- To try it on your computer: `python scripts/serve_web.py <Builds/Web/Game>` in the engine's folder. `?threads=0` in the address turns threads off, to compare.
+- On your computer **Open in the browser** sends them. `?threads=0` in the address turns threads off, to compare.
 - A Web build takes about twice as long with this on.
+
+**Without threads the game's own C# has one thread too.** `Task.Run` works there, its work is done between frames, but nothing may wait for it: `task.Wait()` and `task.Result` of a task that is not done throw `PlatformNotSupportedException`. Look at `task.IsCompleted` every frame instead, or do the work at once when it cannot wait:
+
+```csharp
+if (!task.IsCompleted && OperatingSystem.IsBrowser()) task = Task.FromResult(Make(piece));
+```
 
 Android and iOS: not yet; an estimate of the work is in `docs/design/rhi.md`, chapter "Platformy".

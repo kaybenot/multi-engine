@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!--
+    The engine for the browser as games use it: .NET's runtime and the engine (MultiEngineWeb.o) linked into one WebAssembly
+    module, dotnet.native.wasm. It is the same for every game, because C# is interpreted there: a game's build only puts its
+    assemblies beside it (templates/web), and needs neither Emscripten nor the wasm-tools workload. This project needs both
+    (dotnet workload install wasm-tools; Emscripten 6.0.2 active: emsdk_env). build.bat web / ./build.sh web runs it:
+
+      dotnet publish runtime/web/WebModule.csproj -c Release -p:MeWeb=<build/web/bin> -p:MeModule=<build/web/module>
+
+    Not trimmed: the module must have what any game may call of .NET's own native functions.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <MeManaged Condition="'$(MeManaged)' == ''">$(MSBuildThisFileDirectory)../../bin/managed</MeManaged>
+    <!-- the engine's C++ is linked into the runtime's module (NativeFileReference below) -->
+    <WasmBuildNative>true</WasmBuildNative>
+    <WasmEnableSIMD>true</WasmEnableSIMD>
+    <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
+    <PublishTrimmed>false</PublishTrimmed>
+    <!-- .NET's internal calls found by name. The table the build links otherwise finds them by their number in these very
+         assemblies, and a game's are trimmed: other numbers ("runtime and class libraries are out of sync") -->
+    <WasmLinkIcalls>false</WasmLinkIcalls>
+    <CompressionEnabled>false</CompressionEnabled>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Emscripten 6's binaryen fails on the runtime's DWARF, and the runtime's own wasm-opt pass knows fewer
+         WebAssembly features than the engine uses: neither is needed for a release build -->
+    <WasmNativeDebugSymbols>false</WasmNativeDebugSymbols>
+    <WasmRunWasmOpt>false</WasmRunWasmOpt>
+    <!-- -p:MeThreads=true: with threads (MeWeb: build/web-threads/bin) -->
+    <WasmEnableThreads Condition="'$(MeThreads)' == 'true'">true</WasmEnableThreads>
+    <EmccExtraLDFlags>@&quot;$(MeWeb)/MultiEngineWeb.rsp&quot;</EmccExtraLDFlags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <NativeFileReference Include="$(MeWeb)/MultiEngineWeb.o" />
+    <!-- their [DllImport] and [UnmanagedCallersOnly] methods get their entries in the module -->
+    <MeEngineAssembly Include="$(MeManaged)/Engine.Managed.dll;$(MeManaged)/MultiEngine.*.dll" />
+    <Reference Include="@(MeEngineAssembly)" />
+  </ItemGroup>
+
+  <Import Project="WebModule.targets" />
+</Project>

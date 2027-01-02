@@ -17,8 +17,8 @@
 // Windows through WSL). macOS needs a Mac (and MoltenVK) and is not supported yet.
 //
 // Web (docs/design/web-builds.md): a site, not an executable. The client folder is assembled in
-// Library/WebBuild/game, then the .NET WebAssembly project of templates/web links it with the
-// engine for the browser (<engine>/build/web/bin/MultiEngineWeb.o, made by build.bat web) and C#:
+// Library/WebBuild/game, then the .NET WebAssembly project of templates/web puts it beside the
+// engine for the browser (<engine>/web of a release, or build/web made by build.bat web) and C#:
 //   <project>/Builds/Web/<Game>/index.html (+ _framework/, game/)
 // A web game has no dedicated server of its own: a multiplayer game's server is a Windows or
 // Linux build, which browsers reach over WebSocket.
@@ -52,9 +52,18 @@ struct ToolchainStatus {
     std::string summary;  // English, e.g. "WSL: Ubuntu (cmake, c++, ninja)"
     std::string help;     // what to install when it is not available
     std::string wslDistro;  // Linux on Windows: the distribution to build in
-    std::filesystem::path emsdk;  // Web: the emsdk folder (EMSDK)
+    std::filesystem::path emsdk;  // Web, the engine from sources: the emsdk folder (EMSDK)
 };
-ToolchainStatus checkToolchain(GamePlatform platform);
+ToolchainStatus checkToolchain(GamePlatform platform, const std::filesystem::path& engineDir);
+
+// The engine for the browser (docs/design/web-builds.md): its module, .NET's runtime and the engine in one, and the WGSL
+// shaders. A release brings it in <engine>/web; build.bat web / ./build.sh web makes it from sources in build/web.
+struct WebEngine {
+    std::filesystem::path module;   // dotnet.native.wasm, dotnet.native.js, MeWebModule.props
+    std::filesystem::path shaders;  // *.wgsl, the same with threads and without
+    bool ready() const;
+};
+WebEngine webEngine(const std::filesystem::path& engineDir, bool threads);
 
 struct GameBuildInput {
     Project project;

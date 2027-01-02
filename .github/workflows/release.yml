@@ -2,7 +2,7 @@
 #
 # Every push to main does one of two things:
 #   - the version in CMakeLists.txt has no tag yet (the release pull request was just merged): build the engine
-#     for Windows, Linux and macOS (Apple Silicon), then tag v<version> and publish a GitHub Release with the archives and
+#     for browsers, then for Windows, Linux and macOS (Apple Silicon) with it inside, then tag v<version> and publish a GitHub Release with the archives and
 #     engine-release.json, the manifest the hub reads;
 #   - otherwise: refresh the release pull request (branch release/next): the next version and the changelog of
 #     every pull request merged since the last release.
@@ -57,8 +57,60 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/release/release.py prepare-pr
 
-  windows:
+  # The engine for the browser (docs/design/web-builds.md): in the archive of every platform, so that an installed engine
+  # makes Web builds with nothing but the .NET SDK.
+  web:
+    name: ${{ matrix.target }}
     needs: plan
+    if: needs.plan.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
+    strategy:
+      matrix:
+        target: [web, web-threads]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
+      - name: Tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build ccache
+          dotnet workload install wasm-tools
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 6.0.2
+          "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.2
+      # the compiler cache of CI's job of the same name on main (ci.yml); the tests are CI's too
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: compiler-${{ matrix.target }}-main-${{ github.run_id }}-release
+          restore-keys: compiler-${{ matrix.target }}-main-
+      - name: Build
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash ./build.sh ${{ matrix.target }}
+          ls -l build/${{ matrix.target }}/module
+          [ -f build/${{ matrix.target }}/module/dotnet.native.wasm ]
+      - uses: actions/upload-artifact@v6
+        with:
+          name: engine-${{ matrix.target }}
+          path: |
+            build/${{ matrix.target }}/module
+            build/${{ matrix.target }}/shaders/*.wgsl
+          if-no-files-found: error
+
+  windows:
+    needs: [plan, web]
     if: needs.plan.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
     runs-on: windows-2025
     timeout-minutes: 300
@@ -84,6 +136,15 @@ jobs:
           path: .sccache
           key: sccache-windows-release-${{ github.run_id }}
           restore-keys: sccache-windows-release-
+      # the engine for the browser: cmake --install puts it into the package (cmake/Sdk.cmake)
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine-web
+          path: build/web
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine-web-threads
+          path: build/web-threads
       # deploy.bat: build.bat release, cmake --install into dist\MultiEngine-<version>-<commit>-windows-x64, the MSVC
       # runtime and the start files. The archive gets the plain release name (no commit).
       - name: Build and package
@@ -95,6 +156,9 @@ jobs:
           if (-not $src) { Write-Host '::error::deploy.bat made no dist\MultiEngine-*-windows-x64 folder'; exit 1 }
           if (-not (Select-String -Quiet -SimpleMatch '"tfm": "net11.0"' "$($src.FullName)\bin\tools\Engine.Tools.runtimeconfig.json")) {
             Write-Host '::error::Engine.Tools is not built for .NET 11'; exit 1
+          }
+          foreach ($f in 'web\dotnet.native.wasm', 'web\threads\dotnet.native.wasm', 'web\shaders') {
+            if (-not (Test-Path "$($src.FullName)\$f")) { Write-Host "::error::the package lacks $f"; exit 1 }
           }
           $name = "MultiEngine-${{ needs.plan.outputs.version }}-windows-x64"
           New-Item -ItemType Directory -Force release | Out-Null
@@ -114,7 +178,7 @@ jobs:
           compression-level: 0
 
   linux:
-    needs: plan
+    needs: [plan, web]
     if: needs.plan.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -144,6 +208,15 @@ jobs:
           path: .ccache
           key: ccache-linux-release-${{ github.run_id }}
           restore-keys: ccache-linux-release-
+      # the engine for the browser: cmake --install puts it into the package (cmake/Sdk.cmake)
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine-web
+          path: build/web
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine-web-threads
+          path: build/web-threads
       # the tests are CI's job (the Windows job of ci.yml); the release builds only what it ships
       - name: Build
         env:
@@ -153,7 +226,7 @@ jobs:
         run: |
           name="MultiEngine-${{ needs.plan.outputs.version }}-linux-x64"
           cmake --install build/linux-release --prefix "dist/$name" > /dev/null
-          for f in bin/editor bin/GameServer bin/GameClient bin/managed/Engine.Managed.dll templates/project; do
+          for f in bin/editor bin/GameServer bin/GameClient bin/managed/Engine.Managed.dll templates/project web/dotnet.native.wasm web/threads/dotnet.native.wasm web/shaders; do
             [ -e "dist/$name/$f" ] || { echo "::error::the package lacks $f"; exit 1; }
           done
           grep -q '"tfm": "net11.0"' "dist/$name/bin/tools/Engine.Tools.runtimeconfig.json" ||
@@ -174,7 +247,7 @@ jobs:
           compression-level: 0
 
   macos:
-    needs: plan
+    needs: [plan, web]
     if: needs.plan.outputs.release == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
     runs-on: macos-26
     timeout-minutes: 180
@@ -197,6 +270,15 @@ jobs:
           dotnet-version: 11.0.x  # global.json makes dotnet use it, also next to newer ones
       - name: Tools
         run: brew install ninja ccache
+      # the engine for the browser: cmake --install puts it into the package (cmake/Sdk.cmake)
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine-web
+          path: build/web
+      - uses: actions/download-artifact@v6
+        with:
+          name: engine-web-threads
+          path: build/web-threads
       - uses: actions/cache/restore@v5
         with:
           path: .ccache
@@ -212,7 +294,7 @@ jobs:
         run: |
           name="MultiEngine-${{ needs.plan.outputs.version }}-macos-arm64"
           cmake --install build/macos-release --prefix "dist/$name" > /dev/null
-          for f in bin/editor bin/GameServer bin/GameClient bin/libMoltenVK.dylib bin/managed/Engine.Managed.dll templates/project; do
+          for f in bin/editor bin/GameServer bin/GameClient bin/libMoltenVK.dylib bin/managed/Engine.Managed.dll templates/project web/dotnet.native.wasm web/threads/dotnet.native.wasm web/shaders; do
             [ -e "dist/$name/$f" ] || { echo "::error::the package lacks $f"; exit 1; }
           done
           grep -q '"tfm": "net11.0"' "dist/$name/bin/tools/Engine.Tools.runtimeconfig.json" ||
@@ -244,6 +326,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v6
         with:
+          pattern: "{windows,linux,macos}-*"  # (not engine-web: it is inside them)
           path: release
           merge-multiple: true
       - name: Manifest and notes

@@ -50,13 +50,13 @@ struct ToolchainCache {
     std::map<GamePlatform, ToolchainStatus> done;
     std::map<GamePlatform, std::future<ToolchainStatus>> pending;
 
-    ToolchainStatus get(GamePlatform p, bool recheck = false) {
+    ToolchainStatus get(GamePlatform p, const fs::path& engineDir, bool recheck = false) {
         std::lock_guard lock(mutex);
         if (recheck) done.erase(p);
         if (auto it = done.find(p); it != done.end()) return it->second;
         auto it = pending.find(p);
         if (it == pending.end()) {
-            pending.emplace(p, std::async(std::launch::async, [p] { return checkToolchain(p); }));
+            pending.emplace(p, std::async(std::launch::async, [p, engineDir] { return checkToolchain(p, engineDir); }));
             return {};
         }
         if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return {};
@@ -64,6 +64,17 @@ struct ToolchainCache {
         pending.erase(it);
         done[p] = s;
         return s;
+    }
+
+    // For a build that was asked for before the panel had the answer (an AI assistant's game_build).
+    ToolchainStatus wait(GamePlatform p, const fs::path& engineDir) {
+        ToolchainStatus s = get(p, engineDir);
+        if (s.checked) return s;
+        {
+            std::lock_guard lock(mutex);
+            if (auto it = pending.find(p); it != pending.end()) it->second.wait();
+        }
+        return get(p, engineDir);
     }
 };
 
@@ -83,12 +94,17 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
     if (!projectOpen_ || build_.game.job.running()) return;
     windowOpen("BuildSettings") = true;
     const GamePlatform platform = targetPlatform(build_.game.target);
-    const ToolchainStatus toolchain = toolchains().get(platform);
-    if (platform != hostPlatform() && !toolchain.available) {
-        logError("{}", trf("{} builds are not available here: {}", platformInfo(platform).name, toolchain.checked ? toolchain.summary : tr("still checking...")));
-        return;
+    build_.game.error.clear();
+    if (platform != hostPlatform()) {
+        const ToolchainStatus toolchain = toolchains().wait(platform, options_.engineDir);
+        if (!toolchain.available) {
+            build_.game.error = trf("{} builds are not available here: {}", platformInfo(platform).name, toolchain.summary);
+            logError("{}", build_.game.error);
+            if (!toolchain.help.empty()) logInfo("{}", toolchain.help);
+            return;
+        }
     }
-    if (runAfter && platform != hostPlatform()) {
+    if (runAfter && platform != hostPlatform() && platform != GamePlatform::Web) {
         logWarn("{}", trf("Build And Run starts games only for this machine; the {} build is only built.", platformInfo(platform).name));
         runAfter = false;
     }
@@ -110,7 +126,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         input.platform = targetPlatform(build_.game.built);
         input.serverOnly = build_.game.serverOnly;
         input.engineDir = options_.engineDir;
-        input.toolchain = toolchains().get(input.platform);
+        input.toolchain = toolchains().get(input.platform, options_.engineDir);
         input.runtimeBinDir = options_.binDir;
         input.engineManagedDir = options_.managedDir;
         input.shaderDir = options_.shaderDir;
@@ -168,18 +184,59 @@ void EditorApp::onGameBuildFinished(bool ok) {
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)
         logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 11 runtime must be installed there)."));
     if (platform == GamePlatform::Web)
-        logInfo("{}", tr("Web: put the folder on a web server (or try it with: python -m http.server -d <folder>) and open index.html in a browser with WebGPU."));
+        logInfo("{}", tr("Web: put the game's folder on a web server. To try it on this computer: Build Settings > Open in the browser."));
     if (platform == GamePlatform::Web && project_.settings.player.webThreads)
-        logInfo("{}", tr("Web: threads need a server that sends the COOP and COEP headers. To try them: python scripts/serve_web.py <folder> (in the engine's folder)."));
+        logInfo("{}", tr("Web: threads need a server that sends the COOP and COEP headers (Open in the browser does)."));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::GameBuilt); });
     if (build_.game.runAfter) {
         build_.game.runAfter = false;
+        if (platform == GamePlatform::Web) {
+            runWebGame();
+            return;
+        }
         // A singleplayer game has no server to start: its client runs one (at least one client then).
         const bool dedicated = project_.settings.player.hasDedicatedServer();
         if (dedicated) runServer();
         for (int i = 0; i < std::max(settings_.runClients, dedicated ? 0 : 1); ++i)
             runClient(static_cast<size_t>(i) < settings_.runClientGraphics.size() ? settings_.runClientGraphics[static_cast<size_t>(i)] : std::string());
     }
+}
+
+// The web build on a small web server of this computer (Engine.Tools serve), which opens the browser.
+void EditorApp::runWebGame() {
+    const fs::path site = gameBuildPaths(project_, project_.buildsDir(), GamePlatform::Web).clientExe.parent_path();
+    std::error_code ec;
+    if (!fs::exists(site / "index.html", ec)) {
+        logWarn("{}", tr("No game build yet: Build > Build game."));
+        return;
+    }
+    const std::string label = tr("Web server");
+    for (RunningGame& g : build_.running)  // (one that runs may serve another build)
+        if (g.label == label) g.process->terminate();
+    RunningGame game;
+    game.label = label;
+    game.process = std::make_unique<ChildProcess>();
+    game.log = std::make_shared<GameLog>();
+    std::vector<std::string> args = {"serve", pathToUtf8(site)};
+    if (!build_.game.inBackground && !options_.background) args.push_back("--open");
+#ifdef _WIN32
+    const fs::path program = options_.engineDir / "bin" / "tools" / "Engine.Tools.exe";
+#else
+    const fs::path program = "/bin/sh";  // (dotnet is found in PATH)
+    args = {"-c", "exec " + engineToolsCommand(options_.engineDir, args)};
+#endif
+    auto capture = [log = game.log](std::string_view line) {
+        logInfo("[web] {}", line);
+        std::lock_guard lock(log->mutex);
+        log->lines.emplace_back(line);
+        while (log->lines.size() > 4000) log->lines.pop_front();
+    };
+    std::string error;
+    if (!game.process->start(program, args, site, false, &error, capture)) {
+        logError("{}", trf("Cannot start {}: {}", "Engine.Tools serve", error));
+        return;
+    }
+    build_.addRunning(std::move(game));
 }
 
 void EditorApp::runServer() {
@@ -326,7 +383,7 @@ void BuildSettingsPanel::draw() {
     const GamePlatform platform = targetPlatform(build.game.target);
     const PlatformInfo& info = platformInfo(platform);
     ImGui::BeginGroup();
-    ToolchainStatus status = toolchains().get(platform);
+    ToolchainStatus status = toolchains().get(platform, context_.options.engineDir);
     ImGui::Text("%s", info.name);
     if (!status.checked) {
         ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Checking the tools for this platform..."));
@@ -340,7 +397,7 @@ void BuildSettingsPanel::draw() {
         if (!status.help.empty()) ImGui::TextWrapped("%s", status.help.c_str());
         ImGui::PopTextWrapPos();
     }
-    if (platform != hostPlatform() && status.checked && ui::smallButton(tr("Check again"))) toolchains().get(platform, true);
+    if (platform != hostPlatform() && status.checked && ui::smallButton(tr("Check again"))) toolchains().get(platform, context_.options.engineDir, true);
     ImGui::EndGroup();
 
     ImGui::SeparatorText(tr("Options"));
@@ -368,13 +425,13 @@ void BuildSettingsPanel::draw() {
     // ---- build
     ImGui::SeparatorText(tr("Build"));
     GameBuildOutput out = gameBuildPaths(project, project.buildsDir(), platform);
-    const fs::path& firstExe = dedicated ? out.serverExe : out.clientExe;
+    const fs::path& firstExe = out.serverExe.empty() ? out.clientExe : out.serverExe;  // (a web build has no server)
     const bool built = fs::exists(firstExe, ec) && (build.game.serverOnly || fs::exists(out.clientExe, ec));
     ImGui::TextDisabled("%s", pathToUtf8(out.folder).c_str());
     ImGui::BeginDisabled(building || !status.available);
     if (ui::button(building ? tr("Building...") : tr("Build"), ui::Icon::None, nullptr, false, 120)) host_.buildGame(false);
     ImGui::SameLine();
-    ImGui::BeginDisabled(platform != hostPlatform());
+    ImGui::BeginDisabled(platform != hostPlatform() && platform != GamePlatform::Web);
     if (ui::button(tr("Build And Run (Ctrl+B)"))) host_.buildGame(true);
     ImGui::EndDisabled();
     ImGui::EndDisabled();
@@ -382,6 +439,14 @@ void BuildSettingsPanel::draw() {
     if (ui::button(tr("Open folder"))) {
         fs::create_directories(project.buildsDir(), ec);
         revealInFileManager(built ? out.folder : project.buildsDir());
+    }
+    if (platform == GamePlatform::Web) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!built || building);
+        if (ui::button(tr("Open in the browser"))) host_.runWebGame();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("Plays the last build from a small web server on this computer (only this computer can reach it)."));
     }
     if (built) ImGui::TextDisabled("%s", trf("Last build: {}", formatFileTime(fs::last_write_time(firstExe, ec))).c_str());
 

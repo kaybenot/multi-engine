@@ -12,9 +12,10 @@ rem    build.bat editor [args]    builds and starts the editor (e.g. --project D
 rem
 rem  Release is the default so that the editor used every day is the fast one; a Debug editor has "[Debug]" in its title.
 rem    build.bat clean            deletes build\ and bin\
-rem    build.bat web [test]       the engine for the browser (Emscripten 6.0.2: the EMSDK variable or emcc in PATH):
-rem                               build\web\bin with MultiEngineWeb.o, what a game's web build links (docs\design\web-builds.md),
-rem                               and me_web_probe.html; "web test" also builds the engine tests and runs them in Node.js
+rem    build.bat web [test]       the engine for the browser (Emscripten 6.0.2: the EMSDK variable or emcc in PATH; .NET's
+rem                               tools: dotnet workload install wasm-tools): build\web\module, what a game's web build takes
+rem                               (docs\design\web-builds.md), and build\web\bin\me_web_probe.html; "web test" also builds the
+rem                               engine tests and runs them in Node.js
 rem    build.bat web-threads [test]  the same with threads, in build\web-threads: for sites that allow them
 rem
 rem  Every build installs the engine's SDK into build\<Config>\sdk (cmake --install): headers, libraries and
@@ -85,7 +86,7 @@ if /i "%ACTION%"=="clean" (
     exit /b 0
 )
 
-rem The browser build needs no C# and no MSVC compiler, only CMake and Ninja (found below with MSVC).
+rem The browser build needs no MSVC compiler, only CMake and Ninja (found below with MSVC).
 if /i "%ACTION%"=="web" goto msvc
 
 rem ---------------------------------------------------------------- C#
@@ -215,7 +216,24 @@ if /i "%WEBTEST%"=="1" set "WEBTESTS=ON"
 call emcmake cmake -S . -B %WEBDIR% -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=%WEBTESTS% -DME_WEB_THREADS=%WEBTHREADS% || exit /b 1
 if "%WEBTESTS%"=="ON" ( cmake --build %WEBDIR% || exit /b 1 ) else ( cmake --build %WEBDIR% --target MultiEngineWeb me_web_probe me_pack_game || exit /b 1 )
 echo.
-echo Done: %WEBDIR%\bin (MultiEngineWeb.o for game builds; me_web_probe.html: serve the folder over http and open it in a browser with WebGPU)
+echo === .NET's runtime and the engine in one module (runtime\web) ===
+dotnet workload list 2>nul | findstr /c:"wasm-tools" >nul || (
+    echo WARNING: no .NET SDK with the wasm-tools workload ^(dotnet workload install wasm-tools^): %WEBDIR%\module, what game builds need, was not made.
+    goto web_tests
+)
+rem The engine's C# that is there, whatever its configuration: the module takes only its signatures.
+set "CS_TAG=Release"
+if exist bin\.stamps\managed set /p CS_TAG=<bin\.stamps\managed
+call :changed bin\.stamps\managed %CS_TAG% "managed;packages\*\Managed;packages\Directory.Build.props" "bin\managed\Engine.Managed.dll"
+if %errorlevel% equ 3 goto web_module
+if not exist bin\.stamps mkdir bin\.stamps
+>bin\.stamps\managed.new echo %CS_TAG%
+dotnet build managed\MultiEngine.sln -c %CS_TAG% -nologo -v:minimal || ( echo ERROR: compiling the engine's C# failed. & exit /b 1 )
+move /y bin\.stamps\managed.new bin\.stamps\managed >nul
+:web_module
+dotnet publish runtime\web\WebModule.csproj -c Release -nologo -v:minimal --artifacts-path %WEBDIR%\module-build -o %WEBDIR%\module-build\out "-p:MeWeb=%CD%\%WEBDIR%\bin" "-p:MeModule=%CD%\%WEBDIR%\module" -p:MeThreads=%WEBTHREADS:ON=true% || ( echo ERROR: linking the engine for the browser. & exit /b 1 )
+echo Done: %WEBDIR%\module ^(the engine for game builds^); %WEBDIR%\bin\me_web_probe.html: serve the folder over http and open it in a browser with WebGPU
+:web_tests
 if "%WEBTESTS%"=="ON" ( ctest --test-dir %WEBDIR% --output-on-failure || exit /b 1 )
 exit /b 0
 

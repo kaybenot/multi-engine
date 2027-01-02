@@ -60,6 +60,7 @@ scripts/             build-package.bat/.sh (a project's native package against t
 runtime/common/      GameRuntime: loading a built game (game.json, settings, packages)
 runtime/server/      GameServer: the dedicated server (<Game>Server.exe in a game build)
 runtime/client/      GameClient: the game client with a window (<Game>.exe in a game build)
+runtime/web/         WebModule: the engine and .NET linked into the module of every Web build (build.bat web)
 editor/              the editor: hub, menus, scene, inspector, project, package manager, project settings, build & run, crash handling
   src/code/                code editor: document, syntax highlighting, LSP client
   src/mcp/                 MCP server for AI assistants (HTTP on localhost, JSON-RPC, SSE notifications)
@@ -87,7 +88,7 @@ build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat pac
 | `build.bat test` | builds and runs all tests (Debug by default; `build.bat release test` for Release) |
 | `build.bat editor [--project <dir>]` | builds and starts the editor |
 | `./build.sh [release] [server\|runtime] [test]` | Linux; `server` builds only the dedicated server (no graphics libraries) |
-| `build.bat web [test]` / `./build.sh web [test]` | the engine for the browser (Emscripten 6.0.2: `EMSDK` / `emsdk_env`) in `build/web`: `MultiEngineWeb.o` for Web builds and the renderer probe; `test` runs the engine tests in Node.js. `tests/web/run-smoke.sh` then plays a C# game in headless Chromium ([web builds](docs/design/web-builds.md)) |
+| `build.bat web [test]` / `./build.sh web [test]` | the engine for the browser (Emscripten 6.0.2: `EMSDK` / `emsdk_env`) in `build/web`: `MultiEngineWeb.o`, linked with .NET (workload `wasm-tools`) into `module/`, which Web builds of games use, and the renderer probe; `test` runs the engine tests in Node.js. `tests/web/run-smoke.sh` then plays a C# game in headless Chromium ([web builds](docs/design/web-builds.md)) |
 | `./scripts/sanitize.sh address\|thread` | Linux, Clang: the engine and its C++ tests with sanitizers (memory errors and undefined behaviour, or data races). CI runs both ([sanitizers](docs/design/sanitizers.md)) |
 
 `build.bat test` covers, among others: `engine_tests` (core and netcode, including replication under packet loss and prediction), `render_tests` (`--gpu` for the GPU tests), `frame_capture_tests`, `editor_tools_tests`, `Engine.Managed.Tests` (C#, incl. the database), the SDK sample package, and `TutorialSnippets`, which compiles every complete C# file in `docs/tutorials/en` and in package samples as a game project. `engine_tests` runs first; the rest runs with `ctest`, several at a time, so a new test needs only its `add_test` (own temporary folder, no fixed port; `RUN_SERIAL` when it measures time). Set `ME_TEST_SKIP_GPU=1` / `ME_TEST_SKIP_EDITOR=1` on machines without a GPU or desktop (CI does). `ME_FAST_DEBUG=1` before configuring optimizes the simulation in a Debug build lightly, so its tests run several times faster (CI does).

@@ -1690,7 +1690,9 @@ void EditorApp::registerPlayTools() {
             "(if the game has one) and the clients (separate processes). background (default: true when the editor itself runs in "
             "the background): no windows at all - the server without a console (its output: game_log), the clients hidden, drawing "
             "offscreen, silent, at a lower priority, each with an automation endpoint the build_client_* tools use (status, input, "
-            "pointer, UI, screenshots). game_stop ends them.",
+            "pointer, UI, screenshots). game_stop ends them. Web: a site for browsers (Builds/Web/<Game>); an installed engine needs no "
+            "other tools for it. run = true serves it on this computer only (the address: console_read) and opens the browser, unless "
+            "background.",
         .input = ToolSchema()
                      .boolean("run", "Start the server and clients afterwards (default false)")
                      .choice("platform", "Target platform (default: as set in Build Settings)", {"Windows", "Linux", "macOS", "Web"})
@@ -1721,7 +1723,7 @@ void EditorApp::registerPlayTools() {
                     if (!d->save()) throw ToolError("The window " + d->name() + " has unsaved changes and could not be saved (see console_read).");
                 build_.game.inBackground = args.boolean("background", options_.background);
                 startGameBuild(args.boolean("run", false));
-                if (!build_.game.busy()) throw ToolError("The build did not start (see console_read).");
+                if (!build_.game.busy()) throw ToolError("The build did not start" + (build_.game.error.empty() ? std::string() : ": " + build_.game.error) + " (see console_read).");
                 ToolReply reply = call.defer();
                 build_.game.waiters.push_back([this, reply](bool ok) {
                     if (!ok) {

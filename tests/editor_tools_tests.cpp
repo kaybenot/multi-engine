@@ -2241,6 +2241,29 @@ std::string windowsLibrary(const std::vector<std::string>& names) {
     return data;
 }
 
+// Where a Web build finds the engine for the browser: in a release's web folder, else in the build folder of the sources.
+void testWebEngine() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_web_engine_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const auto module = [&](const char* folder) {
+        fs::create_directories(root / folder, ec);
+        for (const char* file : {"dotnet.native.wasm", "MeWebModule.props"}) std::ofstream(root / folder / file) << "x";
+    };
+    CHECK(!webEngine(root, false).ready() && webEngine(root, false).module == root / "build" / "web" / "module");
+    module("build/web-threads/module");
+    CHECK(!webEngine(root, false).ready() && webEngine(root, true).ready());
+    CHECK(webEngine(root, true).shaders == root / "build" / "web" / "shaders");
+    module("web");
+    CHECK(webEngine(root, false).ready() && webEngine(root, false).module == root / "web" && webEngine(root, false).shaders == root / "web" / "shaders");
+    module("web/threads");
+    CHECK(webEngine(root, true).module == root / "web" / "threads");
+    fs::remove(root / "web" / "MeWebModule.props", ec);  // (the version of .NET it was linked with: no use without it)
+    CHECK(!webEngine(root, false).ready());
+    fs::remove_all(root, ec);
+}
+
 // What a Windows build of a game lacks is copied, and named when nobody has it
 void testLibraryImports() {
     namespace fs = std::filesystem;
@@ -2756,6 +2779,7 @@ int main() {
                           {"ORM maps", testOrmMaps},
                           {"icon of a game", testGameIcon},
                           {"libraries a game build needs", testLibraryImports},
+                          {"the engine for the browser", testWebEngine},
                           {".NET SDKs on this computer", testDotNetSdks},
                           {"engine updates", testEngineUpdates},
                           {"engine update check", testEngineUpdateCheck},

@@ -38,6 +38,9 @@ requests merged so far make an update.
    - Windows: `deploy.bat nozip` (Release build + `cmake --install` + MSVC runtime), archived as
      `MultiEngine-<version>-windows-x64.zip`;
    - Linux: `./build.sh release` + `cmake --install`, archived as `MultiEngine-<version>-linux-x64.tar.gz`.
+   - Before them the job `web` builds the engine for the browser, without threads and with them. It is the same for every
+     platform, and each archive gets it in `web/`, so an installed engine makes Web builds without Emscripten
+     ([web builds](web-builds.md)).
 3. **publish**, only when every platform built: `engine-release.json`, then `gh release create v<version>` on the
    built commit with the archives, the manifest and the `CHANGELOG.md` section as notes. The tag appears only now,
    so a failed build leaves no tag and the next push to `main` tries the release again.

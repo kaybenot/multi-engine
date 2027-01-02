@@ -8,7 +8,11 @@
 // Nits x 0.001, premultiplied by alpha (1: something is there, 0: the sky), along the axes of each probe's box.
 [[vk::binding(29, 0)]] TextureCubeArray<float4> meReflectionProbeCubes;
 
+#if ME_REFLECTION_PROBES
 bool meHasReflectionProbes() { return meUsesReflectionProbes && meFrame.reflectionProbes.x > 0.5; }
+#else
+bool meHasReflectionProbes() { return false; }  // (too many textures for a browser: me_tier.slang)
+#endif
 
 float meLuminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -22,7 +26,11 @@ float meReflectionProbeMip(float perceptualRoughness)
 // Luminance of one probe towards a direction of its box; the sky where it saw it (skyDir: in the world).
 float3 meReflectionProbeSample(float3 local, float slice, float roughness, float3 skyDir)
 {
+#if ME_REFLECTION_PROBES
     float4 s = meReflectionProbeCubes.SampleLevel(meSkySampler, float4(local, slice), meReflectionProbeMip(roughness));
+#else
+    float4 s = 0;
+#endif
     float3 c = s.rgb * meFrame.reflectionProbes.y;
     if (s.a < 0.999)
         c += meReflection(skyDir, roughness) * (1.0 - s.a);

@@ -114,6 +114,7 @@ void EditorApp::setupPanels() {
     buildSettings_.setHost({
         .buildGame = [this](bool runAfter) { startGameBuild(runAfter); },
         .runServer = [this] { runServer(); },
+        .runWebGame = [this] { runWebGame(); },
         .runClient = [this](const std::string& graphics) { runClient(graphics); },
     });
     preferences_.setHost({

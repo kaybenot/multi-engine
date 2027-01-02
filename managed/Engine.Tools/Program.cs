@@ -37,6 +37,11 @@ internal static class Program
           Engine.Tools docs read <id>
               The documentation as Markdown: tutorials, manual, packages' manuals, engine guide, README.
 
+          Engine.Tools serve <Builds/Web/Game> [--port <n>] [--no-threads] [--open]
+              A game's Web build on a web server that only this computer can reach, to try it (default port: the first
+              free one from 8000). --open: opens the browser. It sends the headers browsers ask for before they allow
+              threads; --no-threads leaves them out, as many web hosts do. Ctrl+C stops it.
+
           Engine.Tools mcp [--url <http://127.0.0.1:port/mcp>] [--project <folder>]
               MCP server on stdin/stdout for AI assistants that start servers as programs (Claude
               Desktop, Claude Code, ...): forwards everything to a running editor (Window > AI Assistants
@@ -114,6 +119,25 @@ internal static class Program
                 }
                 case "instrument" when args.Length >= 4:  // deep profiling (DeepProfile.targets)
                     return DeepProfile.Run(args[1], args[2], args[3]);
+                case "serve":
+                {
+                    if (args.Length < 2 || args[1].StartsWith("--"))
+                    {
+                        Console.Error.WriteLine("serve: give the folder of a Web build (Builds/Web/<Game>).");
+                        return 2;
+                    }
+                    int? port = null;
+                    if (Option("--port") is { } text)
+                    {
+                        if (!int.TryParse(text, out int number) || number is < 1 or > 65535)
+                        {
+                            Console.Error.WriteLine($"serve: --port {text}: not a port");
+                            return 2;
+                        }
+                        port = number;
+                    }
+                    return await WebServe.RunAsync(args[1], port, !args.Contains("--no-threads"), args.Contains("--open"));
+                }
                 case "lint":
                 {
                     if (args.Length < 2 || args[1].StartsWith("--"))

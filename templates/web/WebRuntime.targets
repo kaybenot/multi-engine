@@ -1,51 +1,34 @@
 <Project>
   <!--
-    What makes the .NET WebAssembly build link a Multi Engine game (docs/design/web-builds.md, "C# in the module"):
+    What makes a game's .NET WebAssembly build a Multi Engine game (docs/design/web-builds.md, "C# in the module"). Nothing is
+    compiled or linked here, so it needs only the .NET SDK (no Emscripten, no wasm-tools workload):
 
-    1. Emscripten: the emsdk that is active (EMSDK, EMSDK_NODE from emsdk_env), not the workload's copy. Both are 6.0.2,
-       but the engine's objects were compiled with the active one, and its cache has the WebGPU port they need.
-    2. The packages' native functions: C# calls them with [DllImport("me.audio")] and the like, and every such library is
-       in MultiEngineWeb.o (MultiEngineWeb.packages lists them).
-    3. The game: its assembly names for Program.cs, its files next to the page (game/ + game/files.json).
+    1. The engine: its module (MeEngineWeb: dotnet.native.wasm and dotnet.native.js) has .NET's runtime and the engine in
+       one, made when the engine was built (runtime/web). It takes the place of the runtime pack's. Everything else of .NET
+       has to be of the very same version, which MeWebModule.props names; NuGet brings it, the first time from the internet.
+    2. The game: its assembly names for Program.cs, its files next to the page (game/ + game/files.json).
   -->
+  <Import Project="$(MeEngineWeb)/MeWebModule.props" Condition="'$(MeEngineWeb)' != '' and Exists('$(MeEngineWeb)/MeWebModule.props')" />
+  <Import Project="CallShapes.targets" />
 
-  <PropertyGroup>
-    <MeEmsdk Condition="'$(MeEmsdk)' == ''">$(EMSDK)</MeEmsdk>
-    <MeEmsdkNode Condition="'$(MeEmsdkNode)' == '' and '$(EMSDK_NODE)' != ''">$([System.IO.Path]::GetDirectoryName($(EMSDK_NODE)))</MeEmsdkNode>
-  </PropertyGroup>
-
-  <Target Name="MeCheckInputs" BeforeTargets="ResolveAssemblyReferences">
+  <Target Name="MeCheckInputs" BeforeTargets="ProcessFrameworkReferences;CollectPackageReferences;ResolveAssemblyReferences">
     <Error Condition="'$(MeGame)' == '' or !Exists('$(MeGame)/game.json')" Text="MeGame='$(MeGame)': not a game's client folder (game.json). Pass -p:MeGame=..." />
-    <Error Condition="'$(MeEngineWeb)' == '' or !Exists('$(MeEngineWeb)/MultiEngineWeb.o')" Text="MeEngineWeb='$(MeEngineWeb)': MultiEngineWeb.o not found. Build the engine for the web (build.bat web / ./build.sh web) and pass -p:MeEngineWeb=ENGINE/build/web/bin (ENGINE: the engine folder)" />
-    <Error Condition="!Exists('$(MeEngineWeb)/MultiEngineWeb.packages')" Text="$(MeEngineWeb)/MultiEngineWeb.packages not found: this engine build is from an older version. Build the engine for the web again (build.bat web / ./build.sh web)" />
-    <Error Condition="'$(MeEmsdk)' == '' or !Exists('$(MeEmsdk)/upstream/emscripten/emcc.py')" Text="Emscripten not found (EMSDK='$(MeEmsdk)'): install Emscripten 6.0.2 with emsdk and run emsdk_env first" />
-    <Error Condition="'$(MeEmsdkNode)' == '' or !Exists('$(MeEmsdkNode)')" Text="emsdk's Node.js not found (EMSDK_NODE): run emsdk_env first" />
+    <Error Condition="'$(MeWebRuntimeVersion)' == '' or !Exists('$(MeEngineWeb)/dotnet.native.wasm')" Text="MeEngineWeb='$(MeEngineWeb)': the engine for the browser not found (dotnet.native.wasm, MeWebModule.props). It is in ENGINE/web of an installed engine; from the engine's sources build it with build.bat web / ./build.sh web: ENGINE/build/web/module" />
   </Target>
 
-  <!-- 1. the active emsdk instead of the workload's Emscripten -->
-  <Target Name="MeUseEngineEmscripten" BeforeTargets="_SetupEmscripten">
-    <PropertyGroup>
-      <EmscriptenSdkToolsPath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream'))</EmscriptenSdkToolsPath>
-      <EmscriptenUpstreamBinPath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream', 'bin'))</EmscriptenUpstreamBinPath>
-      <EmscriptenUpstreamEmscriptenPath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream', 'emscripten'))</EmscriptenUpstreamEmscriptenPath>
-      <EmscriptenNodeToolsPath>$([MSBuild]::NormalizeDirectory($(MeEmsdkNode), '..'))</EmscriptenNodeToolsPath>
-      <!-- the emsdk's own cache (not frozen: the WebGPU port and system libraries are built into it once) -->
-      <WasmCachePath>$([MSBuild]::NormalizeDirectory($(MeEmsdk), 'upstream', 'emscripten', 'cache'))</WasmCachePath>
-    </PropertyGroup>
+  <!-- 1. the engine's module, and .NET of its version -->
+  <Target Name="MeRuntimeVersion" BeforeTargets="ProcessFrameworkReferences" DependsOnTargets="MeCheckInputs">
     <ItemGroup>
-      <EmscriptenPrependPATH Remove="@(EmscriptenPrependPATH)" />
-      <EmscriptenPrependPATH Include="$(EmscriptenUpstreamBinPath);$(EmscriptenUpstreamEmscriptenPath);$(MeEmsdkNode)" />
+      <KnownRuntimePack Condition="'%(TargetFramework)' == '$(TargetFramework)' and '%(RuntimePackLabels)' == 'Mono'">
+        <LatestRuntimeFrameworkVersion>$(MeWebRuntimeVersion)</LatestRuntimeFrameworkVersion>
+      </KnownRuntimePack>
     </ItemGroup>
   </Target>
+  <ItemGroup>
+    <WasmNativeAsset Include="$(MeEngineWeb)/dotnet.native.wasm;$(MeEngineWeb)/dotnet.native.js" />
+  </ItemGroup>
 
-  <!-- 2. the libraries that [DllImport] finds in the module -->
-  <Target Name="MePackageLibraries" BeforeTargets="_GenerateManagedToNative">
-    <ReadLinesFromFile File="$(MeEngineWeb)/MultiEngineWeb.packages">
-      <Output TaskParameter="Lines" ItemName="_WasmPInvokeModules" />
-    </ReadLinesFromFile>
-  </Target>
-
-  <!-- 3. the game's assembly names (Program.cs: GeneratedGame.Assemblies) -->
+  <!-- 2. the game's assembly names (Program.cs: GeneratedGame.Assemblies) -->
   <Target Name="MeGameAssemblies" BeforeTargets="CoreCompile">
     <ItemGroup>
       <_MeGameAssembly Include="$(MeGame)/Managed/Game.*.dll" />
@@ -62,119 +45,12 @@
     </ItemGroup>
   </Target>
 
-  <!-- 4. calls through function pointers: how C# talks to the engine (NativeApi.cs), and its packages and games may too.
-       .NET's interpreter can only call native functions of the shapes ("two ints and a float, returns a long") that the
-       build made a bridge for, and it makes them for [DllImport] methods alone. So here is one for each shape found in
-       the assemblies: a signature in their metadata (ECMA-335 II.23.2.3) that is not a managed one. -->
-  <UsingTask TaskName="MeWriteCallShapes" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <Assemblies ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
-      <Output ParameterType="System.String" Required="true" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System.Collections.Generic" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Linq" />
-      <Using Namespace="System.Text" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-        var shapes = new SortedSet<string>(System.StringComparer.Ordinal);
-        foreach (var assembly in Assemblies)
-        {
-            byte[] b = File.ReadAllBytes(assembly.ItemSpec);
-            int at = 0;
-            System.Func<int> compressed = () =>  // a number of 1, 2 or 4 bytes
-            {
-                int first = b[at++];
-                if ((first & 0x80) == 0) return first;
-                if ((first & 0x40) == 0) return (first & 0x3F) << 8 | b[at++];
-                at += 3;
-                return (first & 0x1F) << 24 | b[at - 3] << 16 | b[at - 2] << 8 | b[at - 1];
-            };
-            System.Action skipType = null, skipSignature = null;
-            skipSignature = () =>
-            {
-                ++at;
-                for (int types = compressed() + 1; types > 0; --types) skipType();
-            };
-            skipType = () =>
-            {
-                int type = b[at++];
-                if (type == 0x0F || type == 0x10 || type == 0x1D) skipType();                       // pointer, ref, array
-                else if (type == 0x11 || type == 0x12) compressed();                                 // struct, class
-                else if (type == 0x1B) skipSignature();                                              // function pointer
-                else if (type == 0x1F || type == 0x20) { compressed(); skipType(); }                 // modifier
-                else if (type == 0 || type > 0x1C || type >= 0x13 && type <= 0x17) throw new InvalidDataException();
-            };
-            System.Func<char> letter = () =>
-            {
-                while (b[at] == 0x1F || b[at] == 0x20) { ++at; compressed(); }
-                int type = b[at], start = at;
-                skipType();
-                if (type == 0x01) return 'V';
-                if (type >= 0x02 && type <= 0x09 || type == 0x0F || type == 0x18 || type == 0x19) return 'I';
-                if (type == 0x1B) return 'X';  // the interpreter does not know it
-                if (type == 0x0A || type == 0x0B) return 'L';
-                if (type == 0x0C) return 'F';
-                if (type == 0x0D) return 'D';
-                throw new InvalidDataException();  // a struct by value: use a pointer
-            };
-
-            int root = 0;
-            while (root + 4 <= b.Length && !(b[root] == 'B' && b[root + 1] == 'S' && b[root + 2] == 'J' && b[root + 3] == 'B')) ++root;
-            if (root + 20 > b.Length) continue;  // not a .NET assembly
-            at = root + 16 + System.BitConverter.ToInt32(b, root + 12) + 2;
-            int streams = System.BitConverter.ToInt16(b, at), blobs = 0, blobsEnd = 0;
-            at += 2;
-            for (; streams > 0; --streams)
-            {
-                int offset = System.BitConverter.ToInt32(b, at), size = System.BitConverter.ToInt32(b, at + 4), name = at += 8;
-                while (b[at] != 0) ++at;
-                if (Encoding.ASCII.GetString(b, name, at - name) == "#Blob") { blobs = root + offset; blobsEnd = blobs + size; }
-                at = name + (at - name) / 4 * 4 + 4;
-            }
-            // (every blob is tried: one of another kind that reads like a signature only adds a bridge nobody uses)
-            for (int next = blobs; next < blobsEnd;)
-            {
-                at = next;
-                int size = compressed(), start = at;
-                next = at + size;
-                if (size < 3 || next > blobsEnd || b[at] != 1 && b[at] != 2 && b[at] != 9) continue;  // cdecl, stdcall, unmanaged
-                ++at;
-                try
-                {
-                    int types = compressed() + 1;
-                    var shape = new StringBuilder();
-                    for (; types > 0 && at < next; --types) shape.Append(letter());
-                    if (types == 0 && at == next && shape.ToString().IndexOf('V', 1) < 0)
-                    {
-                        if (shape.ToString().IndexOf('X') < 0) shapes.Add(shape.ToString());
-                        else Log.LogWarning(assembly.ItemSpec + ": a native function (a function pointer's type) takes or returns a function pointer. " +
-                                            "Calling it ends the game in a browser: make that a void*.");
-                    }
-                }
-                catch (InvalidDataException) { }
-                catch (System.IndexOutOfRangeException) { }
-            }
-        }
-        var names = new Dictionary<char, string> { { 'V', "void" }, { 'I', "int" }, { 'L', "long" }, { 'F', "float" }, { 'D', "double" } };
-        var code = new StringBuilder("// generated by WebRuntime.targets: never called, see there\nstatic class CallShapes\n{\n");
-        foreach (string shape in shapes)
-            code.Append("    [System.Runtime.InteropServices.DllImport(\"call.shapes\")] static extern ").Append(names[shape[0]]).Append(" ").Append(shape).Append("(")
-                .Append(string.Join(", ", shape.Skip(1).Select((c, i) => names[c] + " a" + i))).Append(");\n");
-        string text = code.Append("}\n").ToString();
-        if (!File.Exists(Output) || File.ReadAllText(Output) != text) File.WriteAllText(Output, text);
-      ]]></Code>
-    </Task>
-  </UsingTask>
-  <Target Name="MeCallShapes" BeforeTargets="CoreCompile">
+  <!-- (calls through function pointers of a game's own that the module has no bridge for) -->
+  <Target Name="MeCheckCallShapes" BeforeTargets="CoreCompile">
     <ItemGroup>
-      <_MeShapeAssembly Include="$(MeGame)/Managed/*.dll" />
+      <_MeShapeAssembly Include="$(MeGame)/Managed/Game.*.dll" />
     </ItemGroup>
-    <MeWriteCallShapes Assemblies="@(_MeShapeAssembly)" Output="$(IntermediateOutputPath)CallShapes.g.cs" />
-    <ItemGroup>
-      <Compile Include="$(IntermediateOutputPath)CallShapes.g.cs" />
-      <FileWrites Include="$(IntermediateOutputPath)CallShapes.g.cs" />
-    </ItemGroup>
+    <MeWriteCallShapes Assemblies="@(_MeShapeAssembly)" Known="$(MeEngineWeb)/CallShapes.txt" />
   </Target>
 
   <!-- the game's files next to the page and their list, game/files.json (main.js downloads them):

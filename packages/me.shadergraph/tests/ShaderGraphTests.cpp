@@ -76,7 +76,7 @@ bool compile(const std::string& name, const std::string& source, int textures = 
             std::cerr << "FAIL " << name << " (" << stage << suffix << "):\n" << text.str() << "\n";
             return false;
         }
-        if (compat == 2 && textures <= 6 && texturesIn(spv) > 16) {  // (the renderer's give way down to 10: me_tier.slang)
+        if (compat == 2 && textures <= 7 && texturesIn(spv) > 16) {  // (the renderer's give way down to 9: me_tier.slang)
             std::cerr << "FAIL " << name << " (" << stage << ", WebGPU): " << texturesIn(spv) << " textures, a browser gives 16\n";
             return false;
         }
