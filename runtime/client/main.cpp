@@ -488,6 +488,7 @@ ClientRun runClient(int argc, char** argv) {
     // 4: and when that one's picture was shown (115 -> 105 FPS on an RTX 3070), 5: when its present is through (as fast as 3),
     // 6: a millisecond later (4 to 6 without vsync only)
     bool lowLatencyKey = false;
+    uint32_t presentParts = 0, presentPauseUs = 1000;
 #ifdef _WIN32
     int lowLatency = 5;
 #else
@@ -514,6 +515,8 @@ ClientRun runClient(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--fps-limit") == 0 && i + 1 < argc) setFrameRateLimit(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--low-latency") == 0 && i + 1 < argc) lowLatency = std::atoi(argv[++i]);  // to compare
+        else if (std::strcmp(argv[i], "--low-latency-parts") == 0 && i + 1 < argc) presentParts = static_cast<uint32_t>(std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--low-latency-pause") == 0 && i + 1 < argc) presentPauseUs = static_cast<uint32_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--low-latency-key") == 0) lowLatencyKey = true;  // F8 goes through them while the game runs
         else if (std::strcmp(argv[i], "--debug-markers") == 0) settings.context.debugMarkers = true;
         else if (std::strcmp(argv[i], "--frame-capture") == 0) settings.context.frameCapture = settings.context.debugMarkers = true;
@@ -776,8 +779,8 @@ ClientRun runClient(int argc, char** argv) {
     const auto holdPresents = [&] {
         using Hold = render::WindowBackend::PresentHold;
         constexpr Hold kHolds[] = {Hold::None, Hold::Shown, Hold::Released, Hold::Pause};
-        if (app.holdPresents(kHolds[std::max(lowLatency - 3, 0)])) return true;
-        app.holdPresents(Hold::None);
+        if (app.holdPresents({kHolds[std::max(lowLatency - 3, 0)], presentParts, presentPauseUs})) return true;
+        app.holdPresents({});
         return false;
     };
     // The steps of a frame and their order are render::ClientFrame's, the same as in the editor's Play mode.

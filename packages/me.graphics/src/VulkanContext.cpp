@@ -1053,14 +1053,17 @@ bool VulkanContext::rebuildSwapchain() {
     return true;
 }
 
-bool VulkanContext::holdPresents(WindowBackend::PresentHold how) {
+bool VulkanContext::holdPresents(const WindowBackend::PresentHolding& holding) {
     using Hold = WindowBackend::PresentHold;
+    const Hold how = holding.how;
     if ((how == Hold::Shown && !presentWait_) || (how == Hold::Released && !presentFences_)) return false;
     if (how != presentHold_) {
         presentHold_ = how;
         presentPending_ = false;
         presentLate_ = 0;
     }
+    presentParts_ = holding.parts;
+    presentPauseUs_ = holding.pauseUs;
     return true;
 }
 
@@ -1077,7 +1080,7 @@ void VulkanContext::waitForPresent() {
     VkResult r = VK_SUCCESS;
     if (presentHold_ == Hold::Shown) r = vkWaitForPresentKHR(device_, swapchain_, presentId_, kLongest);
     else if (presentHold_ == Hold::Released) r = vkWaitForFences(device_, 1, &presentFence_[before], VK_TRUE, kLongest);
-    else if (presentHold_ == Hold::Pause) SDL_DelayPrecise(1'000'000);
+    else if (presentHold_ == Hold::Pause) SDL_DelayPrecise(presentPauseUs_ * uint64_t{1000});
     if (r == VK_ERROR_DEVICE_LOST) checkLost(r, "waiting for a present");
     presentLate_ = r == VK_TIMEOUT ? presentLate_ + 1 : 0;
     if (presentLate_ == kGiveUp) logInfo("Vulkan: presents are not reported in time, frames no longer wait for them");
@@ -1292,7 +1295,8 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     {
         ME_PROFILE_SCOPE("Translate commands (Vulkan)");
         stampFrame(f.cmd, f, 0);
-        lastPart = translate(f.cmd, f.commands, frameParts_ > 1 ? &moreParts : nullptr);
+        const uint32_t parts = holdsFrames() ? presentParts_ : frameParts_;
+        lastPart = translate(f.cmd, f.commands, parts, parts > 1 ? &moreParts : nullptr);
         lastFrameParts_ = moreParts + 1;
         stampFrame(lastPart, f, 1);
         vkEndCommandBuffer(lastPart);
@@ -1306,6 +1310,16 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - translateStart).count();
     frameTimes_.translateMs = lastTranslateMs_;
+    const auto submitPart = [&](uint32_t i) {  // one call each: the batches of one call may reach the GPU as one
+        VkSubmitInfo part{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        part.commandBufferCount = 1;
+        part.pCommandBuffers = i == 0 ? &f.cmd : &parts_[frame.frameIndex][i - 1];
+        if (const VkResult s = vkQueueSubmit(queue_, 1, &part, VK_NULL_HANDLE); s != VK_SUCCESS) {
+            logError("Vulkan: frame submit failed: {}", resultName(s));
+            checkLost(s, "submitting a frame");
+        }
+    };
+    uint32_t sentParts = 0;
     held_ = {};
     if (holdsFrames()) {
         // The frame before, and its present, get the GPU to themselves (AppWindow::holdSubmits). With the driver presenting
@@ -1317,6 +1331,11 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
             logError("Vulkan: waiting for a frame failed: {}", resultName(w));
             checkLost(w, "waiting for a frame");
         }
+        if (moreParts > 0 && presentPending_) {  // the GPU has a little of this frame to do while the present comes
+            sendAsync();
+            std::lock_guard lock(queueMutex_);
+            submitPart(sentParts++);
+        }
         waitForPresent();
         const auto done = std::chrono::steady_clock::now();
         held_.ms = std::chrono::duration<double, std::milli>(done - t0).count();
@@ -1327,16 +1346,8 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     const auto submitStart = std::chrono::steady_clock::now();
     submitTimes_[frame.frameIndex % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     ME_PROFILE_SCOPE("Submit");
-    const auto submitFirstParts = [&] {  // one call each: the batches of one call may reach the GPU as one
-        for (uint32_t i = 0; i < moreParts; ++i) {
-            VkSubmitInfo part{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            part.commandBufferCount = 1;
-            part.pCommandBuffers = i == 0 ? &f.cmd : &parts_[frame.frameIndex][i - 1];
-            if (const VkResult s = vkQueueSubmit(queue_, 1, &part, VK_NULL_HANDLE); s != VK_SUCCESS) {
-                logError("Vulkan: frame submit failed: {}", resultName(s));
-                checkLost(s, "submitting a frame");
-            }
-        }
+    const auto submitFirstParts = [&] {
+        for (uint32_t i = sentParts; i < moreParts; ++i) submitPart(i);
     };
     if (offscreen_) {
         // kept for readOffscreen(): ready to be copied
@@ -1448,7 +1459,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
             presentPending_ = true;
         }
     } else {
-        presentPending_ = presentHold_ == WindowBackend::PresentHold::Pause && !settings_.vsync;
+        presentPending_ = presentHold_ == WindowBackend::PresentHold::Pause;
     }
     VkResult r;
     {

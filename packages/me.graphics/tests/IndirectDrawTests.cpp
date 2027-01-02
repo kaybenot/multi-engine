@@ -230,7 +230,7 @@ void testHeldPresents(render::AppWindow& app) {
     if (!app.holdSubmits(true)) return;
     const std::pair<Hold, const char*> ways[] = {{Hold::Shown, "shown"}, {Hold::Released, "released"}, {Hold::Pause, "a pause"}, {Hold::None, "none"}};
     for (const auto& [how, name] : ways) {
-        const bool can = app.holdPresents(how);
+        const bool can = app.holdPresents({how});
         for (int i = 0; i < 4; ++i) frame();
         double longest = 0;
         for (int i = 0; i < 12; ++i) {
@@ -244,8 +244,14 @@ void testHeldPresents(render::AppWindow& app) {
         app.setVsync(false);
         for (int i = 0; i < 3; ++i) frame();
     }
+    // in parts: the first of them before the wait, or none waits (the picture is checked by upscaling_tests' frame in parts)
+    for (const Hold how : {Hold::Pause, Hold::None}) {
+        app.holdPresents({how, 4, 300});
+        for (int i = 0; i < 6; ++i) frame();
+        if (how == Hold::Pause) CHECK(app.held().ms >= 0.3);
+    }
     // and the window closes right after such a frame, as a game does: its present's fence outlives the swapchain
-    if (app.holdPresents(Hold::Released))
+    if (app.holdPresents({Hold::Released}))
         for (int i = 0; i < 4; ++i) frame();
 }
 

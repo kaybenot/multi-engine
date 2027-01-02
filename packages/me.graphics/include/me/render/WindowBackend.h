@@ -139,7 +139,12 @@ public:
         Released,  ///< the present gave back what it used (VK_KHR / EXT_swapchain_maintenance1)
         Pause,     ///< nothing to ask: a moment in which the GPU has nothing but the present
     };
-    virtual bool holdPresents(PresentHold /*how*/) { return false; }
+    struct PresentHolding {
+        PresentHold how = PresentHold::None;
+        uint32_t parts = 0;       ///< over 1: the frame in about this many submissions, the first of them before the wait
+        uint32_t pauseUs = 1000;  ///< how long Pause is, in microseconds
+    };
+    virtual bool holdPresents(const PresentHolding& /*holding*/) { return false; }
 };
 
 using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;

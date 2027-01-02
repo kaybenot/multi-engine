@@ -117,7 +117,7 @@ public:
         return true;
     }
     Held held() const override { return context_.held(); }
-    bool holdPresents(PresentHold how) override { return context_.holdPresents(how); }
+    bool holdPresents(const PresentHolding& holding) override { return context_.holdPresents(holding); }
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override {
         // frame generation: turned on or off, the swapchain is made again through its library (or without it)
         FrameGenerator* wanted = context_.offscreen() ? nullptr : FrameGeneration::instance().requested();

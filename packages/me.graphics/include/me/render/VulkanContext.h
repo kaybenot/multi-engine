@@ -64,7 +64,7 @@ public:
     double waitForFrame();
     void holdSubmits(bool on) { holdSubmits_ = on; }  // AppWindow::holdSubmits
     WindowBackend::Held held() const { return held_; }
-    bool holdPresents(WindowBackend::PresentHold how);  // AppWindow::holdPresents
+    bool holdPresents(const WindowBackend::PresentHolding& holding);  // AppWindow::holdPresents
     bool beginFrame(Frame& out);
     // Translates the frame's commands, then drawTarget records what goes on the swapchain image (a color attachment
     // meanwhile); submits both and presents. Only the second part waits for the image: the display may still show it,
@@ -417,7 +417,7 @@ private:
     };
     // Translates the list; with `split` a new command buffer of that frame begins where a part is full. Returns the last
     // one, still open: the parts before it are ended.
-    VkCommandBuffer translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t* split);
+    VkCommandBuffer translate(VkCommandBuffer cmd, const rhi::CommandList& list, uint32_t parts, uint32_t* split);
     void keepState(rhi::cmd::Op op, const uint8_t* data);
     VkCommandBuffer beginPart(uint32_t part);
     uint32_t frameParts_ = 0, lastFrameParts_ = 1;
@@ -429,6 +429,7 @@ private:
     // holdPresents(): the frame before's present, which a held frame waits for
     void waitForPresent();
     WindowBackend::PresentHold presentHold_ = WindowBackend::PresentHold::None;
+    uint32_t presentParts_ = 0, presentPauseUs_ = 1000;  // PresentHolding
     bool presentWait_ = false;          // VK_KHR_present_id + VK_KHR_present_wait
     bool presentFences_ = false;        // VK_KHR / EXT_swapchain_maintenance1
     bool surfaceMaintenance_ = false;   // the instance extensions the latter needs
