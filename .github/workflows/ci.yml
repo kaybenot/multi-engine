@@ -113,7 +113,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
             libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev \
-            xvfb mesa-vulkan-drivers
+            xvfb mesa-vulkan-drivers vulkan-validationlayers
       - uses: ./.github/actions/compiler-cache/restore
         with:
           name: linux-debug
@@ -124,10 +124,12 @@ jobs:
         id: build
         shell: bash  # with pipefail: the build's exit code
         run: xvfb-run -a -s "-screen 0 1920x1080x24" bash ./build.sh test 2>&1 | tee build-test.log
-      # indirect draws and the path tracer's light in known scenes, on the same CPU driver (no pictures to compare: numbers)
+      # indirect draws and the path tracer's light in known scenes, on the same CPU driver (no pictures to compare: numbers).
+      # The first also with the validation layer: this driver forgives objects used after they were destroyed
       - name: Indirect draws and ray tracing on the CPU driver
         run: |
           xvfb-run -a build/linux-debug/bin/indirect_draw_tests --gpu
+          xvfb-run -a build/linux-debug/bin/indirect_draw_tests --gpu --validation
           xvfb-run -a build/linux-debug/bin/raytracing_tests --gpu
           xvfb-run -a build/linux-debug/bin/lightbaking_tests --gpu
       - uses: ./.github/actions/compiler-cache/save
