@@ -131,6 +131,15 @@ public:
     /// not possible here, or not needed.
     virtual bool holdSubmits(bool /*on*/) { return false; }
     virtual Held held() const { return {}; }
+
+    /// What a held frame waits for besides the GPU, without vsync: the present of the frame before (AppWindow::holdPresents).
+    enum class PresentHold : uint8_t {
+        None,
+        Shown,     ///< the picture reached the display (VK_KHR_present_wait)
+        Released,  ///< the present gave back what it used (VK_KHR / EXT_swapchain_maintenance1)
+        Pause,     ///< nothing to ask: a moment in which the GPU has nothing but the present
+    };
+    virtual bool holdPresents(PresentHold /*how*/) { return false; }
 };
 
 using WindowBackendFactory = std::function<std::unique_ptr<WindowBackend>()>;

@@ -926,7 +926,11 @@ void MapInstance::reclassify(EntityId e) {
 
 void MapInstance::syncInterest() {
     // Entities created / destroyed, components added / removed, owners changed.
-    for (EntityId e : world_.takeStructuralChanges()) reclassify(e);
+    for (EntityId e : world_.takeStructuralChanges()) {
+        reclassify(e);
+        if (world_.alive(e)) changedAt_.set(e, tick_);
+        else changedAt_.erase(e);
+    }
     // Relevance radii are plain fields: game code may change them any time.
     if (relevanceId_ != kInvalidComponent) {
         std::vector<EntityId> changed;
@@ -954,6 +958,34 @@ void MapInstance::syncInterest() {
             grid_.update(e, static_cast<const Transform*>(data)->position, it != tracked_.end() ? it->second.radius : 0.0f);
         }
     });
+}
+
+void MapInstance::noteChanges() {
+    seen_.resize(components_.count());
+    for (size_t c = 0; c < components_.count(); ++c) {
+        const auto id = static_cast<ComponentId>(c);
+        const ComponentDesc& desc = components_.get(id);
+        if (!desc.replicated()) continue;
+        const std::vector<EntityId>& entities = world_.entitiesWith(id);
+        const auto* data = static_cast<const uint8_t*>(world_.denseData(id));
+        const size_t stride = desc.stride, size = entities.size() * stride;
+        Seen& seen = seen_[c];
+        if (seen.entities == entities && (size == 0 || std::memcmp(seen.data.data(), data, size) == 0)) continue;
+        seen.entities.resize(entities.size(), kInvalidEntity);
+        seen.data.resize(size);
+        const uint64_t fields = replicatedMask(desc, true);
+        for (size_t i = 0; i < entities.size(); ++i) {
+            const uint8_t* now = data + i * stride;
+            uint8_t* before = seen.data.data() + i * stride;
+            if (seen.entities[i] == entities[i]) {
+                // (a value that is sent as the same bits did not change; the older one stays, so a slow drift is still noticed)
+                if (std::memcmp(before, now, desc.size) == 0 || proto::diffFields(desc, now, before, fields) == 0) continue;
+            }
+            seen.entities[i] = entities[i];
+            std::memcpy(before, now, stride);
+            changedAt_.set(entities[i], tick_);
+        }
+    }
 }
 
 void MapInstance::flushMessages() {
@@ -987,6 +1019,8 @@ void MapInstance::flushMessages() {
 
 void MapInstance::setDrivenFields(EntityId entity, ComponentId component, uint64_t mask) {
     const uint64_t key = (uint64_t{entity} << 16) | component;
+    if (drivenFields(entity, component) == mask) return;
+    if (world_.alive(entity)) changedAt_.set(entity, tick_ + 1);  // the next tick looks at it again
     if (mask) driven_[key] = mask;
     else driven_.erase(key);
 }
@@ -1005,6 +1039,7 @@ void MapInstance::replicate() {
             if (!world_.has(static_cast<ComponentId>(it->first & 0xFFFF), static_cast<EntityId>(it->first >> 16))) it = driven_.erase(it);
             else ++it;
         }
+    if (!members_.empty()) noteChanges();
 
     for (auto& [cid, c] : members_) {
 
@@ -1077,6 +1112,9 @@ void MapInstance::replicate() {
                 continue;
             }
             EntityView& view = known->second;
+            // At rest: the player has all of it, and nothing changed since (its components and owner neither: syncInterest).
+            if (view.quiet != 0 && !simplified && changedAt_.find(e) <= view.quiet) continue;
+            const size_t reliableBefore = reliable.bitCount();
             const bool isOwner = world_.owner(e) == c.id;
             const auto* comps = world_.componentsOf(e);
 
@@ -1092,6 +1130,7 @@ void MapInstance::replicate() {
                 // The loops below take away or add the components that are not its look. Coming closer, the place goes again in
                 // full with them (reliable: an entity that stands still would keep its rounded one).
                 view.simplified = simplified;
+                view.quiet = 0;
                 view.crowdHas = false;
                 view.crowdSent = view.crowdAckedTick = view.simplifiedSince = tick_;
                 if (!simplified) view.comps.erase(transformId_);
@@ -1151,7 +1190,11 @@ void MapInstance::replicate() {
                     if (shadow.sentSince[i] != 0) mask |= (uint64_t{1} << i) & unreliableFields;
                 if (mask) cand.comps.emplace_back(id, mask);
             }
-            if (cand.comps.empty()) continue;
+            if (cand.comps.empty()) {
+                // (not what the player owns: the predicted components go another way)
+                if (!simplified && !isOwner && reliable.bitCount() == reliableBefore) view.quiet = tick_;
+                continue;
+            }
             for (auto [id, mask] : cand.comps) cand.priority = std::max(cand.priority, priorities_[id]);
             if (crowd) {
                 cand.interval = simplified ? c.crowdInterval : sendInterval(e, d2);

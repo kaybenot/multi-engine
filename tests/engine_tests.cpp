@@ -448,6 +448,9 @@ static void testAssetListing() {
     const AssetInfo* a = db.findByPath(root / "Assets" / "Items" / "Weapons" / "a.json");
     const AssetInfo* icon = db.findByPath(root / "Assets" / "Items" / "icon.png");
     const AssetInfo* empty = db.findByPath(root / "Assets" / "notes.txt");
+    // written another way than in the index: found too
+    CHECK(a && db.findByPath(root / "Assets" / "ItemsOld" / ".." / "Items" / "Weapons" / "a.json") == a);
+    CHECK(db.findByPath(root / "Assets" / "Items" / "none.json") == nullptr);
     CHECK(a && icon && empty);
     if (a && icon && empty) {
         CHECK(db.readText(a->id, text) && text == "{\"name\":\"a\"}");
@@ -1974,6 +1977,146 @@ static void testValueChangesBack() {
     const uint64_t sent = net.stats().bytesToClients;
     run(net, t, server, {&client}, 20, [] { return false; });
     CHECK(net.stats().bytesToClients == sent);
+}
+
+// What is at rest is not compared again for every player (MapInstance::noteChanges): whatever happens to an entity later, by any
+// way and with lost packets, still reaches everybody.
+static void testEntitiesAtRest() {
+    using namespace limitstest;
+    struct Box {
+        float fine = 0, rough = 0;
+        int32_t count = 0, secret = 0, last = 0;
+    };
+    struct Extra {
+        int32_t value = 0;
+    };
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    FieldDesc rough = ME_FIELD(Box, rough, Float, Unreliable);  // in steps of 0.01
+    rough.quantBits = 11;
+    rough.quantMin = -10;
+    rough.quantMax = 10;
+    components.add<Box>("T.Box", {ME_FIELD(Box, fine, Float, Unreliable), rough, ME_FIELD(Box, count, Int, Unreliable), ME_FIELD(Box, secret, Int, OwnerOnly),
+                                  ME_FIELD(Box, last, Int, Reliable)});
+    components.add<Extra>("T.Extra", {ME_FIELD(Extra, value, Int, Unreliable)});
+    components.finalize();
+    const ComponentId boxId = components.id<Box>(), extraId = components.id<Extra>();
+    LoopbackNetwork net;
+    ServerHost server(net.server(), components, rpcs, {});
+    MapInstance& main = server.createInstance("Main");
+    main.start();
+    World& world = main.world();
+    std::vector<EntityId> boxes;
+    for (int i = 0; i < 40; ++i) {
+        boxes.push_back(world.create());
+        world.add<Box>(boxes.back());
+    }
+    double t = 0;
+    ClientHost one(net.connect(), components, rpcs), two(net.connect(), components, rpcs);
+    run(net, t, server, {&one, &two}, 100, [&] { return one.world().alive(boxes.back()) && two.world().alive(boxes.back()); });
+    auto settle = [&](int steps) { run(net, t, server, {&one, &two}, steps, [] { return false; }); };
+    // what the clients have differently
+    auto wrong = [&] {
+        int count = 0;
+        for (ClientHost* client : {&one, &two})
+            for (EntityId e : boxes) {
+                if (world.alive(e) != client->world().alive(e)) {
+                    ++count;
+                    continue;
+                }
+                if (!world.alive(e)) continue;
+                const Box *a = world.get<Box>(e), *b = client->world().get<Box>(e);
+                const Extra *x = world.get<Extra>(e), *y = client->world().get<Extra>(e);
+                if (!a != !b || !x != !y) {
+                    ++count;
+                    continue;
+                }
+                if (a && (a->fine != b->fine || std::abs(a->rough - b->rough) > 0.011f || a->count != b->count || a->last != b->last)) ++count;
+                if (a && world.owner(e) == client->id() && a->secret != b->secret) ++count;
+                if (x && x->value != y->value) ++count;
+            }
+        return count;
+    };
+    settle(30);
+    CHECK(wrong() == 0);
+    const uint64_t rest = net.stats().bytesToClients;
+    settle(30);
+    CHECK(net.stats().bytesToClients == rest);
+
+    // one thing at a time, each after a rest
+    Box& box = *world.get<Box>(boxes[3]);
+    box.fine = 1e-7f;  // (raw floats go by every bit)
+    settle(10);
+    CHECK(wrong() == 0);
+    box.last = 7;  // (reliable)
+    settle(10);
+    CHECK(wrong() == 0);
+    world.add<Extra>(boxes[3])->value = 5;
+    settle(10);
+    CHECK(wrong() == 0);
+    world.get<Extra>(boxes[3])->value = 6;
+    settle(10);
+    CHECK(wrong() == 0);
+    world.remove(extraId, boxes[3]);
+    settle(10);
+    CHECK(wrong() == 0);
+    world.get<Box>(boxes[3])->secret = 9;  // nobody's yet
+    settle(10);
+    world.setOwner(boxes[3], two.id());
+    settle(10);
+    CHECK(wrong() == 0);
+    CHECK(two.world().get<Box>(boxes[3])->secret == 9);
+    world.get<Box>(boxes[3])->secret = 10;
+    settle(10);
+    CHECK(two.world().get<Box>(boxes[3])->secret == 10);
+    // steps below what is sent add up
+    for (int i = 0; i < 100; ++i) {
+        world.get<Box>(boxes[5])->rough += 0.001f;
+        settle(1);
+    }
+    settle(10);
+    CHECK(wrong() == 0);
+    // computed by both sides for a while, then the server's again
+    main.setDrivenFields(boxes[6], boxId, ~uint64_t{0});
+    world.get<Box>(boxes[6])->count = 3;
+    settle(10);
+    CHECK(one.world().get<Box>(boxes[6])->count == 0);
+    main.setDrivenFields(boxes[6], boxId, 0);
+    settle(10);
+    CHECK(wrong() == 0);
+
+    // everything at once over a bad connection
+    net.setConditions({.latencyMs = 40, .jitterMs = 20, .lossPercent = 25});
+    std::mt19937 rng(7);
+    for (int i = 0; i < 400; ++i) {
+        const EntityId e = boxes[rng() % boxes.size()];
+        if (world.alive(e)) {
+            Box* b = world.get<Box>(e);
+            switch (rng() % 9) {
+                case 0: if (b) b->fine += 0.5f; break;
+                case 1: if (b) b->rough = static_cast<float>(rng() % 20) - 10.0f; break;
+                case 2: if (b) b->count ^= 1; break;  // (there and back)
+                case 3: if (b) ++b->last; break;
+                case 4: if (!world.has(extraId, e)) world.add<Extra>(e); break;
+                case 5: world.remove(extraId, e); break;
+                case 6: if (auto* x = world.get<Extra>(e)) ++x->value; break;
+                case 7: world.setOwner(e, rng() % 2 ? one.id() : two.id()); break;
+                default:
+                    if (rng() % 4 == 0) {
+                        world.destroy(e);
+                        boxes.push_back(world.create());
+                        world.add<Box>(boxes.back())->count = i;
+                    }
+            }
+        }
+        settle(1);
+    }
+    settle(100);
+    CHECK(wrong() == 0);
+    net.setConditions({});
+    settle(50);
+    CHECK(wrong() == 0);
 }
 
 // RPC floods are dropped and end in a kick; malformed messages are strikes; a trusted connection (the player of a
@@ -3567,8 +3710,19 @@ static void testLocalServerLoops() {
     {
         auto guard = local->lock();
         CHECK(local->server().clients().size() == 2);
+        // what menus and status lines ask every frame does not wait for a tick (here: for this lock)
+        auto asked = std::async(std::launch::async, [&] {
+            TransportReach reach;
+            session.networkReach(reach);
+            return session.openToNetworkActive() && local->remoteConnections() == 1 && !session.status().empty();
+        });
+        const bool answered = asked.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        CHECK(answered);
+        guard.unlock();
+        CHECK(asked.get());
     }
     session.closeToNetwork();
+    CHECK(!session.openToNetworkActive());
     session.leave();
     session.update(dt);
     CHECK(session.localServer() == nullptr && session.mode() == SessionMode::None);
@@ -9987,6 +10141,7 @@ int main(int argc, char** argv) {
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
         {"a value that changes back while its confirmation is lost", testValueChangesBack},
+        {"entities at rest", testEntitiesAtRest},
         {"delta fields (crowds)", testDeltaFields},
         {"crowd replication", testCrowdReplication},
         {"crowd sheets", testCrowdSheets},

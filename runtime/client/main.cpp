@@ -484,10 +484,12 @@ ClientRun runClient(int argc, char** argv) {
     bool pipelineWarnings = project.player.debugHudInBuilds;
     std::filesystem::path recordPipelines;
     // 0: waits for the GPU after the input was read, 1: before it, 2: and sleeps until a frame would not stand in the GPU's
-    // queue, 3: and hands it over only when the GPU is done with the one before (without: two pictures at once on Windows, then none)
+    // queue, 3: and hands it over only when the GPU is done with the one before (without: two pictures at once on Windows, then none),
+    // 4: and when that one's picture was shown (115 -> 105 FPS on an RTX 3070), 5: when its present is through (as fast as 3),
+    // 6: a millisecond later (4 to 6 without vsync only)
     bool lowLatencyKey = false;
 #ifdef _WIN32
-    int lowLatency = 3;
+    int lowLatency = 5;
 #else
     int lowLatency = 2;
 #endif
@@ -767,6 +769,17 @@ ClientRun runClient(int argc, char** argv) {
     }
 
     const ClientHost* inputOwner = nullptr;  // the client the cursor lock and text input were asked by
+    constexpr const char* kLowLatencyNames[] = {"off", "wait before the input", "and sleep", "one frame at a time",
+                                                "and after the picture was shown", "and after its present", "and a millisecond later"};
+    lowLatency = std::clamp(lowLatency, 0, static_cast<int>(std::size(kLowLatencyNames)) - 1);
+    bool holdsPresents = true;  // the driver can do what the mode asks for
+    const auto holdPresents = [&] {
+        using Hold = render::WindowBackend::PresentHold;
+        constexpr Hold kHolds[] = {Hold::None, Hold::Shown, Hold::Released, Hold::Pause};
+        if (app.holdPresents(kHolds[std::max(lowLatency - 3, 0)])) return true;
+        app.holdPresents(Hold::None);
+        return false;
+    };
     // The steps of a frame and their order are render::ClientFrame's, the same as in the editor's Play mode.
     render::ClientFrame frame;
     frame.configure({&renderer, &game.packages(), "Client", false});
@@ -783,6 +796,7 @@ ClientRun runClient(int argc, char** argv) {
         if (lowLatency > 0 && !render::FrameGeneration::instance().active()) {
             const bool holds = app.holdSubmits(lowLatency > 2);
             double blocked = app.waitForFrame();
+            holdsPresents = holdPresents();
             if (holds && lowLatency > 2) blocked += app.held().ms;  // the wait stands before the submit then
             else if (const int64_t read = inputAt[app.device().frameNumber() % rhi::Device::kFramesInFlight]; read != 0 && blocked > 0.05)
                 perf::set(inputDelay, static_cast<double>(steadyNs() - read) * 1e-6);
@@ -822,9 +836,10 @@ ClientRun runClient(int argc, char** argv) {
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
         if (lowLatencyKey && e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F8 && !e.key.repeat) {
-            lowLatency = (lowLatency + 1) % 4;
+            lowLatency = (lowLatency + 1) % 7;
             app.holdSubmits(lowLatency > 2);
-            logInfo("low latency: {}", lowLatency);
+            holdsPresents = holdPresents();
+            logInfo("low latency: {} ({}{})", lowLatency, kLowLatencyNames[lowLatency], holdsPresents ? "" : ": not with this driver");
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = (debugOverlay + 1) % 4;
     }))
@@ -1038,7 +1053,11 @@ ClientRun runClient(int argc, char** argv) {
         // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
         // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that
         // frame needs compiles side by side, docs/design/pipeline-cache.md).
-        if (lowLatencyKey) ImGui::GetForegroundDrawList()->AddText({12.0f, 12.0f}, IM_COL32(255, 220, 80, 255), std::format("F8: low latency {}", lowLatency).c_str());
+        if (lowLatencyKey)
+            ImGui::GetForegroundDrawList()->AddText(
+                {12.0f, 12.0f}, IM_COL32(255, 220, 80, 255),
+                std::format("F8: low latency {} ({}{})", lowLatency, kLowLatencyNames[lowLatency], holdsPresents ? "" : ": not with this driver")
+                    .c_str());
         app.endFrame([&](rhi::CommandList& cmd, uint32_t index) {
             if (lowLatency == 0 && readBefore != 0 && app.device().frameTimes().waitGpuMs > 0.05)  // the wait was just now
                 perf::set(inputDelay, static_cast<double>(steadyNs() - readBefore) * 1e-6);

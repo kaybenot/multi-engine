@@ -218,10 +218,17 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
         colorSpaces_ = true;
     }
-#ifdef _WIN32
-    const bool surfaceQueries = hasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);  // VK_EXT_full_screen_exclusive needs it
-    if (surfaceQueries) extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
-#endif
+    // asked for by what two device extensions need: fences for presents (holdPresents) and VK_EXT_full_screen_exclusive
+    const bool surfaceQueries = hasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (surfaceQueries) {
+        extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+        for (const char* name : {VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME})
+            if (hasInstanceExtension(name)) {
+                extensions.push_back(name);
+                surfaceMaintenance_ = true;
+                break;
+            }
+    }
     // MoltenVK (macOS) is a "portability" implementation: through a Vulkan loader it is listed only when
     // the instance asks for it, and devices must enable VK_KHR_portability_subset (below).
     bool portability = false;
@@ -414,6 +421,33 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             calibratedTimestamps_ = true;
         }
     }
+    // Waiting for a present (holdPresents): optional, chained below
+    VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+    VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR presentFenceFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR};
+    if (vkGetPhysicalDeviceFeatures2) {
+        const auto offered = [&](const char* name) {
+            return std::any_of(available.begin(), available.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
+        };
+        const auto supports = [&](auto& feature) {
+            VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            query.pNext = &feature;
+            vkGetPhysicalDeviceFeatures2(gpu_, &query);
+            feature.pNext = nullptr;
+        };
+        if (offered(VK_KHR_PRESENT_ID_EXTENSION_NAME) && offered(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+            supports(presentIdFeatures);
+            supports(presentWaitFeatures);
+            presentWait_ = presentIdFeatures.presentId && presentWaitFeatures.presentWait;
+            if (presentWait_) deviceExtensions.insert(deviceExtensions.end(), {VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME});
+        }
+        for (const char* name : {VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME})
+            if (surfaceMaintenance_ && !presentFences_ && offered(name)) {
+                supports(presentFenceFeatures);
+                presentFences_ = presentFenceFeatures.swapchainMaintenance1;
+                if (presentFences_) deviceExtensions.push_back(name);
+            }
+    }
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};  // only with add-ons
     // Ray queries (docs/design/ray-tracing.md): optional, Full tier only (they need buffer device addresses).
     VkPhysicalDeviceAccelerationStructureFeaturesKHR accelerationFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
@@ -498,6 +532,15 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         faultFeatures.deviceFault = VK_TRUE;
         faultFeatures.pNext = features.pNext;
         features.pNext = &faultFeatures;
+    }
+    if (presentWait_) {
+        presentIdFeatures.pNext = &presentWaitFeatures;
+        presentWaitFeatures.pNext = features.pNext;
+        features.pNext = &presentIdFeatures;
+    }
+    if (presentFences_) {
+        presentFenceFeatures.pNext = features.pNext;
+        features.pNext = &presentFenceFeatures;
     }
     if (caps_.rayQuery) {
         accelerationFeatures.pNext = features.pNext;
@@ -643,6 +686,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vkCreateCommandPool(device_, &pci, nullptr, &immediatePool_);
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     vkCreateFence(device_, &fci, nullptr, &immediateFence_);
+    for (VkFence& f : presentFence_) vkCreateFence(device_, &fci, nullptr, &f);
 
     caps_.depthClamp = supported.depthClamp == VK_TRUE;
     caps_.indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
@@ -971,6 +1015,16 @@ void VulkanContext::endSwapchainPass(VkCommandBuffer cmd) {
 }
 
 void VulkanContext::destroySwapchain() {
+    for (uint32_t i = 0; i < kFramesInFlight; ++i) {  // (they belong to its presents)
+        if (!presentFenceUsed_[i]) continue;
+        if (vkWaitForFences(device_, 1, &presentFence_[i], VK_TRUE, 1'000'000'000) == VK_SUCCESS) {
+            vkResetFences(device_, 1, &presentFence_[i]);
+            presentFenceUsed_[i] = false;
+        }
+    }
+    presentId_ = 0;
+    presentPending_ = false;
+    presentLate_ = 0;
     for (VkFramebuffer fb : swapchainFramebuffers_) vkDestroyFramebuffer(device_, fb, nullptr);
     swapchainFramebuffers_.clear();
     for (VkImageView v : swapchainViews_) vkDestroyImageView(device_, v, nullptr);
@@ -997,6 +1051,36 @@ bool VulkanContext::rebuildSwapchain() {
     }
     swapchainError_.clear();
     return true;
+}
+
+bool VulkanContext::holdPresents(WindowBackend::PresentHold how) {
+    using Hold = WindowBackend::PresentHold;
+    if ((how == Hold::Shown && !presentWait_) || (how == Hold::Released && !presentFences_)) return false;
+    if (how != presentHold_) {
+        presentHold_ = how;
+        presentPending_ = false;
+        presentLate_ = 0;
+    }
+    return true;
+}
+
+// The frame before is drawn; its present may still have to get to the GPU. Without this a game that is ready at once submits
+// before it does, and the picture is shown only after the next frame: two at once, then none for two frames.
+void VulkanContext::waitForPresent() {
+    using Hold = WindowBackend::PresentHold;
+    constexpr uint64_t kLongest = 8'000'000;  // a picture nobody sees (a covered window) may never be reported
+    constexpr uint32_t kGiveUp = 8;
+    if (!presentPending_ || presentLate_ >= kGiveUp) return;
+    presentPending_ = false;
+    ME_PROFILE_WAIT("Wait for the present (before the submit)");
+    const uint32_t before = (frameIndex_ + kFramesInFlight - 1) % kFramesInFlight;
+    VkResult r = VK_SUCCESS;
+    if (presentHold_ == Hold::Shown) r = vkWaitForPresentKHR(device_, swapchain_, presentId_, kLongest);
+    else if (presentHold_ == Hold::Released) r = vkWaitForFences(device_, 1, &presentFence_[before], VK_TRUE, kLongest);
+    else if (presentHold_ == Hold::Pause) SDL_DelayPrecise(1'000'000);
+    if (r == VK_ERROR_DEVICE_LOST) checkLost(r, "waiting for a present");
+    presentLate_ = r == VK_TIMEOUT ? presentLate_ + 1 : 0;
+    if (presentLate_ == kGiveUp) logInfo("Vulkan: presents are not reported in time, frames no longer wait for them");
 }
 
 double VulkanContext::waitForFrame() {
@@ -1233,6 +1317,7 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
             logError("Vulkan: waiting for a frame failed: {}", resultName(w));
             checkLost(w, "waiting for a frame");
         }
+        waitForPresent();
         const auto done = std::chrono::steady_clock::now();
         held_.ms = std::chrono::duration<double, std::milli>(done - t0).count();
         held_.untilNs = std::chrono::duration_cast<std::chrono::nanoseconds>(done.time_since_epoch()).count();
@@ -1341,6 +1426,30 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
     present.swapchainCount = 1;
     present.pSwapchains = &swapchain_;
     present.pImageIndices = &imageIndex_;
+    // what the next frame waits for (waitForPresent)
+    presentPending_ = false;
+    const uint32_t presentSlot = frame.frameIndex % kFramesInFlight;
+    VkPresentIdKHR id{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
+    VkSwapchainPresentFenceInfoKHR fence{VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR};
+    if (holdsFrames() && !settings_.vsync && presentHold_ == WindowBackend::PresentHold::Shown) {
+        ++presentId_;
+        id.swapchainCount = 1;
+        id.pPresentIds = &presentId_;
+        present.pNext = &id;
+        presentPending_ = true;
+    } else if (holdsFrames() && !settings_.vsync && presentHold_ == WindowBackend::PresentHold::Released) {
+        // (the fence of two presents ago: not done yet only when its wait ran out of time)
+        if (!presentFenceUsed_[presentSlot] || vkGetFenceStatus(device_, presentFence_[presentSlot]) == VK_SUCCESS) {
+            if (presentFenceUsed_[presentSlot]) vkResetFences(device_, 1, &presentFence_[presentSlot]);
+            presentFenceUsed_[presentSlot] = true;
+            fence.swapchainCount = 1;
+            fence.pFences = &presentFence_[presentSlot];
+            present.pNext = &fence;
+            presentPending_ = true;
+        }
+    } else {
+        presentPending_ = presentHold_ == WindowBackend::PresentHold::Pause && !settings_.vsync;
+    }
     VkResult r;
     {
         ME_PROFILE_WAIT("Present");  // with vsync: may wait for the display
@@ -1356,7 +1465,8 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         frameTimes_.presentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
     }
     if (r != VK_SUCCESS) swapchainDirty_ = true;
-    if (r != VK_SUCCESS && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_SUBOPTIMAL_KHR) {  // the picture was not shown
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) presentPending_ = false;  // never shown
+    if (r != VK_SUCCESS && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_SUBOPTIMAL_KHR) {
         logError("Vulkan: a frame was not presented: {}", resultName(r));
         checkLost(r, "presenting a frame");
         surfaceLost_ = r == VK_ERROR_SURFACE_LOST_KHR;
@@ -1668,6 +1778,7 @@ void VulkanContext::shutdown() {
         freeFences_.clear();
         vkDestroyCommandPool(device_, immediatePool_, nullptr);
         vkDestroyFence(device_, immediateFence_, nullptr);
+        for (VkFence f : presentFence_) vkDestroyFence(device_, f, nullptr);
         destroySwapchain();
         for (VulkanAddon* addon : addonsTold_)
             if (std::find(vulkanAddons().begin(), vulkanAddons().end(), addon) != vulkanAddons().end()) addon->deviceDestroyed(*this);

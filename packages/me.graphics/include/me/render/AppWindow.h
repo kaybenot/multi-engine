@@ -92,6 +92,10 @@ public:
     // False when the graphics API does not do it. Without effect while a frame generator is active.
     bool holdSubmits(bool on);
     WindowBackend::Held held() const;  // the last endFrame()'s wait for that
+    // Held frames also wait for the present of the frame before, without vsync. The end of a frame is not the end of its
+    // present, and a game that submits at once (little CPU work) still gets in between. False: the driver cannot say
+    // so, and nothing changes.
+    bool holdPresents(WindowBackend::PresentHold how);
     // Processes pending SDL events (ImGui sees them first). Returns false once the app should
     // quit (requestQuit() was called). handler may be empty.
     bool pollEvents(const std::function<void(const SDL_Event&)>& handler);
