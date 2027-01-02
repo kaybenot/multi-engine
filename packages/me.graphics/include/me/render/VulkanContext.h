@@ -64,6 +64,7 @@ public:
     double waitForFrame();
     void holdSubmits(bool on) { holdSubmits_ = on; }  // AppWindow::holdSubmits
     WindowBackend::Held held() const { return held_; }
+    bool holdPresents(WindowBackend::PresentHold how);  // AppWindow::holdPresents
     bool beginFrame(Frame& out);
     // Translates the frame's commands, then drawTarget records what goes on the swapchain image (a color attachment
     // meanwhile); submits both and presents. Only the second part waits for the image: the display may still show it,
@@ -421,6 +422,18 @@ private:
     std::vector<VkCommandBuffer> parts_[kFramesInFlight];    // the frame's command buffers after FrameData::cmd
     std::vector<RecordedCommand> boundState_, again_;        // what a new command buffer has to bind again
     rhi::Buffer everyDraw_;  // lavapipe only: a count for the indirect draws that have none (fillCaps)
+
+    // holdPresents(): the frame before's present, which a held frame waits for
+    void waitForPresent();
+    WindowBackend::PresentHold presentHold_ = WindowBackend::PresentHold::None;
+    bool presentWait_ = false;          // VK_KHR_present_id + VK_KHR_present_wait
+    bool presentFences_ = false;        // VK_KHR / EXT_swapchain_maintenance1
+    bool surfaceMaintenance_ = false;   // the instance extensions the latter needs
+    uint64_t presentId_ = 0;            // the last one given to this swapchain
+    bool presentPending_ = false;       // the last present can be waited for
+    uint32_t presentLate_ = 0;          // waits in a row that ran out of time
+    VkFence presentFence_[kFramesInFlight] = {};
+    bool presentFenceUsed_[kFramesInFlight] = {};  // given to a present and not reset since
 };
 
 // On a Vulkan 1.2 device the 1.3 functions the engine uses come from extensions under their KHR

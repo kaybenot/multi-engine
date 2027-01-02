@@ -205,7 +205,29 @@ Approaches considered:
 Game code can see one difference: a message to one player about an entity spawned in the same tick may arrive before the entity,
 when it is one of many (documented in the package's manual). `SendNearby` goes only to players who have it, as before.
 
-## 11. Open
+## 11. Entities at rest
+
+Every tick the server compared every component of every entity a player knows with what that player confirmed, once per
+player. In The Road (about 1,800 entities, nearly all of them standing still) that took 2.0 ms of a 60 Hz tick for the host
+alone and 3.4 ms with one guest, on the thread that also draws the host's picture.
+
+Now the map compares itself once per tick with a copy of its replicated components (`MapInstance::noteChanges`) and notes when
+each entity last changed. An entity of which a player has everything confirmed is at rest for that player (`EntityView::quiet`)
+and is skipped until the note is newer.
+
+- The copy is compared type by type, so a type in which nothing moved costs one `memcmp` of its dense array.
+- A value that would be sent as the same bits does not count, and the copy keeps the older one: a body trembling on its springs
+  stays at rest, a slow drift is still noticed once its steps add up.
+- Components added and removed, a new owner and fields handed back from both sides (`setDrivenFields`) count as changes.
+- Not at rest: what is not confirmed yet, entities the player owns (their predicted components go another way) and simplified
+  members of crowds (their place goes in the sheets).
+
+Measured in the cloud on The Road's test ground (Release, 75 FPS, host with a local server): replication per tick 2.0 -> 0.8 ms
+alone and 2.9 to 3.4 -> 1.4 ms with a guest. The rest is finding who sees what.
+
+Nothing changes on the wire or for games. The price is a second copy of the replicated components in memory.
+
+## 12. Open
 
 - Entities in sheets stand upright: pitch and roll come with the spawn and when they are close.
 - Drawing them is the renderer's part: batching, mesh LODs and pose LOD work as for any other entity.

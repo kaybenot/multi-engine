@@ -237,6 +237,11 @@ tick right after the player's commands.
   does not use the thread. The in-memory
   network (`LoopbackNetwork`) has its own lock now (recursive: endpoints call back into it); the order is always the server's
   lock, then a network's, never the other way.
+- **Questions do not wait.** `openToNetworkActive`, `remoteConnections` and `networkReach` (C# `Session.IsOpenToNetwork`, the
+  status line) are asked every frame. They took the same lock, so a game open to friends waited for whole ticks: The Road's
+  frames still took up to 9.8 ms. Now they answer from what the last tick left (networkReach: from the last answer while a tick
+  runs). Measured on its test ground in the cloud, 80 FPS, the game's part of a frame: 6.4 ms with `frame` (2.5 to 9.2 ms at the
+  10th and 90th percentile), 3.4 ms with `thread` before (2.4 to 5.5), 2.8 ms after (2.3 to 3.4).
 - **Why opt-in.** Game code of the client and of the server now runs at the same time. Worlds are separate and C#'s
   `WorldContext` is per thread already (map instances tick on worker threads), but static fields in `Scripts/Shared` are
   shared; a game that has them would break in ways that are hard to debug. Pause, saving from game code and `await` run on

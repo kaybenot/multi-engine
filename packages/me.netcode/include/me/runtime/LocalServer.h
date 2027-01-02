@@ -96,20 +96,13 @@ public:
     bool openToNetwork(std::unique_ptr<ITransport> listener, std::string* error = nullptr);
     // Disconnects the players who came over the network and stops listening; the local game goes on.
     void closeToNetwork();
-    bool openToNetworkActive() const {
-        auto guard = lock();
-        return joined_ && joined_->attached();
-    }
-    // How friends on the internet reach the game opened to them (TransportReach). False: not open or not known.
-    bool networkReach(TransportReach& out) const {
-        auto guard = lock();
-        return joined_ && joined_->reach(out);
-    }
-    // Players connected over the network now (handshake included).
-    size_t remoteConnections() const {
-        auto guard = lock();
-        return joined_ ? joined_->remoteConnections() : 0;
-    }
+    // (This and the two below are asked every frame by menus and status lines: they never wait for the server's thread.)
+    bool openToNetworkActive() const { return open_.load(std::memory_order_acquire); }
+    // How friends on the internet reach the game opened to them (TransportReach). False: not open or not known. While the
+    // server's thread ticks: what was known the last time.
+    bool networkReach(TransportReach& out) const;
+    // Players connected over the network after the last tick (handshake included).
+    size_t remoteConnections() const { return remotes_.load(std::memory_order_acquire); }
 
     // Advances the server clock by dt: fixed ticks (1 / tickRate), catching up at most 8 ticks (0.15 s at high tick rates) after
     // a hitch. Call it on the client's thread before the clients update (deterministic order). Does nothing
@@ -161,6 +154,12 @@ private:
     std::condition_variable wake_;
     bool quit_ = false;  // under mutex_
     std::atomic<uint64_t> ticks_{0};
+    void noteNetwork();  // what the questions above answer; the caller holds mutex_ (or there is no thread)
+    std::atomic<bool> open_{false};
+    std::atomic<size_t> remotes_{0};
+    mutable std::mutex reachMutex_;  // the last answer of networkReach
+    mutable TransportReach reach_;
+    mutable bool reachKnown_ = false;
 };
 
 // The account players of a local game get without package me.auth. number: which of the people on the host's screen
