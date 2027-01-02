@@ -6,6 +6,7 @@
 // Needs a GPU: without one it passes, with --gpu a missing one is a failure (ME_TEST_SKIP_GPU=1 skips it). Mesa's lavapipe
 // keeps the count of a draw with a count for the ones after it (VulkanContext::fillCaps works around it): particles were
 // not drawn after culled objects of which none was left.
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -17,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "me/core/Log.h"
@@ -216,6 +218,35 @@ void testHeldUploads(render::AppWindow& app) {
     for (const rhi::Buffer x : {first, second, at, back}) device.destroyBuffer(x);
 }
 
+// Held frames that wait for the present before them too (AppWindow::holdPresents): every way, switched between frames and
+// with swapchains made again meanwhile, and no wait that runs out of time.
+void testHeldPresents(render::AppWindow& app) {
+    using Hold = render::WindowBackend::PresentHold;
+    const auto frame = [&] {
+        app.pollEvents({});
+        app.beginUi();
+        app.endFrame({});
+    };
+    if (!app.holdSubmits(true)) return;
+    const std::pair<Hold, const char*> ways[] = {{Hold::Shown, "shown"}, {Hold::Released, "released"}, {Hold::Pause, "a pause"}, {Hold::None, "none"}};
+    for (const auto& [how, name] : ways) {
+        const bool can = app.holdPresents(how);
+        for (int i = 0; i < 4; ++i) frame();
+        double longest = 0;
+        for (int i = 0; i < 12; ++i) {
+            frame();
+            longest = std::max(longest, app.held().ms);
+        }
+        std::printf("  the present before: %s%s, at most %.2f ms\n", name, can ? "" : " (not with this driver)", longest);
+        if (how == Hold::Pause) CHECK(longest >= 1.0);
+        app.setVsync(true);
+        for (int i = 0; i < 3; ++i) frame();
+        app.setVsync(false);
+        for (int i = 0; i < 3; ++i) frame();
+    }
+    app.holdSubmits(false);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -250,6 +281,7 @@ int main(int argc, char** argv) {
     std::printf("indirect draws on %s\n", app.device().caps().adapterName.c_str());
     testDraws(app.device(), ws.shaderDirectory);
     testHeldUploads(app);
+    testHeldPresents(app);
     app.device().waitIdle();
     app.shutdown();
     CHECK(g_apiErrors == 0);
