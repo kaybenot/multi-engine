@@ -244,7 +244,9 @@ void testHeldPresents(render::AppWindow& app) {
         app.setVsync(false);
         for (int i = 0; i < 3; ++i) frame();
     }
-    app.holdSubmits(false);
+    // and the window closes right after such a frame, as a game does: its present's fence outlives the swapchain
+    if (app.holdPresents(Hold::Released))
+        for (int i = 0; i < 4; ++i) frame();
 }
 
 }  // namespace

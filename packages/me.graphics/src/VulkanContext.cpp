@@ -1778,8 +1778,11 @@ void VulkanContext::shutdown() {
         freeFences_.clear();
         vkDestroyCommandPool(device_, immediatePool_, nullptr);
         vkDestroyFence(device_, immediateFence_, nullptr);
-        for (VkFence f : presentFence_) vkDestroyFence(device_, f, nullptr);
-        destroySwapchain();
+        destroySwapchain();  // waits for the fences of its last presents
+        for (VkFence& f : presentFence_) {
+            vkDestroyFence(device_, f, nullptr);
+            f = VK_NULL_HANDLE;
+        }
         for (VulkanAddon* addon : addonsTold_)
             if (std::find(vulkanAddons().begin(), vulkanAddons().end(), addon) != vulkanAddons().end()) addon->deviceDestroyed(*this);
         addonsTold_.clear();
