@@ -41,7 +41,7 @@ collision, an id that differs in every process, and no way to C#.
 repeat, also when a mesh is removed and made again.
 
 `setRuntimeMesh()` (`me/assets/Mesh.h`) checks a mesh and turns it into the two files: no triangles, an index without a vertex, a position that is not
-a number are errors with a text, which C# throws as an `ArgumentException`. Two names with the same id are an error too (about one chance in
+a number are errors with a text, which C# throws as an `ArgumentException`. Two names with the same id are an error too (names are mixed well, so about one chance in
 two million with a thousand names); the text says which.
 
 When the content changes:

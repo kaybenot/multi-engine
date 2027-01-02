@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -38,7 +39,13 @@ void testIds() {
     const uint64_t a = RuntimeMeshes::idOf("road/1");
     // written down: a server and a client of different builds must agree
     CHECK(a == RuntimeMeshes::idOf("road/1") && a != RuntimeMeshes::idOf("road/2") && a != RuntimeMeshes::idOf("Road/1"));
-    CHECK(AssetDatabase::idToString(a) == "4d45529bd9283f34");
+    CHECK(AssetDatabase::idToString(a) == "4d4552a98c4ee857");
+    // names that differ in the last digits only (pieces of a world) used to meet on one id
+    CHECK(RuntimeMeshes::idOf("crops/2/944375/3/-6/-27") != RuntimeMeshes::idOf("crops/2/944375/3/-6/-23"));
+    std::unordered_set<uint64_t> ids;
+    for (int x = -150; x < 150; ++x)
+        for (int z = -500; z < 500; ++z) ids.insert(RuntimeMeshes::idOf("ground/944375/3/" + std::to_string(x) + "/" + std::to_string(z)));
+    CHECK(ids.size() == 300'000);
     CHECK(isRuntimeMesh(a) && !isBuiltinAsset(a) && !isRuntimeMesh(static_cast<uint64_t>(BuiltinMesh::Cube)) && !isRuntimeMesh(gridMeshId(3, 3)) && !isRuntimeMesh(0));
 }
 

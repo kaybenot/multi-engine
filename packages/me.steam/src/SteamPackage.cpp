@@ -10,11 +10,22 @@ namespace me {
 
 namespace {
 
-class SteamPackage final : public Package, public ITransportProvider {
+class SteamPackage final : public Package, public ITransportProvider, public IBeforeGraphics {
 public:
     ~SteamPackage() override { steam::SteamApi::instance().stop(); }
 
     void configure(const ProjectSettings& settings) override { steam::SteamApi::instance().configure(settings.get<steam::SteamSettings>()); }
+
+    // Steam's overlay hooks into the graphics while the device is made, so Steam has to be there first. Without an app id
+    // the game does not use Steam through this package. A start that fails here is tried again, and said, from C#.
+    bool beforeGraphics() override {
+        steam::SteamApi& api = steam::SteamApi::instance();
+        if (api.settings().appId == 0) return true;
+        if (api.start()) api.allowVulkanOverlay();
+        if (api.status() != steam::SteamStatus::Restarting) return true;
+        logInfo("steam: the game was started outside Steam and starts again through it");
+        return false;
+    }
 
     std::string_view scheme() const override { return steam::kScheme; }
 

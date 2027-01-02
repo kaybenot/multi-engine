@@ -10,6 +10,8 @@ Status and joining work through [Presence](api:Presence) and [Joining](api:Joini
 2. **App id**: the game's number on Steam. Until you have one, use `480`, Valve's test game Spacewar.
 3. Start Steam, build the game and start it. The log says `steam: connected`, or why not.
 
+Steam starts before the game's window, because its **overlay** (Shift+Tab) can only join graphics that start after it. It works in a build, not in the editor's play mode. On Linux and macOS, start the game from your Steam library to have it.
+
 A game build takes the Steam library along next to the client. Without the SDK the build says so in a warning and the game runs without Steam.
 
 | Setting | |

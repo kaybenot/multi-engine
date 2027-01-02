@@ -56,6 +56,7 @@ Discord recommends its Social SDK. It is a download behind a developer login, so
 The Steamworks SDK is under an agreement each developer accepts, so the engine does not carry it, and does not download it either: the library comes from the developer's copy (`sdkPath`, `library` or `ME_STEAMWORKS_SDK`), as for `me.auth.steam` before. Game builds put it next to the client. The package declares the few functions and structures it uses itself, from the public documentation, and finds them by name when Steam starts.
 
 - **Interfaces carry a version in their name** (`SteamAPI_SteamFriends_v018`). The package takes the newest the library has, so a new SDK needs no new engine. `me.auth.steam` knew only versions up to 17 of one of them and would not have worked with the current SDK.
+- **Steam starts before the graphics.** Its overlay hooks into the graphics device while it is made, so the game client asks packages (`IBeforeGraphics`) right before its window. C# still starts Steam with the first client: that finds it running, or tries again when the player started Steam meanwhile. On Vulkan the overlay is a layer that an environment variable turns on. Steam sets it for the games it starts; on Windows the package does it for a game started by hand.
 - **One reader of messages.** `me.steam`'s native part owns the library. It reads the messages once per frame, and when the network needs it on the server's thread. Connections are handled there; the rest goes to C#.
 - **Friends over Steam's network.** `ISteamNetworkingSockets` between two players by SteamID: Steam finds a direct path or relays, encrypts, and proves who is on the other side, so the engine's own encryption is not added on top. Messages longer than Steam's 512 KB are cut into pieces and joined again. A reliable message Steam has no room for waits in order; an unreliable one is dropped, as UDP would.
 - **Friends only.** A SteamID is public, so anybody with the game could try to join. The host accepts only Steam friends unless `friendsOnly` is turned off.
@@ -77,7 +78,7 @@ The Steamworks SDK is under an agreement each developer accepts, so the engine d
 ## Tests
 
 - `engine_tests`: friends over UDP and over a platform's network in one game, a taken port, addresses of a provider.
-- `steam_tests`: the package against a stand-in of `libsteam_api` made for the test (`packages/me.steam/tests/FakeSteam.cpp`): starting, versions of interfaces, friends only, two players and a real `ServerHost`-side transport with long messages and a full send buffer.
+- `steam_tests`: the package against a stand-in of `libsteam_api` made for the test (`packages/me.steam/tests/FakeSteam.cpp`): starting, also before the graphics, versions of interfaces, friends only, two players and a real `ServerHost`-side transport with long messages and a full send buffer.
 - `Engine.Managed.Tests`: which address is shared, joining, invalid addresses, the Discord protocol against a stand-in of the Discord app on a real pipe, and Steam's messages.
 
 ## What was not tried
