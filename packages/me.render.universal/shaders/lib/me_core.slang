@@ -176,6 +176,14 @@ struct MEInstance
     uint light;       // the light it brings along (me_baselight.slang: MEBaseLight::object)
 };
 
+// A normal at length 1; up where there is none: zero, or no number (made in code from a triangle without area). One pixel of such a surface
+// would pass it on to everything that gathers normals or light from the picture.
+float3 meUnitNormal(float3 n)
+{
+    const float size2 = dot(n, n);
+    return size2 > 0.0 && isfinite(size2) ? n * rsqrt(size2) : float3(0, 1, 0);
+}
+
 float3 meRotate(float3 v, float yaw, float pitch, float roll)
 {
     float sr = sin(roll), cr = cos(roll);
@@ -201,7 +209,7 @@ float3 meObjectToWorld(MEInstance o, float3 p) { return o.position + meRotate(p 
 float3 meWorldToObject(MEInstance o, float3 p) { return meUnrotate(p - o.position, o.yaw, o.pitch, o.roll) / meSafeScale(o.scale); }
 float3 meObjectToWorldDir(MEInstance o, float3 d) { return meRotate(d * o.scale, o.yaw, o.pitch, o.roll); }
 float3 meWorldToObjectDir(MEInstance o, float3 d) { return meUnrotate(d, o.yaw, o.pitch, o.roll) / meSafeScale(o.scale); }
-float3 meObjectToWorldNormal(MEInstance o, float3 n) { return normalize(meRotate(n / meSafeScale(o.scale), o.yaw, o.pitch, o.roll)); }
+float3 meObjectToWorldNormal(MEInstance o, float3 n) { return meUnitNormal(meRotate(n / meSafeScale(o.scale), o.yaw, o.pitch, o.roll)); }
 float3 meWorldToObjectNormal(MEInstance o, float3 n) { return normalize(meUnrotate(n, o.yaw, o.pitch, o.roll) * o.scale); }
 
 float4x4 meModelMatrix(MEInstance o)
