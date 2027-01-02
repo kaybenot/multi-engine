@@ -97,7 +97,7 @@ MEGBufferOutput meEncodeGBuffer(MESurface s, float highlight)
     MEGBufferOutput o;
     const float marked = round(saturate(highlight) * ME_GBUFFER_HIGHLIGHTS);
     o.target0 = float4(meLinearToSRGB(saturate(s.baseColor)), saturate(s.occlusion));
-    o.target1 = float4(normalize(s.normalWS) * 0.5 + 0.5, 1.0 + clamp(s.smoothness, 1.0 / 1024.0, 1.0));
+    o.target1 = float4(meUnitNormal(s.normalWS) * 0.5 + 0.5, 1.0 + clamp(s.smoothness, 1.0 / 1024.0, 1.0));
     o.target2 = float4(clamp(s.emission, -ME_GBUFFER_MAX_EMISSION, ME_GBUFFER_MAX_EMISSION),
                        1.0 + saturate(s.metallic) + 2.0 * marked);
 #if defined(ME_RELIEF) && ME_RELIEF && ME_SURFACE_TYPE != ME_SURFACE_LEAVES

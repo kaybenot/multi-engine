@@ -127,7 +127,12 @@ bool lookUp(float2 uv, out Tile o)
     if (meScreenIsSky(depth) || meSsgiIsComplete(chroma.z))
         return false;
     const float4 sh = lightMap.Load(texel);
-    o.normal = meOctDecode(normalMap.Load(texel).xy);
+    const float3 normal = meOctDecode(normalMap.Load(texel).xy);
+    // (Every cell asks the whole picture: one place whose normal or light is no number would be in all of them, and every pane in the
+    // picture would reflect the largest number there is, or nothing)
+    if (!all(isfinite(sh)) || !all(isfinite(chroma.xyz)) || !all(isfinite(normal)))
+        return false;
+    o.normal = normal;
     o.position = meScreenViewPosition(uv, depth, vp.uvToView);
     const float intensity = meFrame.ssgi.y;
     o.l0 = max(meYCoCgToRgb(float3(sh.x, chroma.xy)), 0.0) * (0.282095 * intensity);
@@ -388,6 +393,11 @@ void csSsgiVolume(uint3 group : SV_GroupID, uint slice : SV_GroupThreadID)
     const float enough = 0.2 + 3.0 * saturate(across / 20.0);
     // (a field under the open sky reads about 0.8 in screen-space GI: that is open; what is dark stays as it is)
     open = lerp(1.0, saturate(open * (1.0 + 0.5 * open)), 1.0 - exp(-seen * seen / (enough * enough)));
+
+    // (All light from one side is the most there can be: what is over that is no light, and a pane would reflect it alone)
+    const float side = length(l1), most = 2.0 * meLuminance(l0);
+    if (side > most)
+        l1 *= most / side;
 
     const uint3 cell = uint3(group.xy, slice);
     outVolume.Store(cell, float4(min(l0 * known, 60000.0), known));

@@ -745,3 +745,17 @@ In stops below the light around them, the darkest places along a kerb at the low
 Two leaves in a row can look like an edge, so leaves are a little less calm than before: along the path of leaves of `gi_motion` a tenth of them flicker by more than 10.2 % with SSGI at *Medium* (9.3 before) and 27 % with the surface cache at its lowest quality (24 before), at *Medium* by 7.0 % as before. Cloth did not change.
 
 Two things stay, and are the price of averages, not faults. Walls that a beam has just left go dark over a second or two, and the light an object kept from a wall comes back over some seconds when it has gone: a change that is smaller than the noise of the rays is followed slowly, or every wall would flicker. And what is see-through, like rain, writes neither depth nor motion: TAA takes it for a part of what is behind it and smears it a little.
+
+## 36. One pixel without a normal
+
+**The fault** (The Road, by day, NVIDIA). From some places the windows of every car in the picture flashed pure white, with a huge glow around them: only the panes on the far side of a cabin, whose inner side faces the camera and a little down. Opaque surfaces and the fog looked right.
+
+**The cause**: the grid of section 32. Every cell asks the whole picture, so a single place whose normal, or whose light's direction, is no number (NaN) is in the sums of all cells. The brightness of a cell is held to 0 and up, which hides it; its direction was clamped to ±60000, and a NaN comes out of that as -60000 on all three axes. A pane that reflects toward -x -y -z then shows a light of tens of thousands, one that reflects the other way shows none. Such a place needs only one pixel: a mesh made in code from a quad with two corners in one place has a normal of 0 / 0, and `normalize(0)` is a NaN on NVIDIA (Mesa returns 0, so the software renderer shows only the first kind). Which pixel it was in the game's picture is not known: with the direction of the grid set to -60000 by hand the software renderer draws the same panes white as on the card, and a card with such normals anywhere in the picture does the same in a test.
+
+**What it does now**
+
+- *GI Volume Tiles* leaves out a place whose normal or light is no number.
+- A cell's direction is never stronger than all of its light coming from one side.
+- A vertex or a G-buffer pixel without a normal gets one that points up (`meUnitNormal`), and so does a texel of the light (`ssgiSurfaceNormal`), whose history would otherwise keep it.
+
+**Test**: `render_tests --gi-transparent-only` puts a small card with such normals beside a pane. The pane from behind went from 0.061 to 1.000, from the front from 0.066 to 0.008; now they stay at 0.061 and 0.065.
