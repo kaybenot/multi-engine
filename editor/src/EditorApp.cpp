@@ -323,6 +323,10 @@ void EditorApp::writeEngineProps() {
             "       the packages this project uses (Project Settings > Packages / Package Manager). -->\n"
             "  <PropertyGroup>\n    <MultiEngineDir>"
          << engine << "</MultiEngineDir>\n  </PropertyGroup>\n"
+            "  <!-- The scripts are compiled with optimizations: a game build takes these assemblies, and the same code without\n"
+            "       them can take twice as long. To step through them in a C# debugger, set Optimize to false in\n"
+            "       Scripts/Directory.Build.props, below its Import of this file. -->\n"
+            "  <PropertyGroup>\n    <Optimize Condition=\"'$(Optimize)' == ''\">true</Optimize>\n  </PropertyGroup>\n"
             "  <!-- Deep profiling of the scripts (Profiler window): written while it is on, never in game builds. -->\n"
             "  <Import Project=\"$(MSBuildThisFileDirectory)DeepProfile.props\" Condition=\"Exists('$(MSBuildThisFileDirectory)DeepProfile.props')\" />\n"
             "  <ItemGroup>\n";

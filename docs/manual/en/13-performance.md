@@ -148,6 +148,7 @@ A metric of your feature (`perf::metric("MyFeature: probes", ...)`, group = your
 | no GPU track | the device has no timestamp queries (some WebGPU adapters, D3D11); the tooltip of an empty timeline says so |
 | GPU zones a little early | without calibrated timestamps (WebGPU, drivers without `VK_EXT_calibrated_timestamps`) GPU times are placed from the moment of submit; the tooltip names the method |
 | *Functions (samples)* lists `[unknown]` | code without symbols: C# compiled by the JIT, drivers. C# code shows with deep profiling |
+| C# systems take much longer than expected | the scripts may be compiled without optimizations: `dotnet build` does that by itself, the editor asks for optimized code (`Library/Engine.props`). Look for `<Optimize>false</Optimize>` in the project's files and build the scripts again. Without the editor: `dotnet build -c Release` |
 | the capture skips large textures | the capture memory limit (Preferences → Profiler or the window's "..." menu; default 1.5 GB) |
 | a pass "does not replay", the window offers *Replay anyway* | an index, vertex or indirect argument buffer did not fit in the memory limit: raise the limit or replay with zeros (the image may be empty) |
 | a note about a lost device when the window opens | the previous session lost the GPU device while a tool was working; the note names the last action. Turn automatic replay off if it happens again, and report that description |
