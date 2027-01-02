@@ -255,6 +255,7 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         if (!icon || !SDL_SetWindowIcon(window_, icon)) logDebug("window: no icon ({})", SDL_GetError());
         SDL_DestroySurface(icon);
     }
+    if (settings.fitDisplay && settings.windowMode == WindowMode::Windowed && !settings.maximized) placeWindowed(settings.width, settings.height);
     if (settings.maximized) SDL_MaximizeWindow(window_);
     vsync_ = context.vsync;
     if (settings.windowMode == WindowMode::Fullscreen) {
@@ -345,6 +346,36 @@ const char* windowModeName(WindowMode mode) {
     }
 }
 
+WindowSize fitWindow(int width, int height, int freeWidth, int freeHeight) {
+    if (width <= 0 || height <= 0 || freeWidth <= 0 || freeHeight <= 0) return {width, height};
+    if (width <= freeWidth && height <= freeHeight) return {width, height};
+    // the side that is more too large gives the scale (whole numbers: no side ends up a pixel too long)
+    const int64_t w = width, h = height;
+    if (w * freeHeight >= h * freeWidth) return {freeWidth, std::max(static_cast<int>(h * freeWidth / w), 1)};
+    return {std::max(static_cast<int>(w * freeHeight / h), 1), freeHeight};
+}
+
+// A window with a frame: w x h inside (window coordinates), smaller when the display has no room for that, in the middle of
+// its free part (without the task bar).
+bool AppWindow::placeWindowed(int w, int h) {
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window_);
+    SDL_Rect area{};
+    int top = 0, left = 0, bottom = 0, right = 0;
+    const bool known = SDL_GetDisplayUsableBounds(display, &area) && area.w > 0 && area.h > 0;
+    // (no answer everywhere: on Wayland, or before the window was shown on X11)
+    if (!SDL_GetWindowBordersSize(window_, &top, &left, &bottom, &right)) top = left = bottom = right = 0;
+    if (known) {
+        const WindowSize fits = fitWindow(w, h, area.w - left - right, area.h - top - bottom);
+        if (fits.width != w || fits.height != h) logInfo("window: {}x{} with a frame does not fit on the display: {}x{}", w, h, fits.width, fits.height);
+        w = fits.width;
+        h = fits.height;
+    }
+    if (!SDL_SetWindowSize(window_, w, h)) return false;
+    if (known) SDL_SetWindowPosition(window_, area.x + left + (area.w - left - right - w) / 2, area.y + top + (area.h - top - bottom - h) / 2);
+    else SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    return true;
+}
+
 WindowMode AppWindow::windowMode() const {
     if (!window_ || !(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN)) return WindowMode::Windowed;
     return SDL_GetWindowFullscreenMode(window_) ? WindowMode::Fullscreen : WindowMode::Borderless;
@@ -395,10 +426,10 @@ bool AppWindow::setWindowMode(WindowMode mode, int width, int height, std::strin
     switch (mode) {
         case WindowMode::Windowed: {
             ok = SDL_SetWindowFullscreen(window_, false);
+            SDL_SyncWindow(window_);  // (its frame is back: it takes room)
             if (ok && width > 0 && height > 0) {
                 const float density = std::max(SDL_GetWindowPixelDensity(window_), 0.01f);
-                ok = SDL_SetWindowSize(window_, static_cast<int>(std::lround(width / density)), static_cast<int>(std::lround(height / density)));
-                SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+                ok = placeWindowed(static_cast<int>(std::lround(width / density)), static_cast<int>(std::lround(height / density)));
             }
             break;
         }
@@ -436,6 +467,7 @@ bool AppWindow::setWindowMode(WindowMode mode, int width, int height, std::strin
         return false;
     }
     SDL_SyncWindow(window_);  // the new size before the next frame (the swapchain follows its resize event)
+    if (backend_) backend_->resized();  // also at the same size: borderless and exclusive full screen present differently
     return true;
 }
 
@@ -543,6 +575,13 @@ bool AppWindow::pollEvents(const std::function<void(const SDL_Event&)>& handler)
     while (SDL_PollEvent(&event)) {
         if (!uiFilter_ || uiFilter_(event)) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && backend_) backend_->resized();
+#ifdef _WIN32
+        // Back in a window over the whole display: drivers may have stopped showing what the old swapchain presents, without
+        // an error. A new one costs a few milliseconds, when nobody plays yet.
+        if ((event.type == SDL_EVENT_WINDOW_FOCUS_GAINED || event.type == SDL_EVENT_WINDOW_RESTORED) && backend_ &&
+            event.window.windowID == SDL_GetWindowID(window_) && (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN))
+            backend_->resized();
+#endif
         if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) hdrDisplayChanged_ = true;
         if (handler) handler(event);
     }
