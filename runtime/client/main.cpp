@@ -484,10 +484,11 @@ ClientRun runClient(int argc, char** argv) {
     std::filesystem::path recordPipelines;
     // 0: waits for the GPU after the input was read, 1: before it, 2: and sleeps until a frame would not stand in the GPU's
     // queue, 3: and hands it over only when the GPU is done with the one before (without: two pictures at once on Windows, then none),
-    // 4: and when that one's picture was shown, 5: when its present is through, 6: a millisecond later (without vsync only)
+    // 4: and when that one's picture was shown (115 -> 105 FPS on an RTX 3070), 5: when its present is through (as fast as 3),
+    // 6: a millisecond later (4 to 6 without vsync only)
     bool lowLatencyKey = false;
 #ifdef _WIN32
-    int lowLatency = 4;
+    int lowLatency = 5;
 #else
     int lowLatency = 2;
 #endif
@@ -771,7 +772,6 @@ ClientRun runClient(int argc, char** argv) {
         using Hold = render::WindowBackend::PresentHold;
         constexpr Hold kHolds[] = {Hold::None, Hold::Shown, Hold::Released, Hold::Pause};
         if (app.holdPresents(kHolds[std::max(lowLatency - 3, 0)])) return true;
-        if (lowLatency == 4 && app.holdPresents(Hold::Released)) return true;  // (the next best)
         app.holdPresents(Hold::None);
         return false;
     };
