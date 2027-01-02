@@ -233,6 +233,7 @@ void LocalServer::stop() {
     if (!server_) {
         joined_.reset();
         network_.reset();
+        noteNetwork();
         return;
     }
     server_->closeAllInstances();
@@ -240,6 +241,7 @@ void LocalServer::stop() {
     server_.reset();
     joined_.reset();  // friends over the network are disconnected (their client tries again later)
     network_.reset();
+    noteNetwork();
 }
 
 std::unique_ptr<ITransport> LocalServer::connect() { return network_ ? network_->connect() : nullptr; }
@@ -255,8 +257,25 @@ bool LocalServer::openToNetwork(std::unique_ptr<ITransport> listener, std::strin
         return false;
     }
     joined_->attach(std::move(listener));
+    noteNetwork();
     logInfo("local game: open to the network");
     return true;
+}
+
+void LocalServer::noteNetwork() {
+    open_.store(joined_ && joined_->attached(), std::memory_order_release);
+    remotes_.store(joined_ ? joined_->remoteConnections() : 0, std::memory_order_release);
+}
+
+bool LocalServer::networkReach(TransportReach& out) const {
+    const std::unique_lock server(mutex_, std::try_to_lock);
+    const std::scoped_lock guard(reachMutex_);
+    if (server.owns_lock()) {
+        reach_ = {};
+        reachKnown_ = joined_ && joined_->reach(reach_);
+    }
+    if (reachKnown_ && open_) out = reach_;
+    return reachKnown_ && open_;
 }
 
 void LocalServer::holdUnlessShared(bool hold) {
@@ -269,6 +288,7 @@ void LocalServer::closeToNetwork() {
     if (!joined_ || !joined_->attached()) return;
     const size_t players = joined_->remoteConnections();
     joined_->detach();  // the server sees them disconnect on its next tick
+    noteNetwork();
     logInfo("local game: closed to the network ({} connection(s) dropped)", players);
 }
 
@@ -295,6 +315,7 @@ int LocalServer::step(float dt) {
         if (server_->starting()) accumulator_ = 0.0;  // (one step of a map's start a frame, not to catch up)
     }
     if (steps == most) accumulator_ = 0.0;
+    if (steps > 0) noteNetwork();
     ticks_.fetch_add(static_cast<uint64_t>(steps), std::memory_order_relaxed);
     return steps;
 }

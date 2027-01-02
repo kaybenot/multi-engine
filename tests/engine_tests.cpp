@@ -448,6 +448,9 @@ static void testAssetListing() {
     const AssetInfo* a = db.findByPath(root / "Assets" / "Items" / "Weapons" / "a.json");
     const AssetInfo* icon = db.findByPath(root / "Assets" / "Items" / "icon.png");
     const AssetInfo* empty = db.findByPath(root / "Assets" / "notes.txt");
+    // written another way than in the index: found too
+    CHECK(a && db.findByPath(root / "Assets" / "ItemsOld" / ".." / "Items" / "Weapons" / "a.json") == a);
+    CHECK(db.findByPath(root / "Assets" / "Items" / "none.json") == nullptr);
     CHECK(a && icon && empty);
     if (a && icon && empty) {
         CHECK(db.readText(a->id, text) && text == "{\"name\":\"a\"}");
@@ -3707,8 +3710,19 @@ static void testLocalServerLoops() {
     {
         auto guard = local->lock();
         CHECK(local->server().clients().size() == 2);
+        // what menus and status lines ask every frame does not wait for a tick (here: for this lock)
+        auto asked = std::async(std::launch::async, [&] {
+            TransportReach reach;
+            session.networkReach(reach);
+            return session.openToNetworkActive() && local->remoteConnections() == 1 && !session.status().empty();
+        });
+        const bool answered = asked.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        CHECK(answered);
+        guard.unlock();
+        CHECK(asked.get());
     }
     session.closeToNetwork();
+    CHECK(!session.openToNetworkActive());
     session.leave();
     session.update(dt);
     CHECK(session.localServer() == nullptr && session.mode() == SessionMode::None);
