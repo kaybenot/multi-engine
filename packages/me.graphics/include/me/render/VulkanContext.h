@@ -323,6 +323,9 @@ private:
     std::vector<VkImageView> swapchainViews_;
     std::vector<VkSemaphore> renderFinished_;  // per swapchain image (safe reuse with present)
     bool swapchainDirty_ = false;
+    std::string swapchainError_;        // why the last one could not be made
+    bool surfaceLost_ = false;          // the next swapchain needs a new surface
+    bool fullScreenControl_ = false;    // VK_EXT_full_screen_exclusive (Windows)
 
     // offscreen frames (setOffscreen)
     bool ensureOffscreenTarget();

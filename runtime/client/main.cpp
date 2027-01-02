@@ -423,6 +423,7 @@ ClientRun runClient(int argc, char** argv) {
     if (std::ifstream file(game.directory() / "icon.png", std::ios::binary); file) icon.assign(std::istreambuf_iterator<char>(file), {});
     settings.icon = icon;
 #endif
+    settings.fitDisplay = true;
     settings.width = project.player.windowWidth;
     settings.height = project.player.windowHeight;
     settings.windowMode = project.player.fullscreen ? render::WindowMode::Borderless : render::WindowMode::Windowed;

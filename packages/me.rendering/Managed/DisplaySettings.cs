@@ -7,7 +7,7 @@ namespace MultiEngine;
 /// <summary>How the game's window covers the screen (<see cref="DisplaySettings"/>).</summary>
 public enum WindowMode
 {
-    /// <summary>A window with a frame, of its own size (<see cref="DisplaySettings.Apply"/>'s resolution).</summary>
+    /// <summary>A window with a frame, of its own size (<see cref="DisplaySettings.Apply"/>'s resolution, less when the display has no room for it and its frame).</summary>
     Windowed = 0,
     /// <summary>Without a frame over the whole display, at the desktop's resolution: switching to other programs is instant.</summary>
     Borderless = 1,
@@ -145,7 +145,7 @@ public static partial class DisplaySettings
     }
 
     /// <summary>The resolutions the window's display offers, largest first (one per size, with its highest refresh
-    /// rate); empty without a game window. Offer them for <see cref="WindowMode.Fullscreen"/>; a window may have any size.</summary>
+    /// rate); empty without a game window. Offer them for <see cref="WindowMode.Fullscreen"/>; a window may have any size that fits on the display.</summary>
     public static unsafe IReadOnlyList<Resolution> Resolutions
     {
         get

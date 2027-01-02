@@ -9,6 +9,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+// (after windows.h)
+#include <vulkan/vulkan_win32.h>
 #endif
 #include <chrono>
 #include <cstring>
@@ -216,15 +218,17 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
         colorSpaces_ = true;
     }
-    // fences for presents (holdPresents): the device extension needs these two
-    if (hasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
+    // asked for by what two device extensions need: fences for presents (holdPresents) and VK_EXT_full_screen_exclusive
+    const bool surfaceQueries = hasInstanceExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (surfaceQueries) {
+        extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
         for (const char* name : {VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME})
             if (hasInstanceExtension(name)) {
-                extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
                 extensions.push_back(name);
                 surfaceMaintenance_ = true;
                 break;
             }
+    }
     // MoltenVK (macOS) is a "portability" implementation: through a Vulkan loader it is listed only when
     // the instance asks for it, and devices must enable VK_KHR_portability_subset (below).
     bool portability = false;
@@ -401,6 +405,12 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
             deviceExtensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
             hdrMetadata_ = true;
         }
+#ifdef _WIN32
+        if (surfaceQueries && has(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME)) {
+            deviceExtensions.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+            fullScreenControl_ = true;
+        }
+#endif
         if (has("VK_KHR_portability_subset")) deviceExtensions.push_back("VK_KHR_portability_subset");
         if (has(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
             deviceExtensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
@@ -781,8 +791,27 @@ void VulkanContext::sendHdrMetadata() {
 }
 
 bool VulkanContext::createSwapchain(std::string* error) {
+    if (surfaceLost_) {  // the window is still there: a new surface for it
+        if (surface_) SDL_Vulkan_DestroySurface(instance_, surface_, nullptr);
+        surface_ = VK_NULL_HANDLE;
+        if (!SDL_Vulkan_CreateSurface(window_, instance_, nullptr, &surface_)) {
+            if (error) *error = std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError();
+            return false;
+        }
+        VkBool32 present = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, queueFamily_, surface_, &present);
+        if (!present) {
+            if (error) *error = "the graphics card no longer shows pictures in this window";
+            return false;
+        }
+        surfaceLost_ = false;
+        logInfo("Vulkan: the window got a new surface");
+    }
     VkSurfaceCapabilitiesKHR caps{};
-    if (!check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", error)) return false;
+    if (const VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps); r != VK_SUCCESS) {
+        surfaceLost_ = r == VK_ERROR_SURFACE_LOST_KHR;
+        return check(r, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR", error);
+    }
 
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(window_, &w, &h);
@@ -857,6 +886,15 @@ bool VulkanContext::createSwapchain(std::string* error) {
         }
     }
     FrameGeneration::instance().setActive(generator_);
+#ifdef _WIN32
+    // A window without a frame over the whole display: left alone, drivers take the display for themselves, as in exclusive
+    // full screen. After a quick Alt+Tab the last picture then stays on the display while the game goes on behind it.
+    // Exclusive full screen stays what the player chose it for. (Frame generators make swapchains of their own.)
+    VkSurfaceFullScreenExclusiveInfoEXT exclusive{VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT};
+    exclusive.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+    const bool chosenExclusive = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) && SDL_GetWindowFullscreenMode(window_);
+    if (fullScreenControl_ && !chosenExclusive) sci.pNext = &exclusive;
+#endif
     if (!generator_ && hdr != HdrOutput::Off) {
         if (const VkResult r = vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_); r != VK_SUCCESS) {  // the picture goes on without HDR
             logWarn("HDR: the window cannot be shown in {}: {}", hdrOutputName(hdr), resultName(r));
@@ -869,7 +907,12 @@ bool VulkanContext::createSwapchain(std::string* error) {
             sci.imageColorSpace = chosen.colorSpace;
         }
     }
-    if (!generator_ && !swapchain_ && !check(vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_), "vkCreateSwapchainKHR", error)) return false;
+    if (!generator_ && !swapchain_)
+        if (const VkResult r = vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_); r != VK_SUCCESS) {
+            swapchain_ = VK_NULL_HANDLE;
+            surfaceLost_ = r == VK_ERROR_SURFACE_LOST_KHR;
+            return check(r, "vkCreateSwapchainKHR", error);
+        }
     if (hdr != hdrOutput_) logInfo("HDR: {}", hdr == HdrOutput::Off ? "off" : hdrOutputName(hdr));
     hdrOutput_ = hdr;
     sendHdrMetadata();
@@ -1001,10 +1044,12 @@ bool VulkanContext::rebuildSwapchain() {
     destroySwapchain();
     std::string error;
     if (!createSwapchain(&error)) {
-        if (!error.empty()) logError("swapchain: {}", error);
+        if (!error.empty() && error != swapchainError_) logError("swapchain: {}", error);  // (tried every frame: said once)
+        swapchainError_ = error;
         swapchainDirty_ = true;  // try again next frame (e.g. still minimized)
         return false;
     }
+    swapchainError_.clear();
     return true;
 }
 
@@ -1162,6 +1207,7 @@ bool VulkanContext::beginFrame(Frame& out) {
     } else if (r != VK_SUCCESS) {  // no image: there is nothing to draw into
         logError("Vulkan: no swapchain image: {}", resultName(r));
         checkLost(r, "acquiring a swapchain image");
+        surfaceLost_ = r == VK_ERROR_SURFACE_LOST_KHR;
         sendAsync();
         swapchainDirty_ = true;
         return false;
@@ -1418,8 +1464,13 @@ void VulkanContext::endFrame(const Frame& frame, const std::function<void(VkComm
         generation.marker(FrameMarker::PresentEnd, frameNumber_);
         frameTimes_.presentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
     }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapchainDirty_ = true;
+    if (r != VK_SUCCESS) swapchainDirty_ = true;
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) presentPending_ = false;  // never shown
+    if (r != VK_SUCCESS && r != VK_ERROR_OUT_OF_DATE_KHR && r != VK_SUBOPTIMAL_KHR) {
+        logError("Vulkan: a frame was not presented: {}", resultName(r));
+        checkLost(r, "presenting a frame");
+        surfaceLost_ = r == VK_ERROR_SURFACE_LOST_KHR;
+    }
     ++frameNumber_;
     beginPipelineFrame();      // the frame's pipeline counters (performance statistics, profiler)
     maybeSavePipelineCache();  // new pipelines: written in the background every 30 s at most

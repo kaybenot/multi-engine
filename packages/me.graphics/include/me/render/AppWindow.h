@@ -41,6 +41,14 @@ enum class WindowMode : uint8_t {
 };
 const char* windowModeName(WindowMode mode);  // "windowed", "borderless", "fullscreen"
 
+// The size of a window's inside that fits with its frame into the part of a display that is free: at most `width` x `height`
+// (the same proportions, whole pixels). A window as large as the display has its title bar outside of it and looks like full screen.
+struct WindowSize {
+    int width = 0;
+    int height = 0;
+};
+WindowSize fitWindow(int width, int height, int freeWidth, int freeHeight);
+
 // A resolution the window's display offers for exclusive full screen, in pixels.
 struct DisplayResolution {
     int width = 0;
@@ -53,6 +61,7 @@ struct AppWindowSettings {
     int width = 1600;   // Windowed: the window's size; Fullscreen: the resolution (pixels)
     int height = 900;
     bool maximized = false;
+    bool fitDisplay = false;  // Windowed: not larger than what fits on the display with its frame (fitWindow)
     WindowMode windowMode = WindowMode::Windowed;
     ContextSettings context;
     std::string shaderDirectory;  // compiled shaders of the engine (for the render pipeline)
@@ -126,7 +135,8 @@ public:
 
     // ---- the window as a player sets it (the game client's display settings; main thread only)
     WindowMode windowMode() const;
-    // Windowed: the window gets width x height pixels (centered on its display); Fullscreen: the display mode of
+    // Windowed: the window gets width x height pixels, or as much of that as fits on its display with the frame around it
+    // (fitWindow), centered; Fullscreen: the display mode of
     // that size (the closest larger one when there is none); Borderless: the desktop's resolution (size ignored).
     // While frames are drawn offscreen only the frame's size follows (Windowed). False: `error` says why.
     bool setWindowMode(WindowMode mode, int width, int height, std::string* error = nullptr);
@@ -180,6 +190,7 @@ private:
     bool hdrDisplayChanged_ = true;  // an event said so: the driver is asked again
     int memorySampleIn_ = 0;
     void takeGpuTimes();
+    bool placeWindowed(int w, int h);
     struct SentFrame {
         uint64_t number = UINT64_MAX;  // rhi::Device::frameNumber()
         uint64_t frame = 0;            // perf::frames() while it ran
