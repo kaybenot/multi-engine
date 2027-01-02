@@ -539,6 +539,10 @@ ClientRun runClient(int argc, char** argv) {
         co_await NextFrame{};
     }
 #endif
+    // a platform's overlay (Steam) has to be there before the device it draws on
+    bool goOn = true;
+    game.packages().each<IBeforeGraphics>([&](IBeforeGraphics& package) { goOn = package.beforeGraphics() && goOn; });
+    if (!goOn) co_return 0;
     if (!app.init(settings, &error)) {
         reportFailure("the game cannot start", error);
         co_return 1;

@@ -62,6 +62,9 @@ public:
     // package me.auth.steam, has its own).
     bool start(std::string* error = nullptr, uint32_t appId = 0, const std::vector<std::string>& libraries = {});
     void stop();
+    // On Vulkan the overlay is a layer that is off unless an environment variable asks for it. Steam sets it for the games it
+    // starts; this does for a game started by hand (on Windows: elsewhere the overlay needs more than that from Steam).
+    void allowVulkanOverlay();
     bool running() const;
     SteamStatus status() const;
     std::string problem() const;  // why it does not run, for the developer

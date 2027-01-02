@@ -101,6 +101,40 @@ void testStart(const std::string& library) {
     g_steam->restart = false;
 }
 
+// What the game client does before it makes its window.
+void testBeforeGraphics(const std::string& library) {
+    std::printf("before the graphics\n");
+    SteamApi& api = SteamApi::instance();
+    const std::unique_ptr<Package> package = createSteamPackage();
+    auto* hook = dynamic_cast<IBeforeGraphics*>(package.get());
+    CHECK(hook);
+    if (!hook) return;
+    steam::SteamSettings settings;
+    settings.library = library;
+    api.configure(settings);
+    CHECK(hook->beforeGraphics() && !api.running());  // no app id: Steam is not this package's
+    settings.appId = 480;
+    settings.restartThroughSteam = true;
+    api.configure(settings);
+    g_steam->running = false;
+    CHECK(hook->beforeGraphics() && !api.running());  // no Steam: the game goes on
+    g_steam->running = true;
+#ifdef _WIN32
+    CHECK(!std::getenv("ENABLE_VK_LAYER_VALVE_steam_overlay_1"));
+#endif
+    const int before = g_steam->initialized;
+    CHECK(hook->beforeGraphics() && api.running() && api.start() && g_steam->initialized == before + 1);  // C# starts it again: once
+#ifdef _WIN32
+    const char* layer = std::getenv("ENABLE_VK_LAYER_VALVE_steam_overlay_1");
+    CHECK(layer && std::string(layer) == "1");
+#endif
+    api.stop();
+    g_steam->restart = true;
+    CHECK(!hook->beforeGraphics());  // Steam starts the game again: this one ends
+    api.stop();
+    g_steam->restart = false;
+}
+
 struct Side {
     std::unique_ptr<ITransport> transport;
     std::vector<NetEvent> events;
@@ -279,6 +313,7 @@ int main(int argc, char** argv) {
     }
     g_steam = control();
     testStart(argv[1]);
+    testBeforeGraphics(argv[1]);
     testNetwork(argv[1]);
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

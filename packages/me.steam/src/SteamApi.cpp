@@ -207,6 +207,13 @@ bool SteamApi::start(std::string* error, uint32_t appId, const std::vector<std::
     return false;
 }
 
+void SteamApi::allowVulkanOverlay() {
+#ifdef _WIN32
+    constexpr const char* kLayer = "ENABLE_VK_LAYER_VALVE_steam_overlay_1";
+    if (environment(kLayer).empty()) setEnvironment(kLayer, "1");
+#endif
+}
+
 void SteamApi::stop() {
     std::scoped_lock guard(mutex_);
     if (status_ == SteamStatus::Running)

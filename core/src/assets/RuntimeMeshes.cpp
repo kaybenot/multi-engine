@@ -91,8 +91,12 @@ RuntimeMeshes& RuntimeMeshes::instance() {
 }
 
 uint64_t RuntimeMeshes::idOf(std::string_view name) {
-    const uint64_t h = fnv1a64(name);
-    return kRuntimeMeshIds | ((h ^ (h >> 40)) & 0xFF'FFFF'FFFFull);
+    // FNV spreads the last letters of a name little: without the mixing (of splitmix64), pieces of a world whose names
+    // differ in their last digits only often got the same 40 bits.
+    uint64_t h = fnv1a64(name);
+    h = (h ^ (h >> 30)) * 0xBF58'476D'1CE4'E5B9ull;
+    h = (h ^ (h >> 27)) * 0x94D0'49BB'1331'11EBull;
+    return kRuntimeMeshIds | ((h ^ (h >> 31)) & 0xFF'FFFF'FFFFull);
 }
 
 uint64_t RuntimeMeshes::newOwner() {
