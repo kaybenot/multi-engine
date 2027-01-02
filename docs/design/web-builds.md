@@ -95,6 +95,7 @@ The desktop backend waited on WebGPU futures in a few places. In a browser:
   linked). The rest of the runtime pack (`System.Private.CoreLib`, `dotnet.runtime.js`) must be of the same version, so
   `WebRuntime.targets` sets the version of `KnownRuntimePack` from `MeWebModule.props`, whatever SDK the author has. NuGet
   downloads it once (25 MB, and 6 MB for the WebAssembly SDK and the trimmer).
+- `WasmNativeWorkload` is off: an SDK that has the `wasm-tools` workload would otherwise insist on linking.
 - The game's `Managed/*.dll` are references; `GameAssemblies.g.cs` lists them for the engine.
 - `Program.cs` calls `WebHost.Run("/game", args, assemblies)`: C# calls `me_web_main` (`DllImport("MultiEngineWeb")`)
   with the address of `Bootstrap.Init`; the engine registers it with `DotNetHost::registerFunction` (there is no

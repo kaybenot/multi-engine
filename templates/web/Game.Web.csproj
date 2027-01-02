@@ -19,6 +19,9 @@
     <AssemblyName>Game.Web</AssemblyName>
     <!-- nothing native is built: the engine's module has it all (WebRuntime.targets), also where wasm-tools is installed -->
     <WasmBuildNative>false</WasmBuildNative>
+    <!-- (the SDK with wasm-tools then works as the one without: it would insist on linking because of InvariantGlobalization) -->
+    <WasmNativeWorkload>false</WasmNativeWorkload>
+    <UsingBrowserRuntimeWorkload>false</UsingBrowserRuntimeWorkload>
     <!-- .NET's own assemblies are cut down to what the game's, the packages' and the engine's use: half the download.
          Those themselves stay whole (TrimmerRootAssembly below), because the engine finds their types by reflection.
          A game that reaches .NET types only by reflection names their assembly: <TrimmerRootAssembly Include="..." /> -->
